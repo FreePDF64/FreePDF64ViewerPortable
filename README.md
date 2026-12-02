@@ -2,7 +2,7 @@
 
 <img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="200">
 
-# FreePDF64-Viewer Portable 3.5.0
+# FreePDF64-Viewer Portable 3.5.1
 
 **Free, open-source PDF and image viewer for Windows – portable, fast and versatile.**
 
@@ -32,30 +32,31 @@ FreePDF64-Viewer Portable is a free, open-source PDF viewer for Windows. It comb
 
 FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligence (AI) and requires no subscription. PDF processing takes place locally on your computer.
 
-## New in version 3.5.0
+## New in version 3.5.1
 
-- **Smoother PDF navigation:** Optimized scrolling, rendering and synchronized scrolling in side-by-side view, with particular attention to large PDFs and high-DPI displays.
-- **Improved hand tool:** Pan PDF pages horizontally and vertically using the hand tool, Alt + left mouse button, or the middle mouse button. Open-hand and grabbing-hand cursors provide clearer feedback.
-- **Adaptive Ribbon layout:** Column widths are calculated from text, icons and DPI scaling. Reorganized File, Send, Export and Options groups, single-line theme labels and clearer measurement and redaction controls improve usability on WQHD and 4K displays.
-- **Improved workspace management:** More compact management window, clearer labels and confirmation messages, and a dedicated **Restore workspace** command.
-- **Refined bilingual interface:** Updated German and English labels, tooltips, icons and feature help.
-- **Bug fixes:** Corrected attachment selection and action states for extraction and removal, and fixed the missing taskbar icon when launching the viewer directly with a file from Windows Explorer or the command line.
+- **Default view:** Configurable page layout and initial zoom, including automatic recognition of PDF layout preferences and the last used zoom level.
+- **Unified zoom:** 15 consistent zoom levels from 10% to 1000%, with automatic limits for safe rendering.
+- **Theme selection:** Compact drop-down menu with color thumbnail previews.
+- **Faster restoration:** Smoother window and Ribbon initialization when restoring sessions and workspaces or opening documents from the home page.
+- **Refined interface:** Reorganized Options tab, DPI-aware layout and updated bilingual feature overview.
 
-### Highlights from earlier releases (3.2.0–3.4.2)
+### Highlights from earlier releases (3.2.0–3.5.0)
 
-- Custom VCL Ribbon with embedded monochrome icons, automatic width adjustment, editable zoom percentage and high-DPI support.
-- Edit PDF metadata and supported existing text, image and vector objects, with Undo/Redo and safety checks.
+- Optimized PDF rendering, page caching, scrolling and hand tool with middle mouse button panning.
+- Automatic session saving and restoration with three configurable startup modes; improved workspace and attachment management.
+- Adaptive VCL Ribbon with embedded monochrome icons, editable zoom percentage and WQHD/4K support.
+- Edit PDF metadata and supported text, image and vector objects with Undo/Redo and safety checks.
 - Insert and extract PDF images, export pages, view document fonts and navigate multipage TIFF files.
-- Signatures, measurement tools, hyperlink editing, optical and permanent redaction.
-- Side-by-side PDF comparison, improved saving with unsaved-change indicators, and email sharing of PDF and image files.
-- Improved PDFium integration, interface themes, bilingual tooltips and portable operation.
+- Signatures, measurement tools, hyperlink editing, visual and permanent redaction.
+- Side-by-side PDF comparison, synchronized navigation, unsaved-change indicators and email sharing.
+- Improved PDFium integration, bilingual interface, portable operation and various bug fixes.
 
 ## Key features
 
 - **VCL Ribbon:** Adaptive column widths, organized commands with embedded monochrome icons and an editable PDF zoom-percentage field.
 - **Tabs and workspaces:** Open multiple PDFs and images in tabs, save named workspaces, and restore collections of documents and their zoom settings.
 - **Side-by-side comparison:** View two PDFs together; **S** synchronizes scrolling and **Z** synchronizes zoom (left → right).
-- **Navigation:** Smooth scrolling and mouse panning with the hand tool or middle mouse button.
+- **Navigation:** Configurable default layout and zoom, smooth scrolling and mouse panning with the hand tool or middle mouse button.
 - **Search:** Search one PDF or all open PDFs using **Ctrl+Shift+F**.
 - **Page management:** Resizable thumbnails; drag and drop pages to reorder, rotate, delete, or extract them.
 - **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
@@ -119,30 +120,31 @@ FreePDF64-Viewer Portable ist ein kostenloser Open-Source-PDF-Viewer für Window
 
 FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intelligenz (KI) ein und erfordert kein Abonnement. Die PDF-Verarbeitung erfolgt lokal auf deinem Computer.
 
-## Neu in Version 3.5.0
+## Neu in Version 3.5.1
 
-- **Flüssigere PDF-Navigation:** Optimiertes Scrollen, Rendering und synchronisiertes Scrollen in der Zweifensteransicht, insbesondere für große PDFs und Bildschirme mit hoher DPI-Skalierung.
-- **Verbessertes Handwerkzeug:** PDF-Seiten horizontal und vertikal mit dem Handwerkzeug, Alt + linker Maustaste oder gedrückter mittlerer Maustaste verschieben. Offene und greifende Hand als Mauszeiger verdeutlichen den aktuellen Zustand.
-- **Adaptives Ribbon-Layout:** Spaltenbreiten werden anhand von Text, Symbolen und DPI-Skalierung automatisch berechnet. Neu organisierte Gruppen für Datei, Senden, Export und Optionen, einzeilige Designbeschriftungen sowie verständlichere Mess- und Schwärzungswerkzeuge verbessern die Bedienung unter WQHD und 4K.
-- **Verbesserte Arbeitsbereichsverwaltung:** Kompakteres Verwaltungsfenster, verständlichere Beschriftungen und Bestätigungsmeldungen sowie der Befehl **„Arbeitsbereich wiederherstellen“**.
-- **Überarbeitete zweisprachige Oberfläche:** Aktualisierte deutsche und englische Beschriftungen, Tooltips, Symbole und Funktionsübersicht.
-- **Fehlerkorrekturen:** Korrigierter Auswahl- und Schaltflächenstatus beim Extrahieren und Entfernen von PDF-Anlagen sowie behobenes Taskleistensymbol beim direkten Start mit einer Datei über den Windows-Explorer oder die Kommandozeile.
+- **Standardansicht:** Einstellbares Seitenlayout und Standardvergrößerung, einschließlich automatischer Berücksichtigung der PDF-Layoutvorgaben und der letzten Vergrößerung.
+- **Einheitlicher Zoom:** 15 Vergrößerungsstufen von 10 % bis 1000 % mit automatischer Begrenzung für eine sichere Darstellung.
+- **Designauswahl:** Kompaktes Dropdown-Menü mit farbigen Miniaturvorschauen.
+- **Schnellere Wiederherstellung:** Flüssigerer Fenster- und Ribbon-Aufbau beim Wiederherstellen von Sitzungen und Arbeitsbereichen sowie beim Öffnen von Dokumenten über die Startseite.
+- **Überarbeitete Oberfläche:** Neu organisierte Registerkarte „Optionen“, DPI-abhängiges Layout und aktualisierte zweisprachige Funktionsübersicht.
 
-### Highlights früherer Versionen (3.2.0–3.4.2)
+### Highlights früherer Versionen (3.2.0–3.5.0)
 
-- Eigenes VCL-Ribbon mit eingebetteten einfarbigen Symbolen, automatischer Breitenanpassung, editierbarer Zoom-Prozentanzeige und Unterstützung hoher DPI-Auflösungen.
-- PDF-Metadaten und unterstützte vorhandene Text-, Bild- und Vektorobjekte bearbeiten, mit Rückgängig/Wiederholen und Sicherheitsprüfungen.
+- Optimiertes PDF-Rendering, Seitenzwischenspeicherung, flüssigeres Scrollen und Handwerkzeug mit mittlerer Maustaste.
+- Automatische Sitzungsspeicherung und Wiederherstellung mit drei konfigurierbaren Startoptionen; verbesserte Arbeitsbereichs- und Anlagenverwaltung.
+- Adaptives VCL-Ribbon mit eingebetteten einfarbigen Symbolen, editierbarer Zoom-Prozentanzeige und WQHD-/4K-Unterstützung.
+- PDF-Metadaten und unterstützte Text-, Bild- und Vektorobjekte bearbeiten, mit Rückgängig/Wiederholen und Sicherheitsprüfungen.
 - PDF-Bilder einfügen und extrahieren, Seiten exportieren, Dokumentenschriftarten anzeigen und durch mehrseitige TIFF-Dateien navigieren.
 - Unterschriften, Messwerkzeuge, Hyperlink-Bearbeitung sowie optische und endgültige Schwärzung.
-- PDF-Vergleich in geteilter Ansicht, verbesserte Speicherung mit Kennzeichnung ungespeicherter Änderungen und E-Mail-Versand von PDF- und Bilddateien.
-- Verbesserte PDFium-Integration, Designs, zweisprachige Tooltips und portable Nutzung.
+- PDF-Vergleich in geteilter Ansicht, synchronisierte Navigation, Kennzeichnung ungespeicherter Änderungen und E-Mail-Versand.
+- Verbesserte PDFium-Integration, zweisprachige Oberfläche, portable Nutzung und diverse Fehlerkorrekturen.
 
 ## Funktionen im Überblick
 
 - **VCL-Ribbon:** Adaptive Spaltenbreiten, übersichtlich angeordnete Befehle mit eingebetteten einfarbigen Symbolen und editierbarer PDF-Zoom-Prozentanzeige.
 - **Registerkarten und Arbeitsbereiche:** Mehrere PDFs und Bilder in Registerkarten öffnen, benannte Arbeitsbereiche speichern und Dokumente samt Zoom-Einstellungen wiederherstellen.
 - **PDF-Vergleich:** Zwei PDFs nebeneinander anzeigen; **S** synchronisiert das Scrollen, **Z** den Zoom (jeweils links → rechts).
-- **Navigation:** Flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
+- **Navigation:** Einstellbares Standardlayout und Standardvergrößerung, flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
 - **Suche:** Einzelne PDFs durchsuchen oder alle geöffneten PDFs gemeinsam mit **Strg+Umschalt+F**.
 - **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten per Drag & Drop verschieben, drehen, löschen oder extrahieren.
 - **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
