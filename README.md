@@ -2,7 +2,7 @@
 
 <img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="200">
 
-# FreePDF64-Viewer Portable 3.5.1
+# FreePDF64-Viewer Portable 3.5.2
 
 **Free, open-source PDF and image viewer for Windows – portable, fast and versatile.**
 
@@ -32,7 +32,14 @@ FreePDF64-Viewer Portable is a free, open-source PDF viewer for Windows. It comb
 
 FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligence (AI) and requires no subscription. PDF processing takes place locally on your computer.
 
-## New in version 3.5.1
+## New in version 3.5.2
+
+- **Personal bookmarks:** Add, rename, delete and open bookmarks with a single click; stored separately in the portable application folder. Accessible from the View Ribbon and page/thumbnail context menus.
+- **Refined interface:** Rounded document tabs, compact tab search and tooltips, and a narrower 4K thumbnail sidebar.
+- **Context-sensitive Ribbon:** View selected when opening the first PDF or an image; Images and Compare groups shown only for applicable document types.
+- **Usability:** Improved attachment window positioning and various bug fixes.
+
+### Highlights from version 3.5.1
 
 - **Default view:** Configurable page layout and initial zoom, including automatic recognition of PDF layout preferences and the last used zoom level.
 - **Unified zoom:** 15 consistent zoom levels from 10% to 1000%, with automatic limits for safe rendering.
@@ -58,11 +65,12 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 - **Side-by-side comparison:** View two PDFs together; **S** synchronizes scrolling and **Z** synchronizes zoom (left → right).
 - **Navigation:** Configurable default layout and zoom, smooth scrolling and mouse panning with the hand tool or middle mouse button.
 - **Search:** Search one PDF or all open PDFs using **Ctrl+Shift+F**.
+- **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
 - **Page management:** Resizable thumbnails; drag and drop pages to reorder, rotate, delete, or extract them.
 - **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
 - **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
 - **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
-- **More:** View PDF font information, manage attachments, export PDF pages as images or text, use bookmarks, switch between German and English, and choose interface themes.
+- **More:** View PDF font information, manage attachments, export PDF pages as images or text, switch between German and English, and choose interface themes.
 
 ## Workspaces – pick up where you left off
 
@@ -98,7 +106,7 @@ See the **Workspaces** screenshot below for the management interface.
 
 ## Portable use and license
 
-Settings are stored in **`FreePDFViewer.ini`** in the application folder.
+Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Bookmarks.ini`** in the application folder.
 
 **FreePDF64-Viewer Portable** is free and open-source software licensed under **GNU GPL v3 (GPL-3.0-only)**. Use, modification, and redistribution are subject to this license. See **`LIZENZ_DE.txt`** (German) and **`LICENSE_NOTICE_EN.txt`** (English).
 
@@ -120,7 +128,14 @@ FreePDF64-Viewer Portable ist ein kostenloser Open-Source-PDF-Viewer für Window
 
 FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intelligenz (KI) ein und erfordert kein Abonnement. Die PDF-Verarbeitung erfolgt lokal auf deinem Computer.
 
-## Neu in Version 3.5.1
+## Neu in Version 3.5.2
+
+- **Eigene Lesezeichen:** Hinzufügen, umbenennen, löschen und per Einfachklick aufrufen; separate Speicherung im portablen Programmordner. Zugriff über das Ribbon „Ansicht“ und die Kontextmenüs der Seiten und Miniaturansichten.
+- **Überarbeitete Oberfläche:** Abgerundete Registerkarten, kompaktere Registerkartensuche und QuickInfos sowie eine schmalere Miniaturansichtsleiste unter 4K.
+- **Kontextabhängiges Ribbon:** „Ansicht“ beim Öffnen der ersten PDF oder einer Bilddatei; Gruppen „Bilder“ und „Vergleichen“ nur bei passenden Dokumenttypen sichtbar.
+- **Bedienkomfort:** Verbesserte Positionierung des Anlagenfensters und diverse Fehlerkorrekturen.
+
+### Highlights aus Version 3.5.1
 
 - **Standardansicht:** Einstellbares Seitenlayout und Standardvergrößerung, einschließlich automatischer Berücksichtigung der PDF-Layoutvorgaben und der letzten Vergrößerung.
 - **Einheitlicher Zoom:** 15 Vergrößerungsstufen von 10 % bis 1000 % mit automatischer Begrenzung für eine sichere Darstellung.
@@ -146,11 +161,12 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 - **PDF-Vergleich:** Zwei PDFs nebeneinander anzeigen; **S** synchronisiert das Scrollen, **Z** den Zoom (jeweils links → rechts).
 - **Navigation:** Einstellbares Standardlayout und Standardvergrößerung, flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
 - **Suche:** Einzelne PDFs durchsuchen oder alle geöffneten PDFs gemeinsam mit **Strg+Umschalt+F**.
+- **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
 - **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten per Drag & Drop verschieben, drehen, löschen oder extrahieren.
 - **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
 - **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
 - **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
-- **Weitere Funktionen:** PDF-Schriftarten anzeigen, PDF-Anlagen verwalten, PDF-Seiten als Bilder oder Text exportieren, Inhaltsverzeichnis, DE/EN-Oberfläche und verschiedene Designs.
+- **Weitere Funktionen:** PDF-Schriftarten anzeigen, PDF-Anlagen verwalten, PDF-Seiten als Bilder oder Text exportieren, DE/EN-Oberfläche und verschiedene Designs.
 
 ## Arbeitsbereiche – dort weitermachen, wo du aufgehört hast
 
@@ -186,7 +202,7 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 ## Portabilität und Lizenz
 
-Die Einstellungen werden in **`FreePDFViewer.ini`** im Programmordner gespeichert.
+Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **`Bookmarks.ini`** im Programmordner gespeichert.
 
 **FreePDF64-Viewer Portable** ist freie und quelloffene Software unter der **GNU GPL v3 (GPL-3.0-only)**. Nutzung, Änderung und Weitergabe richten sich nach dieser Lizenz. Der deutsche Lizenzhinweis steht in **`LIZENZ_DE.txt`**, der englische in **`LICENSE_NOTICE_EN.txt`**.
 
