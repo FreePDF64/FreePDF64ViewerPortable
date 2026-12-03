@@ -35,6 +35,7 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 ## New in version 3.5.2
 
 - **Personal bookmarks:** Add, rename, delete and open bookmarks with a single click; stored separately in the portable application folder. Accessible from the View Ribbon and page/thumbnail context menus.
+- **Customizable Favorites Ribbon:** Create a personal Ribbon with frequently used commands, add or remove commands via right-click, organize favorites into custom groups and rearrange them using drag and drop. Supports the Fit Page button and the complete zoom drop-down with automatic synchronization, optional selection as the default Ribbon tab, and persistent portable storage.
 - **Refined interface:** Rounded document tabs, compact tab search and tooltips, and a narrower 4K thumbnail sidebar.
 - **Context-sensitive Ribbon:** View selected when opening the first PDF or an image; Images and Compare groups shown only for applicable document types.
 - **Usability:** Improved attachment window positioning and various bug fixes.
@@ -61,6 +62,7 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 ## Key features
 
 - **VCL Ribbon:** Adaptive column widths, organized commands with embedded monochrome icons and an editable PDF zoom-percentage field.
+- **Favorites Ribbon:** Personal command selection, custom groups, drag-and-drop sorting and synchronized zoom controls.
 - **Tabs and workspaces:** Open multiple PDFs and images in tabs, save named workspaces, and restore collections of documents and their zoom settings.
 - **Side-by-side comparison:** View two PDFs together; **S** synchronizes scrolling and **Z** synchronizes zoom (left → right).
 - **Navigation:** Configurable default layout and zoom, smooth scrolling and mouse panning with the hand tool or middle mouse button.
@@ -106,7 +108,7 @@ See the **Workspaces** screenshot below for the management interface.
 
 ## Portable use and license
 
-Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Bookmarks.ini`** in the application folder.
+Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Bookmarks.ini`** in the application folder. Personal Ribbon favorites are also stored locally and portably.
 
 **FreePDF64-Viewer Portable** is free and open-source software licensed under **GNU GPL v3 (GPL-3.0-only)**. Use, modification, and redistribution are subject to this license. See **`LIZENZ_DE.txt`** (German) and **`LICENSE_NOTICE_EN.txt`** (English).
 
@@ -131,6 +133,7 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 ## Neu in Version 3.5.2
 
 - **Eigene Lesezeichen:** Hinzufügen, umbenennen, löschen und per Einfachklick aufrufen; separate Speicherung im portablen Programmordner. Zugriff über das Ribbon „Ansicht“ und die Kontextmenüs der Seiten und Miniaturansichten.
+- **Individuell konfigurierbares Favoriten-Ribbon:** Ein eigenes Ribbon mit häufig verwendeten Befehlen erstellen, Befehle per Rechtsklick hinzufügen oder entfernen, Favoriten in eigenen Gruppen organisieren und per Drag & Drop sortieren. Unterstützt „Seite anpassen“ und das vollständige Zoom-Dropdown mit automatischer Synchronisierung, die Auswahl als Standard-Registerkarte sowie die dauerhafte portable Speicherung.
 - **Überarbeitete Oberfläche:** Abgerundete Registerkarten, kompaktere Registerkartensuche und QuickInfos sowie eine schmalere Miniaturansichtsleiste unter 4K.
 - **Kontextabhängiges Ribbon:** „Ansicht“ beim Öffnen der ersten PDF oder einer Bilddatei; Gruppen „Bilder“ und „Vergleichen“ nur bei passenden Dokumenttypen sichtbar.
 - **Bedienkomfort:** Verbesserte Positionierung des Anlagenfensters und diverse Fehlerkorrekturen.
@@ -157,6 +160,7 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 ## Funktionen im Überblick
 
 - **VCL-Ribbon:** Adaptive Spaltenbreiten, übersichtlich angeordnete Befehle mit eingebetteten einfarbigen Symbolen und editierbarer PDF-Zoom-Prozentanzeige.
+- **Favoriten-Ribbon:** Persönliche Befehlsauswahl, eigene Gruppen, Sortierung per Drag & Drop und synchronisierte Zoom-Steuerelemente.
 - **Registerkarten und Arbeitsbereiche:** Mehrere PDFs und Bilder in Registerkarten öffnen, benannte Arbeitsbereiche speichern und Dokumente samt Zoom-Einstellungen wiederherstellen.
 - **PDF-Vergleich:** Zwei PDFs nebeneinander anzeigen; **S** synchronisiert das Scrollen, **Z** den Zoom (jeweils links → rechts).
 - **Navigation:** Einstellbares Standardlayout und Standardvergrößerung, flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
@@ -202,7 +206,7 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 ## Portabilität und Lizenz
 
-Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **`Bookmarks.ini`** im Programmordner gespeichert.
+Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **`Bookmarks.ini`** im Programmordner gespeichert. Auch die persönlichen Ribbon-Favoriten werden lokal und portabel gespeichert.
 
 **FreePDF64-Viewer Portable** ist freie und quelloffene Software unter der **GNU GPL v3 (GPL-3.0-only)**. Nutzung, Änderung und Weitergabe richten sich nach dieser Lizenz. Der deutsche Lizenzhinweis steht in **`LIZENZ_DE.txt`**, der englische in **`LICENSE_NOTICE_EN.txt`**.
 
