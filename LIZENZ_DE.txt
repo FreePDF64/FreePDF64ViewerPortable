@@ -22,7 +22,7 @@ https://www.gnu.org/licenses/gpl-3.0.html
 
 **Drittanbieterkomponenten**
 
-FreePDF64-Viewer Portable verwendet unter anderem PDFium, QPDF und Xpdf. Diese Komponenten unterliegen ihren jeweiligen eigenen Lizenzbedingungen.
+FreePDF64-Viewer Portable verwendet unter anderem PDFium. Diese Komponente unterliegt ihren jeweiligen eigenen Lizenzbedingungen.
 
 Die GPL v3 für FreePDF64-Viewer Portable ersetzt oder verändert diese Drittanbieter-Lizenzen nicht.
 

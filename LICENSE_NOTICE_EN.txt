@@ -21,7 +21,7 @@ The complete license text is included in LICENSE.txt.
 
 **Third-Party Components**
 
-FreePDF64-Viewer Portable uses third-party components, including PDFium, QPDF, and Xpdf.
+FreePDF64-Viewer Portable uses third-party components, including PDFium.
 
 These components are subject to their respective licenses. Their copyright notices and licensing terms must be preserved.
 
