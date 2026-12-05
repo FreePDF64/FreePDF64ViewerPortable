@@ -104,6 +104,14 @@ See the **Workspaces** screenshot below for the management interface.
 
 </div>
 
+### Thumbnails and page management
+
+<div align="center">
+
+<a href="images/Thumbnails.gif"><img src="images/Thumbnails.gif" alt="Thumbnails and page management" width="900"></a>
+
+</div>
+
 ### Miscellaneous features
 
 <div align="center">
@@ -227,6 +235,14 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 <div align="center">
 
 <a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Arbeitsbereiche" width="900"></a>
+
+</div>
+
+### Miniaturansichten und Seitenverwaltung
+
+<div align="center">
+
+<a href="images/Thumbnails.gif"><img src="images/Thumbnails.gif" alt="Miniaturansichten und Seitenverwaltung" width="900"></a>
 
 </div>
 
