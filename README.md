@@ -32,57 +32,20 @@ FreePDF64-Viewer Portable is a free, open-source PDF viewer for Windows. It comb
 
 FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligence (AI) and requires no subscription. PDF processing takes place locally on your computer.
 
-## New in version 3.5.3
+## Highlights – tools for working with PDFs, not just reading them
 
-- **Cross-document page management:** Drag one or more selected thumbnails onto another PDF tab to copy or move pages in their original order. Pages are appended to the destination; safety checks protect unsupported documents.
-- **PDF inspector (Ctrl+D):** Five views for document information, PDF object editing, fonts, page analysis and image analysis. Includes font embedding status and recognizable embedded font program formats, page sizes and rotation, and recursive analysis of text, vector and image objects. Image details include pixel dimensions, DPI and color space where available.
-- **Object placement:** Move newly inserted images, text and hyperlinks before confirming with OK; Esc cancels pending placement. Text and hyperlinks share font family, size, bold, italic and underline controls; hyperlinks are blue.
-- **Editing tools:** Active drawing tools are visibly outlined.
-- **Thumbnail improvements:** Refined selection borders and spacing, stable resizing with the active thumbnail kept visible, and safer thumbnail loading.
-- **Stability and usability:** More informative page-transfer messages, consistent text size before and after confirmation, and updated bilingual feature overview.
+| Feature | What it helps you do |
+| --- | --- |
+| **[Named workspaces](#workspaces--pick-up-where-you-left-off)** | Save and restore entire collections of documents with their zoom settings. |
+| **Cross-document page management** | Drag selected thumbnails onto another PDF tab to copy or move pages without intermediate files. |
+| **Customizable Favorites Ribbon** | Build your own command groups, including synchronized zoom controls. |
+| **PDF inspector (Ctrl+D)** | Examine document information, fonts and embedding, page geometry, and nested image objects with pixel dimensions, DPI and color spaces where available. |
+| **PDF object editing** | Move, resize and rotate supported existing text, image and vector objects; position new images, text and hyperlinks before confirming. |
+| **Personal bookmarks** | Keep your own navigation points separately without changing the PDF. |
+| **Cross-document search** | Search all open PDFs in one operation. |
+| **Synchronized side-by-side view** | Compare documents with synchronized scrolling and zoom. |
 
-### Highlights from version 3.5.2
-
-- **Personal bookmarks:** Add, rename, delete and open bookmarks with a single click; stored separately in the portable application folder. Accessible from the View Ribbon and page/thumbnail context menus.
-- **Customizable Favorites Ribbon:** Create a personal Ribbon with frequently used commands, add or remove commands via right-click, organize favorites into custom groups and rearrange them using drag and drop. Supports the Fit Page button and the complete zoom drop-down with automatic synchronization, optional selection as the default Ribbon tab, and persistent portable storage.
-- **Refined interface:** Rounded document tabs, compact tab search and tooltips, and a narrower 4K thumbnail sidebar.
-- **Context-sensitive Ribbon:** View selected when opening the first PDF or an image; Images and Compare groups shown only for applicable document types.
-- **Usability:** Improved attachment window positioning and various bug fixes.
-
-### Highlights from version 3.5.1
-
-- **Default view:** Configurable page layout and initial zoom, including automatic recognition of PDF layout preferences and the last used zoom level.
-- **Unified zoom:** 15 consistent zoom levels from 10% to 1000%, with automatic limits for safe rendering.
-- **Theme selection:** Compact drop-down menu with color thumbnail previews.
-- **Faster restoration:** Smoother window and Ribbon initialization when restoring sessions and workspaces or opening documents from the home page.
-- **Refined interface:** Reorganized Options tab, DPI-aware layout and updated bilingual feature overview.
-
-### Highlights from earlier releases (3.2.0–3.5.0)
-
-- Optimized PDF rendering, page caching, scrolling and hand tool with middle mouse button panning.
-- Automatic session saving and restoration with three configurable startup modes; improved workspace and attachment management.
-- Adaptive VCL Ribbon with embedded monochrome icons, editable zoom percentage and WQHD/4K support.
-- Edit PDF metadata and supported text, image and vector objects with Undo/Redo and safety checks.
-- Insert and extract PDF images, export pages, view document fonts and navigate multipage TIFF files.
-- Signatures, measurement tools, hyperlink editing, visual and permanent redaction.
-- Side-by-side PDF comparison, synchronized navigation, unsaved-change indicators and email sharing.
-- Improved PDFium integration, bilingual interface, portable operation and various bug fixes.
-
-## Key features
-
-- **VCL Ribbon:** Adaptive column widths, organized commands with embedded monochrome icons and an editable PDF zoom-percentage field.
-- **Favorites Ribbon:** Personal command selection, custom groups, drag-and-drop sorting and synchronized zoom controls.
-- **Tabs and workspaces:** Open multiple PDFs and images in tabs, save named workspaces, and restore collections of documents and their zoom settings.
-- **Side-by-side comparison:** View two PDFs together; **S** synchronizes scrolling and **Z** synchronizes zoom (left → right).
-- **Navigation:** Configurable default layout and zoom, smooth scrolling and mouse panning with the hand tool or middle mouse button.
-- **Search:** Search one PDF or all open PDFs using **Ctrl+Shift+F**.
-- **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
-- **Page management:** Resizable thumbnails; reorder pages, copy or move selected pages between PDF tabs, rotate, delete or extract pages.
-- **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
-- **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
-- **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
-- **PDF inspector:** Document information, object editing, font overview, page analysis and recursive image analysis (Ctrl+D).
-- **More:** manage attachments, export PDF pages as images or text, switch between German and English, and choose interface themes.
+These tools are integrated into a portable, locally running application, with no subscription required.
 
 ## Workspaces – pick up where you left off
 
@@ -138,6 +101,22 @@ See the **Workspaces** screenshot below for the management interface.
 
 </div>
 
+## Key features
+
+- **VCL Ribbon:** Adaptive column widths, organized commands with embedded monochrome icons and an editable PDF zoom-percentage field.
+- **Favorites Ribbon:** Personal command selection, custom groups, drag-and-drop sorting and synchronized zoom controls.
+- **Tabs and workspaces:** Open multiple PDFs and images in tabs, save named workspaces, and restore collections of documents and their zoom settings.
+- **Side-by-side comparison:** View two PDFs together; **S** synchronizes scrolling and **Z** synchronizes zoom (left → right).
+- **Navigation:** Configurable default layout and zoom, smooth scrolling and mouse panning with the hand tool or middle mouse button.
+- **Search:** Search one PDF or all open PDFs using **Ctrl+Shift+F**.
+- **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
+- **Page management:** Resizable thumbnails; reorder pages, copy or move selected pages between PDF tabs, rotate, delete or extract pages.
+- **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
+- **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
+- **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
+- **PDF inspector:** Document information, object editing, font overview, page analysis and recursive image analysis (Ctrl+D).
+- **More:** manage attachments, export PDF pages as images or text, switch between German and English, and choose interface themes.
+
 ## Screenshots
 
 *Click a thumbnail to open the full-size image.*
@@ -159,6 +138,47 @@ See the **Workspaces** screenshot below for the management interface.
 3. Open PDFs using **Ctrl+O**, drag and drop, or Windows File Explorer. Supported image files can also be opened.
 
 **Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page objects; pages containing unsupported object types are protected from object transformations.
+
+## New in version 3.5.3
+
+- **Cross-document page management:** Drag one or more selected thumbnails onto another PDF tab to copy or move pages in their original order. Pages are appended to the destination; safety checks protect unsupported documents.
+- **PDF inspector (Ctrl+D):** Five views for document information, PDF object editing, fonts, page analysis and image analysis. Includes font embedding status and recognizable embedded font program formats, page sizes and rotation, and recursive analysis of text, vector and image objects. Image details include pixel dimensions, DPI and color space where available.
+- **Object placement:** Move newly inserted images, text and hyperlinks before confirming with OK; Esc cancels pending placement. Text and hyperlinks share font family, size, bold, italic and underline controls; hyperlinks are blue.
+- **Editing tools:** Active drawing tools are visibly outlined.
+- **Thumbnail improvements:** Refined selection borders and spacing, stable resizing with the active thumbnail kept visible, and safer thumbnail loading.
+- **Stability and usability:** More informative page-transfer messages, consistent text size before and after confirmation, and updated bilingual feature overview.
+
+<details>
+<summary>Earlier release highlights</summary>
+
+#### Highlights from version 3.5.2
+
+- **Personal bookmarks:** Add, rename, delete and open bookmarks with a single click; stored separately in the portable application folder. Accessible from the View Ribbon and page/thumbnail context menus.
+- **Customizable Favorites Ribbon:** Create a personal Ribbon with frequently used commands, add or remove commands via right-click, organize favorites into custom groups and rearrange them using drag and drop. Supports the Fit Page button and the complete zoom drop-down with automatic synchronization, optional selection as the default Ribbon tab, and persistent portable storage.
+- **Refined interface:** Rounded document tabs, compact tab search and tooltips, and a narrower 4K thumbnail sidebar.
+- **Context-sensitive Ribbon:** View selected when opening the first PDF or an image; Images and Compare groups shown only for applicable document types.
+- **Usability:** Improved attachment window positioning and various bug fixes.
+
+#### Highlights from version 3.5.1
+
+- **Default view:** Configurable page layout and initial zoom, including automatic recognition of PDF layout preferences and the last used zoom level.
+- **Unified zoom:** 15 consistent zoom levels from 10% to 1000%, with automatic limits for safe rendering.
+- **Theme selection:** Compact drop-down menu with color thumbnail previews.
+- **Faster restoration:** Smoother window and Ribbon initialization when restoring sessions and workspaces or opening documents from the home page.
+- **Refined interface:** Reorganized Options tab, DPI-aware layout and updated bilingual feature overview.
+
+#### Highlights from earlier releases (3.2.0–3.5.0)
+
+- Optimized PDF rendering, page caching, scrolling and hand tool with middle mouse button panning.
+- Automatic session saving and restoration with three configurable startup modes; improved workspace and attachment management.
+- Adaptive VCL Ribbon with embedded monochrome icons, editable zoom percentage and WQHD/4K support.
+- Edit PDF metadata and supported text, image and vector objects with Undo/Redo and safety checks.
+- Insert and extract PDF images, export pages, view document fonts and navigate multipage TIFF files.
+- Signatures, measurement tools, hyperlink editing, visual and permanent redaction.
+- Side-by-side PDF comparison, synchronized navigation, unsaved-change indicators and email sharing.
+- Improved PDFium integration, bilingual interface, portable operation and various bug fixes.
+
+</details>
 
 ## Portable use and license
 
@@ -184,57 +204,20 @@ FreePDF64-Viewer Portable ist ein kostenloser Open-Source-PDF-Viewer für Window
 
 FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intelligenz (KI) ein und erfordert kein Abonnement. Die PDF-Verarbeitung erfolgt lokal auf deinem Computer.
 
-## Neu in Version 3.5.3
+## Highlights – PDFs nicht nur betrachten, sondern damit arbeiten
 
-- **Dokumentübergreifende Seitenverwaltung:** Eine oder mehrere markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen, um Seiten in ihrer ursprünglichen Reihenfolge zu kopieren oder zu verschieben. Die Seiten werden am Ende des Zieldokuments angehängt; Sicherheitsprüfungen schützen nicht unterstützte Dokumente.
-- **PDF-Inspektor (Strg+D):** Fünf Ansichten für Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und Bildanalyse. Mit Schrifteinbettungsstatus und erkennbaren eingebetteten Schriftprogrammformaten, Papierformaten und Drehung sowie rekursiver Analyse von Text-, Vektor- und Bildobjekten. Bilddetails umfassen Pixelabmessungen, DPI und Farbraum, soweit verfügbar.
-- **Objektplatzierung:** Neu eingefügte Bilder, Texte und Hyperlinks vor der Bestätigung mit OK verschieben; ESC verwirft die Platzierung. Text und Hyperlinks verwenden gemeinsame Einstellungen für Schriftart, Größe, Fett, Kursiv und Unterstrichen; Hyperlinks sind blau.
-- **Bearbeitungswerkzeuge:** Aktive Zeichenwerkzeuge werden sichtbar eingerahmt.
-- **Verbesserte Miniaturansichten:** Optimierte Auswahlrahmen und Abstände, stabile Größenänderung mit sichtbarer aktiver Miniaturansicht und sichereres Nachladen.
-- **Stabilität und Bedienkomfort:** Aussagekräftigere Meldungen zur Seitenübertragung, einheitliche Textgröße vor und nach der Bestätigung und aktualisierte zweisprachige Funktionsübersicht.
+| Funktion | Praktischer Nutzen |
+| --- | --- |
+| **[Benannte Arbeitsbereiche](#arbeitsbereiche--dort-weitermachen-wo-du-aufgehört-hast)** | Ganze Dokumentensammlungen einschließlich Zoom-Einstellungen speichern und wiederherstellen. |
+| **Dokumentübergreifende Seitenverwaltung** | Markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen und Seiten ohne Zwischendateien kopieren oder verschieben. |
+| **Individuelles Favoriten-Ribbon** | Eigene Befehlsgruppen einschließlich synchronisierter Zoom-Steuerelemente zusammenstellen. |
+| **PDF-Inspektor (Strg+D)** | Dokumentinformationen, Schriftarten und Einbettung, Seitengeometrie sowie verschachtelte Bildobjekte mit Pixelabmessungen, DPI und Farbräumen untersuchen, soweit verfügbar. |
+| **PDF-Objektbearbeitung** | Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; neue Bilder, Texte und Hyperlinks vor der Bestätigung positionieren. |
+| **Eigene Lesezeichen** | Persönliche Navigationspunkte separat speichern, ohne die PDF zu verändern. |
+| **Dokumentübergreifende Suche** | Alle geöffneten PDFs in einem Vorgang durchsuchen. |
+| **Synchronisierte Zweifensteransicht** | Dokumente mit synchronisiertem Scrollen und Zoom vergleichen. |
 
-### Highlights aus Version 3.5.2
-
-- **Eigene Lesezeichen:** Hinzufügen, umbenennen, löschen und per Einfachklick aufrufen; separate Speicherung im portablen Programmordner. Zugriff über das Ribbon „Ansicht“ und die Kontextmenüs der Seiten und Miniaturansichten.
-- **Individuell konfigurierbares Favoriten-Ribbon:** Ein eigenes Ribbon mit häufig verwendeten Befehlen erstellen, Befehle per Rechtsklick hinzufügen oder entfernen, Favoriten in eigenen Gruppen organisieren und per Drag & Drop sortieren. Unterstützt „Seite anpassen“ und das vollständige Zoom-Dropdown mit automatischer Synchronisierung, die Auswahl als Standard-Registerkarte sowie die dauerhafte portable Speicherung.
-- **Überarbeitete Oberfläche:** Abgerundete Registerkarten, kompaktere Registerkartensuche und QuickInfos sowie eine schmalere Miniaturansichtsleiste unter 4K.
-- **Kontextabhängiges Ribbon:** „Ansicht“ beim Öffnen der ersten PDF oder einer Bilddatei; Gruppen „Bilder“ und „Vergleichen“ nur bei passenden Dokumenttypen sichtbar.
-- **Bedienkomfort:** Verbesserte Positionierung des Anlagenfensters und diverse Fehlerkorrekturen.
-
-### Highlights aus Version 3.5.1
-
-- **Standardansicht:** Einstellbares Seitenlayout und Standardvergrößerung, einschließlich automatischer Berücksichtigung der PDF-Layoutvorgaben und der letzten Vergrößerung.
-- **Einheitlicher Zoom:** 15 Vergrößerungsstufen von 10 % bis 1000 % mit automatischer Begrenzung für eine sichere Darstellung.
-- **Designauswahl:** Kompaktes Dropdown-Menü mit farbigen Miniaturvorschauen.
-- **Schnellere Wiederherstellung:** Flüssigerer Fenster- und Ribbon-Aufbau beim Wiederherstellen von Sitzungen und Arbeitsbereichen sowie beim Öffnen von Dokumenten über die Startseite.
-- **Überarbeitete Oberfläche:** Neu organisierte Registerkarte „Optionen“, DPI-abhängiges Layout und aktualisierte zweisprachige Funktionsübersicht.
-
-### Highlights früherer Versionen (3.2.0–3.5.0)
-
-- Optimiertes PDF-Rendering, Seitenzwischenspeicherung, flüssigeres Scrollen und Handwerkzeug mit mittlerer Maustaste.
-- Automatische Sitzungsspeicherung und Wiederherstellung mit drei konfigurierbaren Startoptionen; verbesserte Arbeitsbereichs- und Anlagenverwaltung.
-- Adaptives VCL-Ribbon mit eingebetteten einfarbigen Symbolen, editierbarer Zoom-Prozentanzeige und WQHD-/4K-Unterstützung.
-- PDF-Metadaten und unterstützte Text-, Bild- und Vektorobjekte bearbeiten, mit Rückgängig/Wiederholen und Sicherheitsprüfungen.
-- PDF-Bilder einfügen und extrahieren, Seiten exportieren, Dokumentenschriftarten anzeigen und durch mehrseitige TIFF-Dateien navigieren.
-- Unterschriften, Messwerkzeuge, Hyperlink-Bearbeitung sowie optische und endgültige Schwärzung.
-- PDF-Vergleich in geteilter Ansicht, synchronisierte Navigation, Kennzeichnung ungespeicherter Änderungen und E-Mail-Versand.
-- Verbesserte PDFium-Integration, zweisprachige Oberfläche, portable Nutzung und diverse Fehlerkorrekturen.
-
-## Funktionen im Überblick
-
-- **VCL-Ribbon:** Adaptive Spaltenbreiten, übersichtlich angeordnete Befehle mit eingebetteten einfarbigen Symbolen und editierbarer PDF-Zoom-Prozentanzeige.
-- **Favoriten-Ribbon:** Persönliche Befehlsauswahl, eigene Gruppen, Sortierung per Drag & Drop und synchronisierte Zoom-Steuerelemente.
-- **Registerkarten und Arbeitsbereiche:** Mehrere PDFs und Bilder in Registerkarten öffnen, benannte Arbeitsbereiche speichern und Dokumente samt Zoom-Einstellungen wiederherstellen.
-- **PDF-Vergleich:** Zwei PDFs nebeneinander anzeigen; **S** synchronisiert das Scrollen, **Z** den Zoom (jeweils links → rechts).
-- **Navigation:** Einstellbares Standardlayout und Standardvergrößerung, flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
-- **Suche:** Einzelne PDFs durchsuchen oder alle geöffneten PDFs gemeinsam mit **Strg+Umschalt+F**.
-- **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
-- **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten umsortieren, markierte Seiten zwischen PDF-Registerkarten kopieren oder verschieben, drehen, löschen oder extrahieren.
-- **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
-- **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
-- **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
-- **PDF-Inspektor:** Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und rekursive Bildanalyse (Strg+D).
-- **Weitere Funktionen:** PDF-Anlagen verwalten, PDF-Seiten als Bilder oder Text exportieren, DE/EN-Oberfläche und verschiedene Designs.
+Diese Werkzeuge sind in einer portablen, lokal ausgeführten Anwendung vereint, ganz ohne Abonnement.
 
 ## Arbeitsbereiche – dort weitermachen, wo du aufgehört hast
 
@@ -290,6 +273,22 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 </div>
 
+## Funktionen im Überblick
+
+- **VCL-Ribbon:** Adaptive Spaltenbreiten, übersichtlich angeordnete Befehle mit eingebetteten einfarbigen Symbolen und editierbarer PDF-Zoom-Prozentanzeige.
+- **Favoriten-Ribbon:** Persönliche Befehlsauswahl, eigene Gruppen, Sortierung per Drag & Drop und synchronisierte Zoom-Steuerelemente.
+- **Registerkarten und Arbeitsbereiche:** Mehrere PDFs und Bilder in Registerkarten öffnen, benannte Arbeitsbereiche speichern und Dokumente samt Zoom-Einstellungen wiederherstellen.
+- **PDF-Vergleich:** Zwei PDFs nebeneinander anzeigen; **S** synchronisiert das Scrollen, **Z** den Zoom (jeweils links → rechts).
+- **Navigation:** Einstellbares Standardlayout und Standardvergrößerung, flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
+- **Suche:** Einzelne PDFs durchsuchen oder alle geöffneten PDFs gemeinsam mit **Strg+Umschalt+F**.
+- **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
+- **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten umsortieren, markierte Seiten zwischen PDF-Registerkarten kopieren oder verschieben, drehen, löschen oder extrahieren.
+- **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
+- **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
+- **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
+- **PDF-Inspektor:** Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und rekursive Bildanalyse (Strg+D).
+- **Weitere Funktionen:** PDF-Anlagen verwalten, PDF-Seiten als Bilder oder Text exportieren, DE/EN-Oberfläche und verschiedene Designs.
+
 ## Screenshots
 
 *Klicke auf ein Vorschaubild, um die vollständige Ansicht zu öffnen.*
@@ -311,6 +310,47 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 3. PDFs über **Strg+O**, Drag & Drop oder den Windows-Explorer öffnen. Unterstützte Bilddateien können ebenfalls geöffnet werden.
 
 **Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Seitenobjekte begrenzt; Seiten mit nicht unterstützten Objekttypen sind vor Objekttransformationen geschützt.
+
+## Neu in Version 3.5.3
+
+- **Dokumentübergreifende Seitenverwaltung:** Eine oder mehrere markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen, um Seiten in ihrer ursprünglichen Reihenfolge zu kopieren oder zu verschieben. Die Seiten werden am Ende des Zieldokuments angehängt; Sicherheitsprüfungen schützen nicht unterstützte Dokumente.
+- **PDF-Inspektor (Strg+D):** Fünf Ansichten für Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und Bildanalyse. Mit Schrifteinbettungsstatus und erkennbaren eingebetteten Schriftprogrammformaten, Papierformaten und Drehung sowie rekursiver Analyse von Text-, Vektor- und Bildobjekten. Bilddetails umfassen Pixelabmessungen, DPI und Farbraum, soweit verfügbar.
+- **Objektplatzierung:** Neu eingefügte Bilder, Texte und Hyperlinks vor der Bestätigung mit OK verschieben; ESC verwirft die Platzierung. Text und Hyperlinks verwenden gemeinsame Einstellungen für Schriftart, Größe, Fett, Kursiv und Unterstrichen; Hyperlinks sind blau.
+- **Bearbeitungswerkzeuge:** Aktive Zeichenwerkzeuge werden sichtbar eingerahmt.
+- **Verbesserte Miniaturansichten:** Optimierte Auswahlrahmen und Abstände, stabile Größenänderung mit sichtbarer aktiver Miniaturansicht und sichereres Nachladen.
+- **Stabilität und Bedienkomfort:** Aussagekräftigere Meldungen zur Seitenübertragung, einheitliche Textgröße vor und nach der Bestätigung und aktualisierte zweisprachige Funktionsübersicht.
+
+<details>
+<summary>Highlights früherer Versionen</summary>
+
+#### Highlights aus Version 3.5.2
+
+- **Eigene Lesezeichen:** Hinzufügen, umbenennen, löschen und per Einfachklick aufrufen; separate Speicherung im portablen Programmordner. Zugriff über das Ribbon „Ansicht“ und die Kontextmenüs der Seiten und Miniaturansichten.
+- **Individuell konfigurierbares Favoriten-Ribbon:** Ein eigenes Ribbon mit häufig verwendeten Befehlen erstellen, Befehle per Rechtsklick hinzufügen oder entfernen, Favoriten in eigenen Gruppen organisieren und per Drag & Drop sortieren. Unterstützt „Seite anpassen“ und das vollständige Zoom-Dropdown mit automatischer Synchronisierung, die Auswahl als Standard-Registerkarte sowie die dauerhafte portable Speicherung.
+- **Überarbeitete Oberfläche:** Abgerundete Registerkarten, kompaktere Registerkartensuche und QuickInfos sowie eine schmalere Miniaturansichtsleiste unter 4K.
+- **Kontextabhängiges Ribbon:** „Ansicht“ beim Öffnen der ersten PDF oder einer Bilddatei; Gruppen „Bilder“ und „Vergleichen“ nur bei passenden Dokumenttypen sichtbar.
+- **Bedienkomfort:** Verbesserte Positionierung des Anlagenfensters und diverse Fehlerkorrekturen.
+
+#### Highlights aus Version 3.5.1
+
+- **Standardansicht:** Einstellbares Seitenlayout und Standardvergrößerung, einschließlich automatischer Berücksichtigung der PDF-Layoutvorgaben und der letzten Vergrößerung.
+- **Einheitlicher Zoom:** 15 Vergrößerungsstufen von 10 % bis 1000 % mit automatischer Begrenzung für eine sichere Darstellung.
+- **Designauswahl:** Kompaktes Dropdown-Menü mit farbigen Miniaturvorschauen.
+- **Schnellere Wiederherstellung:** Flüssigerer Fenster- und Ribbon-Aufbau beim Wiederherstellen von Sitzungen und Arbeitsbereichen sowie beim Öffnen von Dokumenten über die Startseite.
+- **Überarbeitete Oberfläche:** Neu organisierte Registerkarte „Optionen“, DPI-abhängiges Layout und aktualisierte zweisprachige Funktionsübersicht.
+
+#### Highlights früherer Versionen (3.2.0–3.5.0)
+
+- Optimiertes PDF-Rendering, Seitenzwischenspeicherung, flüssigeres Scrollen und Handwerkzeug mit mittlerer Maustaste.
+- Automatische Sitzungsspeicherung und Wiederherstellung mit drei konfigurierbaren Startoptionen; verbesserte Arbeitsbereichs- und Anlagenverwaltung.
+- Adaptives VCL-Ribbon mit eingebetteten einfarbigen Symbolen, editierbarer Zoom-Prozentanzeige und WQHD-/4K-Unterstützung.
+- PDF-Metadaten und unterstützte Text-, Bild- und Vektorobjekte bearbeiten, mit Rückgängig/Wiederholen und Sicherheitsprüfungen.
+- PDF-Bilder einfügen und extrahieren, Seiten exportieren, Dokumentenschriftarten anzeigen und durch mehrseitige TIFF-Dateien navigieren.
+- Unterschriften, Messwerkzeuge, Hyperlink-Bearbeitung sowie optische und endgültige Schwärzung.
+- PDF-Vergleich in geteilter Ansicht, synchronisierte Navigation, Kennzeichnung ungespeicherter Änderungen und E-Mail-Versand.
+- Verbesserte PDFium-Integration, zweisprachige Oberfläche, portable Nutzung und diverse Fehlerkorrekturen.
+
+</details>
 
 ## Portabilität und Lizenz
 
