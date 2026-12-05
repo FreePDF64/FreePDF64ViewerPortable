@@ -8,7 +8,7 @@
 
 **No ads · No AI features · No subscriptions** | **Werbefrei · Keine KI-Funktionen · Keine Abonnements**
 
-[English](#english) · [Deutsch](#deutsch)
+[English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
 
 [**Download / Releases**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · [**Project page**](https://github.com/FreePDF64/FreePDF64ViewerPortable)
 
@@ -83,6 +83,34 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 - **Portable workflow:** Workspace management is integrated into the viewer, without a separate project-management application.
 
 See the **Workspaces** screenshot below for the management interface.
+
+## Feature demonstrations
+
+*Click an animation to open it at full size.*
+
+### Customizable Favorites Ribbon
+
+<div align="center">
+
+<a href="images/Favorites.gif"><img src="images/Favorites.gif" alt="Customizable Favorites Ribbon" width="900"></a>
+
+</div>
+
+### Workspaces
+
+<div align="center">
+
+<a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Workspaces" width="900"></a>
+
+</div>
+
+### Miscellaneous features
+
+<div align="center">
+
+<a href="images/Miscellaneous.gif"><img src="images/Miscellaneous.gif" alt="Miscellaneous features" width="900"></a>
+
+</div>
 
 ## Screenshots
 
@@ -181,6 +209,34 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 - **Portabel arbeiten:** Die Arbeitsbereichsverwaltung ist direkt in den Viewer integriert – ohne zusätzliches Projektverwaltungsprogramm.
 
 Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
+
+## Funktionsvideos
+
+*Englische Programmoberfläche. Klicke auf eine Animation, um sie in voller Größe zu öffnen.*
+
+### Individuelles Favoriten-Ribbon
+
+<div align="center">
+
+<a href="images/Favorites.gif"><img src="images/Favorites.gif" alt="Individuelles Favoriten-Ribbon" width="900"></a>
+
+</div>
+
+### Arbeitsbereiche
+
+<div align="center">
+
+<a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Arbeitsbereiche" width="900"></a>
+
+</div>
+
+### Weitere Funktionen
+
+<div align="center">
+
+<a href="images/Miscellaneous.gif"><img src="images/Miscellaneous.gif" alt="Weitere Funktionen" width="900"></a>
+
+</div>
 
 ## Screenshots
 
