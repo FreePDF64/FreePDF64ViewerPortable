@@ -88,6 +88,14 @@ See the **Workspaces** screenshot below for the management interface.
 
 *Click an animation to open it at full size.*
 
+### Personal bookmarks
+
+<div align="center">
+
+<a href="images/Bookmarks.gif"><img src="images/Bookmarks.gif" alt="Personal bookmarks" width="900"></a>
+
+</div>
+
 ### Customizable Favorites Ribbon
 
 <div align="center">
@@ -221,6 +229,14 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 ## Funktionsvideos
 
 *Englische Programmoberfläche. Klicke auf eine Animation, um sie in voller Größe zu öffnen.*
+
+### Eigene Lesezeichen
+
+<div align="center">
+
+<a href="images/Bookmarks.gif"><img src="images/Bookmarks.gif" alt="Eigene Lesezeichen" width="900"></a>
+
+</div>
 
 ### Individuelles Favoriten-Ribbon
 
