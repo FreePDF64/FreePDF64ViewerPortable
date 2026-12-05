@@ -88,11 +88,11 @@ See the **Workspaces** screenshot below for the management interface.
 
 *Click an animation to open it at full size.*
 
-### Personal bookmarks
+### Workspaces
 
 <div align="center">
 
-<a href="images/Bookmarks.gif"><img src="images/Bookmarks.gif" alt="Personal bookmarks" width="900"></a>
+<a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Workspaces" width="900"></a>
 
 </div>
 
@@ -101,14 +101,6 @@ See the **Workspaces** screenshot below for the management interface.
 <div align="center">
 
 <a href="images/Favorites.gif"><img src="images/Favorites.gif" alt="Customizable Favorites Ribbon" width="900"></a>
-
-</div>
-
-### Workspaces
-
-<div align="center">
-
-<a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Workspaces" width="900"></a>
 
 </div>
 
@@ -125,6 +117,14 @@ See the **Workspaces** screenshot below for the management interface.
 <div align="center">
 
 <a href="images/Miscellaneous.gif"><img src="images/Miscellaneous.gif" alt="Miscellaneous features" width="900"></a>
+
+</div>
+
+### Personal bookmarks
+
+<div align="center">
+
+<a href="images/Bookmarks.gif"><img src="images/Bookmarks.gif" alt="Personal bookmarks" width="900"></a>
 
 </div>
 
@@ -230,11 +230,11 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 *Englische Programmoberfläche. Klicke auf eine Animation, um sie in voller Größe zu öffnen.*
 
-### Eigene Lesezeichen
+### Arbeitsbereiche
 
 <div align="center">
 
-<a href="images/Bookmarks.gif"><img src="images/Bookmarks.gif" alt="Eigene Lesezeichen" width="900"></a>
+<a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Arbeitsbereiche" width="900"></a>
 
 </div>
 
@@ -243,14 +243,6 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 <div align="center">
 
 <a href="images/Favorites.gif"><img src="images/Favorites.gif" alt="Individuelles Favoriten-Ribbon" width="900"></a>
-
-</div>
-
-### Arbeitsbereiche
-
-<div align="center">
-
-<a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Arbeitsbereiche" width="900"></a>
 
 </div>
 
@@ -267,6 +259,14 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 <div align="center">
 
 <a href="images/Miscellaneous.gif"><img src="images/Miscellaneous.gif" alt="Weitere Funktionen" width="900"></a>
+
+</div>
+
+### Eigene Lesezeichen
+
+<div align="center">
+
+<a href="images/Bookmarks.gif"><img src="images/Bookmarks.gif" alt="Eigene Lesezeichen" width="900"></a>
 
 </div>
 
