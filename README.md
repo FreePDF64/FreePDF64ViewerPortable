@@ -2,7 +2,7 @@
 
 <img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="200">
 
-# FreePDF64-Viewer Portable 3.5.2
+# FreePDF64-Viewer Portable 3.5.3
 
 **Free, open-source PDF and image viewer for Windows – portable, fast and versatile.**
 
@@ -32,7 +32,16 @@ FreePDF64-Viewer Portable is a free, open-source PDF viewer for Windows. It comb
 
 FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligence (AI) and requires no subscription. PDF processing takes place locally on your computer.
 
-## New in version 3.5.2
+## New in version 3.5.3
+
+- **Cross-document page management:** Drag one or more selected thumbnails onto another PDF tab to copy or move pages in their original order. Pages are appended to the destination; safety checks protect unsupported documents.
+- **PDF inspector (Ctrl+D):** Five views for document information, PDF object editing, fonts, page analysis and image analysis. Includes font embedding status and recognizable embedded font program formats, page sizes and rotation, and recursive analysis of text, vector and image objects. Image details include pixel dimensions, DPI and color space where available.
+- **Object placement:** Move newly inserted images, text and hyperlinks before confirming with OK; Esc cancels pending placement. Text and hyperlinks share font family, size, bold, italic and underline controls; hyperlinks are blue.
+- **Editing tools:** Active drawing tools are visibly outlined.
+- **Thumbnail improvements:** Refined selection borders and spacing, stable resizing with the active thumbnail kept visible, and safer thumbnail loading.
+- **Stability and usability:** More informative page-transfer messages, consistent text size before and after confirmation, and updated bilingual feature overview.
+
+### Highlights from version 3.5.2
 
 - **Personal bookmarks:** Add, rename, delete and open bookmarks with a single click; stored separately in the portable application folder. Accessible from the View Ribbon and page/thumbnail context menus.
 - **Customizable Favorites Ribbon:** Create a personal Ribbon with frequently used commands, add or remove commands via right-click, organize favorites into custom groups and rearrange them using drag and drop. Supports the Fit Page button and the complete zoom drop-down with automatic synchronization, optional selection as the default Ribbon tab, and persistent portable storage.
@@ -68,11 +77,12 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 - **Navigation:** Configurable default layout and zoom, smooth scrolling and mouse panning with the hand tool or middle mouse button.
 - **Search:** Search one PDF or all open PDFs using **Ctrl+Shift+F**.
 - **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
-- **Page management:** Resizable thumbnails; drag and drop pages to reorder, rotate, delete, or extract them.
+- **Page management:** Resizable thumbnails; reorder pages, copy or move selected pages between PDF tabs, rotate, delete or extract pages.
 - **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
 - **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
 - **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
-- **More:** View PDF font information, manage attachments, export PDF pages as images or text, switch between German and English, and choose interface themes.
+- **PDF inspector:** Document information, object editing, font overview, page analysis and recursive image analysis (Ctrl+D).
+- **More:** manage attachments, export PDF pages as images or text, switch between German and English, and choose interface themes.
 
 ## Workspaces – pick up where you left off
 
@@ -174,7 +184,16 @@ FreePDF64-Viewer Portable ist ein kostenloser Open-Source-PDF-Viewer für Window
 
 FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intelligenz (KI) ein und erfordert kein Abonnement. Die PDF-Verarbeitung erfolgt lokal auf deinem Computer.
 
-## Neu in Version 3.5.2
+## Neu in Version 3.5.3
+
+- **Dokumentübergreifende Seitenverwaltung:** Eine oder mehrere markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen, um Seiten in ihrer ursprünglichen Reihenfolge zu kopieren oder zu verschieben. Die Seiten werden am Ende des Zieldokuments angehängt; Sicherheitsprüfungen schützen nicht unterstützte Dokumente.
+- **PDF-Inspektor (Strg+D):** Fünf Ansichten für Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und Bildanalyse. Mit Schrifteinbettungsstatus und erkennbaren eingebetteten Schriftprogrammformaten, Papierformaten und Drehung sowie rekursiver Analyse von Text-, Vektor- und Bildobjekten. Bilddetails umfassen Pixelabmessungen, DPI und Farbraum, soweit verfügbar.
+- **Objektplatzierung:** Neu eingefügte Bilder, Texte und Hyperlinks vor der Bestätigung mit OK verschieben; ESC verwirft die Platzierung. Text und Hyperlinks verwenden gemeinsame Einstellungen für Schriftart, Größe, Fett, Kursiv und Unterstrichen; Hyperlinks sind blau.
+- **Bearbeitungswerkzeuge:** Aktive Zeichenwerkzeuge werden sichtbar eingerahmt.
+- **Verbesserte Miniaturansichten:** Optimierte Auswahlrahmen und Abstände, stabile Größenänderung mit sichtbarer aktiver Miniaturansicht und sichereres Nachladen.
+- **Stabilität und Bedienkomfort:** Aussagekräftigere Meldungen zur Seitenübertragung, einheitliche Textgröße vor und nach der Bestätigung und aktualisierte zweisprachige Funktionsübersicht.
+
+### Highlights aus Version 3.5.2
 
 - **Eigene Lesezeichen:** Hinzufügen, umbenennen, löschen und per Einfachklick aufrufen; separate Speicherung im portablen Programmordner. Zugriff über das Ribbon „Ansicht“ und die Kontextmenüs der Seiten und Miniaturansichten.
 - **Individuell konfigurierbares Favoriten-Ribbon:** Ein eigenes Ribbon mit häufig verwendeten Befehlen erstellen, Befehle per Rechtsklick hinzufügen oder entfernen, Favoriten in eigenen Gruppen organisieren und per Drag & Drop sortieren. Unterstützt „Seite anpassen“ und das vollständige Zoom-Dropdown mit automatischer Synchronisierung, die Auswahl als Standard-Registerkarte sowie die dauerhafte portable Speicherung.
@@ -210,11 +229,12 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 - **Navigation:** Einstellbares Standardlayout und Standardvergrößerung, flüssiges Scrollen und Verschieben mit dem Handwerkzeug oder der mittleren Maustaste.
 - **Suche:** Einzelne PDFs durchsuchen oder alle geöffneten PDFs gemeinsam mit **Strg+Umschalt+F**.
 - **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
-- **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten per Drag & Drop verschieben, drehen, löschen oder extrahieren.
+- **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten umsortieren, markierte Seiten zwischen PDF-Registerkarten kopieren oder verschieben, drehen, löschen oder extrahieren.
 - **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
 - **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
 - **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
-- **Weitere Funktionen:** PDF-Schriftarten anzeigen, PDF-Anlagen verwalten, PDF-Seiten als Bilder oder Text exportieren, DE/EN-Oberfläche und verschiedene Designs.
+- **PDF-Inspektor:** Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und rekursive Bildanalyse (Strg+D).
+- **Weitere Funktionen:** PDF-Anlagen verwalten, PDF-Seiten als Bilder oder Text exportieren, DE/EN-Oberfläche und verschiedene Designs.
 
 ## Arbeitsbereiche – dort weitermachen, wo du aufgehört hast
 
