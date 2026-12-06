@@ -4,7 +4,15 @@
 
 # FreePDF64-Viewer Portable 3.5.3
 
-**Free, open-source PDF and image viewer for Windows – portable, fast and versatile.**
+**Your productive PDF workspace for Windows.**
+
+**Dein produktiver PDF-Arbeitsplatz für Windows.**
+
+Organize PDFs. Manage your projects. Continue where you left off.
+
+PDFs organisieren. Projekte verwalten. Dort weitermachen, wo du aufgehört hast.
+
+*Free and open source · Portable · PDF and image viewer with editing tools*
 
 **No ads · No AI features · No subscriptions** | **Werbefrei · Keine KI-Funktionen · Keine Abonnements**
 
@@ -26,7 +34,11 @@
 
 # English
 
-FreePDF64-Viewer Portable is a free, open-source PDF viewer for Windows. It combines a fast PDF and image viewer with tabs, **named, reusable workspaces**, cross-document search, side-by-side viewing, and practical PDF tools. Save a collection of open documents and return to it later instead of reopening every file individually. Settings are stored locally in the application folder.
+FreePDF64-Viewer Portable is a free, open-source PDF and image viewer with editing tools for Windows, designed for people who work with multiple documents every day.
+
+Imagine opening all the PDFs for a project with a single click instead of searching for each file again. Switch between documents like browser tabs, save named workspaces, restore your previous session and return to important passages using personal bookmarks.
+
+Whether you work with technical manuals, research papers or project documentation, the viewer brings document organization, navigation, comparison and editing together in one portable application. Settings stay locally in the application folder.
 
 ## Privacy and independence
 
@@ -36,14 +48,16 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 
 | Feature | What it helps you do |
 | --- | --- |
-| **[Named workspaces](#workspaces--pick-up-where-you-left-off)** | Save and restore entire collections of documents with their zoom settings. |
-| **Cross-document page management** | Drag selected thumbnails onto another PDF tab to copy or move pages without intermediate files. |
-| **Customizable Favorites Ribbon** | Build your own command groups, including synchronized zoom controls. |
-| **PDF inspector (Ctrl+D)** | Examine document information, fonts and embedding, page geometry, and nested image objects with pixel dimensions, DPI and color spaces where available. |
-| **PDF object editing** | Move, resize and rotate supported existing text, image and vector objects; position new images, text and hyperlinks before confirming. |
+| **[Named workspaces](#workspaces--pick-up-where-you-left-off)** | Reopen entire projects with a single click, including saved zoom settings. |
+| **Session restoration** | Resume work with your previously open documents when you next start the viewer. |
+| **Tabbed workspace** | Switch between multiple PDFs and images without reopening them. |
 | **Personal bookmarks** | Keep your own navigation points separately without changing the PDF. |
 | **Cross-document search** | Search all open PDFs in one operation. |
 | **Synchronized side-by-side view** | Compare documents with synchronized scrolling and zoom. |
+| **Customizable Favorites Ribbon** | Build your own command groups, including synchronized zoom controls. |
+| **Cross-document page management** | Drag selected thumbnails onto another PDF tab to copy or move pages without intermediate files. |
+| **PDF inspector (Ctrl+D)** | Examine document information, fonts and embedding, page geometry, and nested image objects with pixel dimensions, DPI and color spaces where available. |
+| **PDF object editing** | Move, resize and rotate supported existing text, image and vector objects; position new images, text and hyperlinks before confirming. |
 
 These tools are integrated into a portable, locally running application, with no subscription required.
 
@@ -63,6 +77,8 @@ See the **Workspaces** screenshot below for the management interface.
 
 ### Workspaces
 
+Save a document collection and reopen it whenever you return to a project.
+
 <div align="center">
 
 <a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Workspaces" width="900"></a>
@@ -70,6 +86,8 @@ See the **Workspaces** screenshot below for the management interface.
 </div>
 
 ### Customizable Favorites Ribbon
+
+Keep your most frequently used commands together in your own Ribbon.
 
 <div align="center">
 
@@ -79,6 +97,8 @@ See the **Workspaces** screenshot below for the management interface.
 
 ### Thumbnails and page management
 
+Rearrange pages visually or transfer them directly between PDF tabs.
+
 <div align="center">
 
 <a href="images/Thumbnails.gif"><img src="images/Thumbnails.gif" alt="Thumbnails and page management" width="900"></a>
@@ -87,6 +107,8 @@ See the **Workspaces** screenshot below for the management interface.
 
 ### Miscellaneous features
 
+Explore additional tools for everyday PDF work.
+
 <div align="center">
 
 <a href="images/Miscellaneous.gif"><img src="images/Miscellaneous.gif" alt="Miscellaneous features" width="900"></a>
@@ -94,6 +116,8 @@ See the **Workspaces** screenshot below for the management interface.
 </div>
 
 ### Personal bookmarks
+
+Return to important passages without modifying the original PDF.
 
 <div align="center">
 
@@ -198,7 +222,11 @@ License texts and copyright notices for PDFium, V8, and bundled third-party libr
 
 # Deutsch
 
-FreePDF64-Viewer Portable ist ein kostenloser Open-Source-PDF-Viewer für Windows. Er vereint einen schnellen PDF- und Bildbetrachter mit Registerkarten, **benannten und wiederverwendbaren Arbeitsbereichen**, dokumentübergreifender Suche, Zweifensteransicht und praktischen PDF-Werkzeugen. Zusammengehörige Dokumente lassen sich als Arbeitsbereich speichern und später bequem wieder öffnen. Die Einstellungen bleiben lokal im Programmordner.
+FreePDF64-Viewer Portable ist ein kostenloser, quelloffener PDF- und Bildbetrachter mit Bearbeitungswerkzeugen für Windows – entwickelt für Anwender, die täglich mit mehreren Dokumenten arbeiten.
+
+Öffne alle PDFs eines Projekts mit einem Klick, statt jede Datei erneut suchen zu müssen. Wechsle zwischen Dokumenten wie zwischen Browser-Registerkarten, speichere benannte Arbeitsbereiche, stelle deine letzte Sitzung wieder her und kehre mit eigenen Lesezeichen zu wichtigen Textstellen zurück.
+
+Ob technische Handbücher, wissenschaftliche Arbeiten oder Projektdokumentationen: Der Viewer vereint Dokumentorganisation, Navigation, Vergleich und Bearbeitung in einer portablen Anwendung. Die Einstellungen bleiben lokal im Programmordner.
 
 ## Datenschutz und Unabhängigkeit
 
@@ -208,14 +236,16 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 
 | Funktion | Praktischer Nutzen |
 | --- | --- |
-| **[Benannte Arbeitsbereiche](#arbeitsbereiche--dort-weitermachen-wo-du-aufgehört-hast)** | Ganze Dokumentensammlungen einschließlich Zoom-Einstellungen speichern und wiederherstellen. |
-| **Dokumentübergreifende Seitenverwaltung** | Markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen und Seiten ohne Zwischendateien kopieren oder verschieben. |
-| **Individuelles Favoriten-Ribbon** | Eigene Befehlsgruppen einschließlich synchronisierter Zoom-Steuerelemente zusammenstellen. |
-| **PDF-Inspektor (Strg+D)** | Dokumentinformationen, Schriftarten und Einbettung, Seitengeometrie sowie verschachtelte Bildobjekte mit Pixelabmessungen, DPI und Farbräumen untersuchen, soweit verfügbar. |
-| **PDF-Objektbearbeitung** | Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; neue Bilder, Texte und Hyperlinks vor der Bestätigung positionieren. |
+| **[Benannte Arbeitsbereiche](#arbeitsbereiche--dort-weitermachen-wo-du-aufgehört-hast)** | Ganze Projekte mit einem Klick einschließlich gespeicherter Zoom-Einstellungen wieder öffnen. |
+| **Sitzungswiederherstellung** | Beim nächsten Programmstart mit den zuvor geöffneten Dokumenten weiterarbeiten. |
+| **Registerkarten** | Zwischen mehreren PDFs und Bildern wechseln, ohne sie erneut öffnen zu müssen. |
 | **Eigene Lesezeichen** | Persönliche Navigationspunkte separat speichern, ohne die PDF zu verändern. |
 | **Dokumentübergreifende Suche** | Alle geöffneten PDFs in einem Vorgang durchsuchen. |
 | **Synchronisierte Zweifensteransicht** | Dokumente mit synchronisiertem Scrollen und Zoom vergleichen. |
+| **Individuelles Favoriten-Ribbon** | Eigene Befehlsgruppen einschließlich synchronisierter Zoom-Steuerelemente zusammenstellen. |
+| **Dokumentübergreifende Seitenverwaltung** | Markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen und Seiten ohne Zwischendateien kopieren oder verschieben. |
+| **PDF-Inspektor (Strg+D)** | Dokumentinformationen, Schriftarten und Einbettung, Seitengeometrie sowie verschachtelte Bildobjekte mit Pixelabmessungen, DPI und Farbräumen untersuchen, soweit verfügbar. |
+| **PDF-Objektbearbeitung** | Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; neue Bilder, Texte und Hyperlinks vor der Bestätigung positionieren. |
 
 Diese Werkzeuge sind in einer portablen, lokal ausgeführten Anwendung vereint, ganz ohne Abonnement.
 
@@ -235,6 +265,8 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 ### Arbeitsbereiche
 
+Speichere zusammengehörige Dokumente und öffne sie bei der nächsten Projektarbeit gemeinsam.
+
 <div align="center">
 
 <a href="images/Workspaces.gif"><img src="images/Workspaces.gif" alt="Arbeitsbereiche" width="900"></a>
@@ -242,6 +274,8 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 </div>
 
 ### Individuelles Favoriten-Ribbon
+
+Stelle deine häufig verwendeten Befehle in einem eigenen Ribbon zusammen.
 
 <div align="center">
 
@@ -251,6 +285,8 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 ### Miniaturansichten und Seitenverwaltung
 
+Ordne Seiten visuell neu an oder übertrage sie direkt zwischen PDF-Registerkarten.
+
 <div align="center">
 
 <a href="images/Thumbnails.gif"><img src="images/Thumbnails.gif" alt="Miniaturansichten und Seitenverwaltung" width="900"></a>
@@ -259,6 +295,8 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 
 ### Weitere Funktionen
 
+Entdecke zusätzliche Werkzeuge für die tägliche PDF-Arbeit.
+
 <div align="center">
 
 <a href="images/Miscellaneous.gif"><img src="images/Miscellaneous.gif" alt="Weitere Funktionen" width="900"></a>
@@ -266,6 +304,8 @@ Der Screenshot **Arbeitsbereiche** weiter unten zeigt die Verwaltung.
 </div>
 
 ### Eigene Lesezeichen
+
+Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu verändern.
 
 <div align="center">
 
