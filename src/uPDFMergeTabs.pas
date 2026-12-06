@@ -49,6 +49,7 @@ type
       WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure RebuildRows;
     procedure SelectRow(Sender: TObject);
+    procedure UpdateRowSelection;
     procedure PagesChanged(Sender: TObject);
     procedure CheckChanged(Sender: TObject);
     procedure MoveUp(Sender: TObject);
@@ -173,16 +174,33 @@ begin
     Check.Top := (Panel.Height - Check.Height) div 2;
     Edit.Top := (Panel.Height - Edit.Height) div 2;
     Inc(RowTop, RowHeight);
-    if I = FSelectedRowIndex then
-      Panel.Color := $00F4E5D4;
+
   end;
   Rows.VertScrollBar.Range := RowTop;
+  ApplyPDFDialogDesign(Self);
+  UpdateRowSelection;
 end;
 
 procedure TMergeDialog.SelectRow(Sender: TObject);
 begin
   FSelectedRowIndex := TControl(Sender).Tag;
-  // Nicht während der Bearbeitung die Eingabefelder neu erstellen.
+  UpdateRowSelection;
+end;
+
+procedure TMergeDialog.UpdateRowSelection;
+var
+  I: Integer;
+  Panel: TPanel;
+begin
+  for I := 0 to Rows.ControlCount - 1 do
+    if Rows.Controls[I] is TPanel then
+    begin
+      Panel := TPanel(Rows.Controls[I]);
+      if Panel.Tag = FSelectedRowIndex then
+        Panel.Color := RGB(212, 229, 244)
+      else
+        Panel.Color := Rows.Color;
+    end;
 end;
 
 procedure TMergeDialog.PagesChanged(Sender: TObject);
@@ -199,7 +217,7 @@ begin
   I := TControl(Sender).Tag;
   if (I >= 0) and (I < Entries.Count) then
     TMergeEntry(Entries[I]).Selected := TCheckBox(Sender).Checked;
-  FSelectedRowIndex := I;
+  SelectRow(Sender);
 end;
 
 procedure TMergeDialog.MoveItem(Delta: Integer);
@@ -362,7 +380,7 @@ begin
     if not Written and FileExists(TempOutput) then
       DeleteFile(TempOutput);
   end;
-  // Die vorhandene Zieldatei erst nach erfolgreichem Schreiben ersetzen.
+  // Zieldatei erst nach erfolgreichem Schreiben ersetzen.
   if not MoveFileEx(PChar(TempOutput), PChar(AOutput),
     MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
   begin
@@ -391,9 +409,9 @@ begin
     Exit;
   end;
   Dialog := TMergeDialog.CreateNew(AOwner);
-  Dialog.Entries := TList.Create;
   try
-    Dialog.Caption := Tr('PDFs zusammenführen ...');
+    Dialog.Entries := TList.Create;
+    Dialog.Caption := Tr('PDFs zusammenführen...');
     Dialog.Position := poOwnerFormCenter;
     Dialog.BorderStyle := bsDialog;
     Dialog.Scaled := False;
@@ -429,10 +447,15 @@ begin
     for I := 0 to AFiles.Count - 1 do
     begin
       Entry := TMergeEntry.Create;
-      Entry.FileName := AFiles[I];
-      Entry.Pages := Tr('Alle');
-      Entry.Selected := True;
-      Dialog.Entries.Add(Entry);
+      try
+        Entry.FileName := AFiles[I];
+        Entry.Pages := Tr('Alle');
+        Entry.Selected := True;
+        Dialog.Entries.Add(Entry);
+      except
+        Entry.Free;
+        raise;
+      end;
     end;
     Dialog.RebuildRows;
     UpButton := TButton.Create(Dialog);
@@ -464,6 +487,7 @@ begin
     CancelButton.ModalResult := mrCancel;
     CancelButton.Cancel := True; // ESC schließt den Dialog wie Abbrechen
     ApplyPDFDialogDesign(Dialog);
+    Dialog.UpdateRowSelection;
     if Dialog.ShowModal <> mrOk then Exit;
     Selected := TStringList.Create;
     try
@@ -484,7 +508,10 @@ begin
         SaveDlg.Filter := 'PDF (*.pdf)|*.pdf';
         SaveDlg.DefaultExt := 'pdf';
         SaveDlg.Options := [ofOverwritePrompt, ofPathMustExist, ofEnableSizing];
-        SaveDlg.FileName := 'Zusammengefuehrt.pdf';
+        if SameText(PDFLanguage, 'en') then
+          SaveDlg.FileName := 'Merged.pdf'
+        else
+          SaveDlg.FileName := 'Zusammengeführt.pdf';
         if not SaveDlg.Execute then Exit;
         for N := 0 to Selected.Count - 1 do
           if SameText(ExpandFileName(SaveDlg.FileName),
@@ -498,7 +525,7 @@ begin
           MessageBox(Dialog.Handle,
             PChar(Tr('Die PDF-Dateien wurden erfolgreich zusammengeführt.') +
               sLineBreak + sLineBreak + ExpandFileName(SaveDlg.FileName)),
-            PChar(Tr('PDFs zusammenführen ...')), MB_OK or MB_ICONINFORMATION);
+            PChar(Tr('PDFs zusammenführen...')), MB_OK or MB_ICONINFORMATION);
         except
           on E: Exception do
             MessageDlg(E.Message, mtError, [mbOK], 0);
@@ -510,8 +537,9 @@ begin
       Selected.Free;
     end;
   finally
-    for I := 0 to Dialog.Entries.Count - 1 do
-      TObject(Dialog.Entries[I]).Free;
+    if Dialog.Entries <> nil then
+      for I := 0 to Dialog.Entries.Count - 1 do
+        TObject(Dialog.Entries[I]).Free;
     Dialog.Entries.Free;
     Dialog.Free;
   end;

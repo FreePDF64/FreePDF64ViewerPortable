@@ -251,8 +251,9 @@ begin
       repeat
         if (SR.Attr and faDirectory) <> 0 then Continue;
         PNG := TPngImage.Create;
-        Bmp := TBitmap.Create;
+        Bmp := nil;
         try
+          Bmp := TBitmap.Create;
           try
             PNG.LoadFromFile(IncludeTrailingPathDelimiter(FFolder)+SR.Name);
             Bmp.SetSize(FImages.Width,FImages.Height);
@@ -278,7 +279,7 @@ begin
             Item.Caption := ChangeFileExt(SR.Name,'');
             Item.ImageIndex := FImages.Add(Bmp,nil);
           except
-            // Defekte PNG-Dateien nicht in die Auswahl aufnehmen.
+            // Defekte PNG-Dateien überspringen.
           end;
         finally
           Bmp.Free;
@@ -435,7 +436,7 @@ begin
     // Zusätzliche Breite ausschließlich bei physischer 4K-Auflösung.
     if SignatureIs4KDisplay then
       D.ClientWidth := Max(D.ClientWidth, S(690));
-    // Für die Frage einen eigenen Bereich vorsehen; kein Überlappen.
+    // Separater Bereich für den Fragetext.
     D.ClientHeight := Margin + Max(TextHeight * 2, S(32));
     if Trim(ANote) <> '' then
       D.ClientHeight := D.ClientHeight + TextHeight * 3 + S(9);

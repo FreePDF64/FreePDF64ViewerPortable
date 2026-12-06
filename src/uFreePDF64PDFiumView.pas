@@ -7,15 +7,18 @@ uses
   uPDFLanguage,
   Winapi.Windows, Winapi.Messages, Winapi.CommDlg, Winapi.ShellAPI, Winapi.UxTheme, System.SysUtils, System.Classes, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Buttons, Vcl.Graphics, Vcl.Forms, Vcl.Dialogs, uPDFModernDialogs,
-  Vcl.Printers, Vcl.FileCtrl, Vcl.Clipbrd, Vcl.ComCtrls, Vcl.Menus, Vcl.AppEvnts, System.IniFiles, System.Generics.Collections, Math,
+  Vcl.Printers, Vcl.FileCtrl, Vcl.Clipbrd, Vcl.ComCtrls, Vcl.Menus, Vcl.AppEvnts, System.IniFiles, System.Generics.Collections, System.Generics.Defaults, Math,
   System.NetEncoding, System.Character, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, uFreePDF64PDFiumCore, uPDFSignatureDialog, uPDFSignatureLibrary, uPDFMetadataEditor;
 
 const
+  PDFZoomSteps: array[0..14] of Integer =
+    (10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800, 1000);
   WM_PDF_FINISH_TEXT = WM_APP + $5A2;
+  WM_PDF_RESIZE_TEXT = WM_APP + $5A3;
 
 type
-  // TWinControl/VCL deklariert diese Events als protected.
-  // Kleine Ableitungen machen sie fuer die programmatische Zuweisung zugaenglich.
+  // VCL-Ereignisse sind protected.
+  // Ableitungen ermöglichen die direkte Ereigniszuweisung.
   // TBitBtn zeichnet die Glyph-Bitmap selbst (auch mit aktivem Windows-Theme).
   TPDFiumSaveButton = class(TBitBtn)
   private
@@ -36,7 +39,7 @@ type
   end;
 
   // Hover-Rahmen fuer die Dropdown-Felder der Symbolleiste.
-  // Kein Aendern von Style, Font, ItemHeight oder Auswahl beim Hover.
+  // Hover ändert weder Style, Font, ItemHeight noch Auswahl.
   TPDFHoverComboBox = class(TComboBox)
   private
     FHover: Boolean;
@@ -50,7 +53,7 @@ type
     procedure SetHoverDesign(AValue: Integer);
   end;
 
-  // Owner-drawn toolbar button; original Windows rendering for design 0.
+  // Selbst gezeichnete Symbolleistenschaltfläche; native Windows-Darstellung bei Design 0.
   // Speichert das Originalsymbol direkt am Button. Beim Designwechsel
   // wird immer vom Original ausgegangen (keine kumulative Umfaerbung).
   TPDFGlyphOriginal = class(TComponent)
@@ -98,7 +101,7 @@ type
     procedure SetForceStandardDraw(AValue: Boolean);
   end;
 
-  // Ein einzelnes, DPI-abhaengig gezeichnetes Stift-und-Lineal-Symbol.
+  // DPI-skaliertes Stift-und-Lineal-Symbol.
   TPDFToolsButton = class(TBitBtn)
   private
     FHighlighted: Boolean;
@@ -174,11 +177,19 @@ type
     WasDelete: Boolean;
   end;
 
+  TPDFThumbDropEvent = function(Sender: TObject; const P: TPoint; const Pages: TArray<Integer>): Boolean of object;
+
   TFreePDF64PDFiumView = class(TPanel)
   private
     FCore: TFreePDF64PDFiumCore;
     FDocumentFormType: Integer; // M2.1: einmalig beim Oeffnen ermittelt
     FScroll: TPDFiumScrollBox;
+    FOwnTab: TButton;
+    FOwnTree: TTreeView;
+    FOwnMenu: TPopupMenu;
+    FOwnAdd, FOwnRename, FOwnDelete: TMenuItem;
+    FOwnFilter: string;
+    FOwnDragPage: Integer;
     FOutlinePanel: TPanel;
     FOutlineSplitter: TSplitter;
     FOutlineTree: TPDFiumOutlineTree;
@@ -198,6 +209,7 @@ type
     FThumbSelected: TList<Integer>;
     FThumbAnchor: Integer;
     FThumbDragSource: Integer;
+    FOnThumbDrop: TPDFThumbDropEvent;
     FThumbDragStart: TPoint;
     FThumbDragging: Boolean;
     FThumbSuppressClick: Boolean;
@@ -206,6 +218,8 @@ type
     FThumbDropTarget: Integer;
     FThumbMenu: TPopupMenu;
     FPageContextMenu: TPopupMenu;
+    FThumbBookmarkAdd, FThumbBookmarkShow: TMenuItem;
+    FThumbBookmarkPage: Integer;
     FOutlineMenu: TPopupMenu;
     FSelectionMenu: TPopupMenu;
     FOutlineExpandItem, FOutlineCollapseItem: TMenuItem;
@@ -227,7 +241,13 @@ type
     FLayoutPageLimit: Integer; // VCL-Seitencontrols erst nach der Erstanzeige erstellen
     FPageCacheLimit: Integer;
     FRenderTimer: TTimer;
+    FWheelTimer: TTimer;
+    FWheelTarget, FWheelExpected: Integer;
+    FWheelTick: UInt64;
+    FWheelFraction: Double;
+    FKeyboardScroll: Boolean;
     FLastScrollPosition: Integer;
+    FRenderScrollDirection: Integer;
     FScrollRenderPending: Boolean;
     FLastScrollTick: UInt64;
     FResizePending: Boolean;
@@ -257,6 +277,7 @@ type
     FInfoDetailsScroll: TScrollBox;
     FInfoFontsScroll: TScrollBox;
     FInfoObjectsScroll: TScrollBox;
+    FInfoPagesScroll, FInfoImagesScroll: TScrollBox;
     FPageEdit: TEdit;
     FGoPage: TButton;
     FFind: TButton;
@@ -278,6 +299,15 @@ type
     FLinkMenuItem: TMenuItem;
     FManageLinksMenuItem: TMenuItem;
     FLinkMode: Boolean;
+    FLinkPlacement, FLinkPlacementDragging: Boolean;
+    FLinkPlacementPage: Integer;
+    FLinkPlacementRect: TRect;
+    FLinkPlacementSize, FLinkPlacementOrigin: TPoint;
+    FLinkPlacementCaption, FLinkPlacementURL: string;
+    FLinkFontName: string;
+    FLinkFontSize: Integer;
+    FLinkFontColor: TColor;
+    FLinkFontStyle: TFontStyles;
     FLinkMovePending: Boolean;
     FLinkMovePage: Integer;
     FLinkMoveStart: TPoint;
@@ -304,6 +334,9 @@ type
     FSignatureDragOrigin: TPoint;
     FSignatureRectOrigin: TRect;
     FSignatureRect: TRect;
+    FSignaturePageWidth, FSignaturePageHeight: Integer;
+    FImageHistory: TArray<TRectF>;
+    FImageHistoryIndex: Integer;
     FRequiredFieldsMenuItem: TMenuItem;
     FMoveUpItem, FMoveDownItem, FExtractItem: TMenuItem;
     FShapeSelect: TComboBox;
@@ -374,6 +407,7 @@ type
     FUndoRedoGlyphPPI: Integer;
     FTextInsertMode: Boolean;
     FTextInsertColor: TColor;
+    FTextInsertStyle: TFontStyles;
     FTextInsertSize: Integer;
     FTextFontSelect: TComboBox;
     FTextSizeSelect: TComboBox;
@@ -381,6 +415,8 @@ type
     FTextColorSwatch: TPanel;
     FTextEditor: TEdit;
     FTextResizeGrip: TPanel;
+    FTextMoveGrip: TPanel;
+    FTextOKButton: TButton;
     FTextResizing: Boolean;
     FTextResizeStart: TPoint;
     FTextResizeWidth, FTextResizeHeight: Integer;
@@ -400,6 +436,7 @@ type
     FRedactionRedoPages: TList<Integer>;
     FSelecting: Boolean;
     FDraggingPage: Boolean;
+    FDragPageButton: TMouseButton;
     FActiveFormWidgetPage: Integer;
     FActiveFormWidgetIndex: Integer;
     FInlineFormEditor: TCustomEdit;
@@ -420,6 +457,7 @@ type
     FFitMode: Boolean;
     FViewMode: Integer; // 0 = Seitenbreite, 1 = ganze Seite, 2 = 100 %, 3 = frei
     FTwoPage: Boolean;
+    FFirstPageRight: Boolean;
     FContinuous: Boolean;
     FFlowSelect: TComboBox;
     FFlowToggleButton: TButton;
@@ -427,6 +465,7 @@ type
     FTwoPageIcon: TImage;
     FViewSelect: TComboBox;
     FInitialRenderDeferred: Boolean;
+    FInitialZoomChoice, FInitialLayoutChoice: Integer;
     FSidebarInitPending: Boolean;
     procedure ToggleObjectEditing;
     procedure ObjectSelectionRedraw;
@@ -438,8 +477,19 @@ type
     procedure UpdateObjectRotationPreview(Img: TPDFiumImage; X, Y: Integer; AShift: TShiftState);
     procedure ApplyRibbonOnlyLayout;
     procedure CommitSignature;
+    function PlacementOKRect(AImage: TPDFiumImage): TRect;
+    procedure RecordImagePlacement;
+    procedure RestoreImagePlacement;
+    procedure SyncImagePlacementSize;
+    procedure CancelLinkPlacement;
+    procedure CommitLinkPlacement;
+    procedure SyncLinkPlacement(AImage: TPDFiumImage);
+    procedure FitLinkPlacement(AImage: TPDFiumImage);
+    function LinkPlacementOK(AImage: TPDFiumImage): TRect;
+    procedure CommitPendingImageForSave;
     procedure UpdateTwoPageIcon;
     procedure UpdateThumbDragVisual(const ScreenPos: TPoint);
+    procedure RefreshAfterPageTransfer(APage: Integer);
     procedure EndThumbDragVisual;
     procedure UpdateFormFocusFrame;
     procedure UpdateInlineFormEditorFont;
@@ -464,6 +514,20 @@ type
     function CachedPageSize(APage: Integer; out AW, AH: Single): Boolean;
     procedure SearchTimerTick(Sender: TObject);
     procedure ToggleEditBar(Sender: TObject);
+    procedure ShowOwnBookmarks(Sender: TObject);
+    procedure RefreshOwnBookmarks;
+    procedure OwnBookmarkDragOver(Sender, Source: TObject; X, Y: Integer; State: TDragState; var Accept: Boolean);
+    procedure OwnBookmarkDragDrop(Sender, Source: TObject; X, Y: Integer);
+    procedure OwnBookmarkStartDrag(Sender: TObject; var DragObject: TDragObject);
+    procedure OwnBookmarkSort(Sender: TObject);
+    procedure OwnBookmarkFilter(Sender: TObject);
+    procedure StoreOwnOrder;
+    procedure OwnBookmarkAction(Sender: TObject);
+    procedure ContextBookmarkAdd(Sender: TObject);
+    procedure SaveOwnBookmark(APage, Action: Integer);
+    procedure OwnBookmarkJump(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OwnBookmarkMenu(Sender: TObject);
+    function OwnBookmarkSection: string;
     procedure ToggleOutline(Sender: TObject);
     procedure OutlineTabClick(Sender: TObject);
     procedure ThumbClick(Sender: TObject);
@@ -516,6 +580,7 @@ type
     procedure InfoDialogMouseWheel(Sender: TObject; Shift: TShiftState;
       WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure InfoCloseButtonClick(Sender: TObject);
+    procedure InfoExportClick(Sender: TObject);
     procedure MetadataEditClick(Sender: TObject);
     function RequestPDFPassword(const AFileName: string; out APassword: string;
       AOwnerPermission: Boolean = False): Boolean;
@@ -529,9 +594,11 @@ type
     procedure FlowToggleClick(Sender: TObject);
     procedure UpdateVisiblePage;
     function PageImage(AIndex: Integer): TPDFiumImage;
-    procedure LayoutAllPages;
+    procedure LayoutAllPages(APreservePage: Boolean = False);
     procedure RenderVisiblePages;
     procedure RenderTimerTick(Sender: TObject);
+    procedure WheelTimerTick(Sender: TObject);
+    procedure StopWheelScroll;
     procedure DrawPageStrokes(APage: Integer);
     procedure DrawSearchHighlight(APage: Integer);
     procedure DrawTextSelection(APage: Integer);
@@ -570,6 +637,7 @@ type
     procedure TextStyleChange(Sender: TObject);
     procedure TextColorClick(Sender: TObject);
     procedure WMFinishTextEditor(var Message: TMessage); message WM_PDF_FINISH_TEXT;
+    procedure WMResizeTextEditor(var Message: TMessage); message WM_PDF_RESIZE_TEXT;
     procedure TextEditorKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure TextEditorMouseDown(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
@@ -582,7 +650,10 @@ type
     procedure TextResizeMouseUp(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
     procedure PositionTextResizeGrip;
+    procedure TextOKClick(Sender: TObject);
     procedure UpdateTextEditorHeight;
+    procedure TextEditorChange(Sender: TObject);
+    procedure MoveTextEditor(ALeft, ATop: Integer);
     procedure FinishTextEditor(ACommit: Boolean);
     procedure ColorClick(Sender: TObject);
     procedure SaveClick(Sender: TObject);
@@ -616,7 +687,7 @@ type
     procedure PrintClick(Sender: TObject);
     procedure HelpClick(Sender: TObject);
     procedure ResizeView(Sender: TObject);
-    procedure PaintPage;
+    procedure PaintPage(APreservePage: Boolean = False);
     function GetFirstPageReady: Boolean;
     function GetIsAcroForm: Boolean;
   public
@@ -624,6 +695,8 @@ type
     function AnalyzePendingRedactions(out AAnalysis: TPDFRedactionBatchAnalysis): Boolean;
     procedure FinalizeRedactionClick(Sender: TObject);
     procedure SavePDFAs;
+    procedure TransferPagesTo(ADest: TFreePDF64PDFiumView; const APages: TArray<Integer>; AMove: Boolean);
+    property OnThumbDrop: TPDFThumbDropEvent read FOnThumbDrop write FOnThumbDrop;
     function SavePDFDirect: Boolean;
     procedure ShowDocumentProperties;
     procedure ExecuteRibbonPDFCommand(ACommandId: Integer);
@@ -644,9 +717,12 @@ type
     procedure ReloadCurrentPDF;
     constructor CreateInParent(AOwner: TComponent; AParent: TWinControl);
     destructor Destroy; override;
+    property InitialZoomChoice: Integer read FInitialZoomChoice write FInitialZoomChoice;
+    property InitialLayoutChoice: Integer read FInitialLayoutChoice write FInitialLayoutChoice;
     procedure OpenPDF(const AFileName: string);
     procedure OpenPDFPrepared(APrepared: TFreePDF64PDFiumCore);
     procedure RefreshPDFDisplay;
+    procedure RenderFirstDisplayNow;
     procedure RefitOnTabActivation;
     procedure RefreshToolbarAfterSplit;
     procedure SetMergedToolbarWidth(AWidth: Integer);
@@ -669,6 +745,7 @@ type
     procedure ReleasePDFForExternalChange;
     procedure RotatePages(AFirstPage, ALastPage, AAngle: Integer);
     procedure ShowPage(APage: Integer);
+    function NavigateByKey(AKey: Word): Boolean;
     procedure ToggleMarker;
     procedure PlaceEditButton(AParent: TWinControl; ALeft, ATop, AHeight: Integer);
     procedure ShowSearchDialog;
@@ -688,6 +765,7 @@ type
     function ConfirmUnsaved: Boolean;
     function HasUnsavedChanges: Boolean;
     function ActiveRibbonToolCommand: Integer;
+    function RibbonFontStyle: TFontStyles;
     function SaveUnsavedChanges: Boolean;
     property SearchMatchCount: Integer read FTotalSearchMatches;
     property SearchRunning: Boolean read FSearchRunning;
@@ -698,6 +776,8 @@ type
     property WorkspaceTwoPage: Boolean read FTwoPage;
     property WorkspaceContinuous: Boolean read FContinuous;
     function WorkspaceSidebarVisible: Boolean;
+    function WorkspaceSidebarWidth96: Integer;
+    procedure RestoreWorkspaceSidebarWidth(AWidth96: Integer);
     procedure RestoreWorkspaceLayout(AViewMode: Integer; ATwoPage, AContinuous, ASidebar: Boolean);
     property WorkspaceZoom: Double read FZoom;
     property WorkspaceFitMode: Boolean read FFitMode;
@@ -706,7 +786,7 @@ type
     function WorkspaceScrollX: Integer;
     function WorkspaceScrollY: Integer;
     procedure ApplySplitSync(AZoom: Double; ASetZoom: Boolean; AX, AY: Integer; ASetScroll: Boolean);
-    // M2.1: gecachter Dokumenttyp, keine Formularsuche beim Rendern.
+    // Gecachter Dokumenttyp, keine Formularsuche beim Rendern.
     // 0 = kein Formular, 1 = AcroForm, 2/3 = XFA.
     property DocumentFormType: Integer read FDocumentFormType;
     property IsAcroForm: Boolean read GetIsAcroForm;
@@ -933,7 +1013,7 @@ begin
   P := Max(96, CurrentPPI);
   D := TForm.CreateNew(Self);
   try
-    D.Caption := ToolbarHint('Kommentare verwalten ...', 'Manage comments...');
+    D.Caption := ToolbarHint('Kommentare verwalten...', 'Manage comments...');
     D.Position := poOwnerFormCenter;
     D.BorderStyle := bsSizeable;
     D.Font.Name := 'Segoe UI';
@@ -1582,7 +1662,7 @@ begin
 end;
 
 
-// Patch 3b.41: Suchfeld mit eigenem Datenbestand fuer grosse PDF-Optionslisten.
+// Suchfeld mit eigenem Datenbestand fuer grosse PDF-Optionslisten.
 type
   TPDFOptionSearch = class(TEdit)
   private
@@ -1622,8 +1702,9 @@ var
 begin
   Data := TNetEncoding.Base64.DecodeStringToBytes(ABase64);
   Stream := TBytesStream.Create(Data);
-  Png := TPngImage.Create;
+  Png := nil;
   try
+    Png := TPngImage.Create;
     Png.LoadFromStream(Stream);
     Img := TImage.Create(AButton);
     Img.Parent := AButton;
@@ -1733,8 +1814,8 @@ begin
     try
       try
         Probe.OpenFile(FCore.FileName, UTF8Encode(Password));
-        // PDFium reports unrestricted permissions for an owner-authorized
-        // document. A user password must not bypass the permission check.
+        // PDFium meldet uneingeschränkte Berechtigungen bei einem mit Eigentümerrechten geöffneten
+        // Dokument. Ein Benutzerkennwort darf die Berechtigungsprüfung nicht umgehen.
         if (Probe.SecurityRevision >= 0) and
            ((Probe.SecurityPermissions and UInt64(32)) <> 0) and
            ((Probe.SecurityPermissions and UInt64(8)) <> 0) then
@@ -1772,7 +1853,7 @@ begin
   // Vor dem direkten Wechsel vom Text- zum Kommentarmodus das noch
   // sichtbare Texteingabefeld abschliessen und entfernen.
   if (not FNoteMode) and (FTextEditor <> nil) then
-    FinishTextEditor(True);
+    FinishTextEditor(False);
   FNoteMode := not FNoteMode;
   if FNoteMode then
   begin
@@ -2035,7 +2116,7 @@ begin
       TPDFiumImage(FPages[I]).Cursor := crDefault;
   if FObjectEditMode then
   begin
-    // The object editor is exclusive with the existing interactive tools.
+    // Der Objekteditor schließt andere interaktive Werkzeuge aus.
     FSignatureMode := False;
     FMeasureMode := False;
     FHighlightMode := False;
@@ -2064,7 +2145,7 @@ begin
     PageImage(OldPage).MouseCapture := False;
     PageImage(OldPage).Cursor := crDefault;
   end;
-  // ESC always exits the editor, including when an object is selected.
+  // ESC beendet den Editor auch bei ausgewähltem Objekt.
   ToggleObjectEditing;
 end;
 
@@ -2113,8 +2194,8 @@ begin
     else OffsetRect(R, DX, DY);
   end;
   S := Max(4, MulDiv(5, CurrentPPI, 96));
-  // Draw on the actual TGraphicControl paint canvas, not on the parent HWND.
-  // Otherwise the parent double-buffering erases the selection immediately.
+  // Auf dem Canvas von TGraphicControl zeichnen, nicht auf dem übergeordneten HWND.
+  // Sonst löscht die Doppelpufferung des übergeordneten Fensters die Auswahl sofort.
   C := TPDFGraphicCanvasAccess(Img).Canvas;
   try
     C.Pen.Color := RGB(30, 110, 210);
@@ -2172,7 +2253,7 @@ begin
       Step := Pi / 12; // 15 Grad
       Angle := Round(Angle / Step) * Step;
     end;
-    // Undo the temporary live rotation before creating ONE undoable action.
+    // Temporäre Drehung zurücksetzen, bevor ein einzelner Rückgängig-Schritt erzeugt wird.
     CancelObjectRotationPreview;
     Success := FCore.RotateExistingObject(Img.Tag,FObjectSelectedIndex,Angle);
   end
@@ -2184,7 +2265,7 @@ begin
     begin
       SX := Max(0.02, (R.Right-R.Left + X-FObjectStart.X) / (R.Right-R.Left));
       SY := Max(0.02, (R.Bottom-R.Top + Y-FObjectStart.Y) / (R.Bottom-R.Top));
-      // The Core anchors scaling at the object's lower-left PDF corner.
+      // Der Core verankert die Skalierung an der linken unteren PDF-Objektecke.
       Success := FCore.ScaleExistingObject(Img.Tag,FObjectSelectedIndex,SX,SY);
     end;
   end
@@ -2234,7 +2315,10 @@ begin
       var PreviewH := Max(1, MulDiv(PreviewW,
         FSignaturePreview.Height, Max(1, FSignaturePreview.Width)));
       if FSignaturePlaced then
-        R := FSignatureRect
+      begin
+        SyncImagePlacementSize;
+        R := FSignatureRect;
+      end
       else
       begin
         R := Rect(EnsureRange(FSignaturePreviewPoint.X, 0, Max(0, Img.Width - PreviewW)),
@@ -2256,9 +2340,68 @@ begin
         TPDFGraphicCanvasAccess(Img).Canvas.Rectangle(R.Right-4,R.Top-4,R.Right+5,R.Top+5);
         TPDFGraphicCanvasAccess(Img).Canvas.Rectangle(R.Left-4,R.Bottom-4,R.Left+5,R.Bottom+5);
         TPDFGraphicCanvasAccess(Img).Canvas.Rectangle(R.Right-4,R.Bottom-4,R.Right+5,R.Bottom+5);
+        if FInsertImageMode then
+        begin
+          R := PlacementOKRect(Img);
+          // Im selben gepufferten Zeichen-DC wie den Platzierungsrahmen zeichnen.
+          var C := TPDFGraphicCanvasAccess(Img).Canvas;
+          var SavedDC := SaveDC(C.Handle);
+          try
+            C.Brush.Style := bsSolid;
+            C.Brush.Color := clWhite;
+            C.Pen.Style := psSolid;
+            C.Pen.Color := RGB(35,112,198);
+            C.Rectangle(R);
+            C.Font.Color := clBlack;
+            C.Font.Height := -MulDiv(12, CurrentPPI, 96);
+            C.TextOut(R.Left + (R.Width - C.TextWidth('OK')) div 2,
+              R.Top + (R.Height - C.TextHeight('OK')) div 2, 'OK');
+          finally
+            if SavedDC <> 0 then RestoreDC(C.Handle, SavedDC);
+            C.Refresh;
+          end;
+        end;
       end;
       TPDFGraphicCanvasAccess(Img).Canvas.Pen.Style := psSolid;
       TPDFGraphicCanvasAccess(Img).Canvas.Brush.Style := bsSolid;
+    end;
+  end;
+  if FLinkPlacement and (Sender is TPDFiumImage) then
+  begin
+    Img := TPDFiumImage(Sender);
+    if Img.Tag = FLinkPlacementPage then
+    begin
+      SyncLinkPlacement(Img);
+      var C := TPDFGraphicCanvasAccess(Img).Canvas;
+      var DC := SaveDC(C.Handle);
+      try
+        R := FLinkPlacementRect;
+        C.Brush.Style := bsClear;
+        C.Pen.Color := RGB(35,112,198);
+        C.Pen.Style := psDash;
+        C.Rectangle(R);
+        C.Font.Name := FLinkFontName;
+        C.Font.Color := clBlue;
+        C.Font.Style := FLinkFontStyle;
+        var PW, PH: Single;
+        if FCore.PageSize(Img.Tag,PW,PH) then
+          C.Font.Height := -Max(1,Round(FLinkFontSize*Img.Width/Max(1.0,Double(PW))));
+        C.TextRect(R,R.Left+(R.Width-C.TextWidth(FLinkPlacementCaption)) div 2,
+          R.Top+(R.Height-C.TextHeight(FLinkPlacementCaption)) div 2,FLinkPlacementCaption);
+        R := LinkPlacementOK(Img);
+        C.Brush.Style := bsSolid;
+        C.Brush.Color := clWhite;
+        C.Pen.Style := psSolid;
+        C.Rectangle(R);
+        C.Font.Style := [];
+        C.Font.Color := clBlack;
+        C.Font.Height := -MulDiv(12,CurrentPPI,96);
+        C.TextOut(R.Left+(R.Width-C.TextWidth('OK')) div 2,
+          R.Top+(R.Height-C.TextHeight('OK')) div 2,'OK');
+      finally
+        if DC<>0 then RestoreDC(C.Handle,DC);
+        C.Refresh;
+      end;
     end;
   end;
   // Temporärer Auswahlrahmen: nur auf dem Bildschirm, nicht im PDF.
@@ -2325,20 +2468,28 @@ end;
 // Kleines, DPI-skaliertes Hinweisfenster fuer lang dauernde PDF-Aktionen.
 // Kein ProcessMessages: waehrend der Aktion duerfen keine weiteren
 // Benutzerbefehle oder Timer reentrant ausgefuehrt werden.
-function ShowPDFBusyNotice(const AText: string): TForm;
+function ShowPDFBusyNotice(AOwner: TControl; const AText: string): TForm;
 var
   Info: TLabel;
   P: Integer;
+  OwnerForm: TCustomForm;
 begin
-  Result := TForm.CreateNew(Application);
+  OwnerForm := GetParentForm(AOwner);
+  Result := TForm.CreateNew(OwnerForm);
   try
     Result.BorderStyle := bsNone;
     Result.Position := poScreenCenter;
+    if OwnerForm <> nil then
+    begin
+      Result.PopupMode := pmExplicit;
+      Result.PopupParent := OwnerForm;
+      Result.Position := poOwnerFormCenter;
+    end;
+    Result.Scaled := False;
+    P := Max(96, AOwner.CurrentPPI);
     Result.Font.Name := 'Segoe UI';
-    Result.Font.Size := 11;
+    Result.Font.Height := -MulDiv(12, P, 72);
     Result.Color := $00F8F1E8;
-    Result.Scaled := True;
-    P := Result.CurrentPPI;
     Result.ClientWidth := MulDiv(380, P, 96);
     Result.ClientHeight := MulDiv(105, P, 96);
     Info := TLabel.Create(Result);
@@ -2347,11 +2498,14 @@ begin
     Info.Alignment := taCenter;
     Info.Layout := tlCenter;
     Info.WordWrap := True;
+    Info.ParentFont := False;
+    Info.Font.Name := Result.Font.Name;
+    Info.Font.Height := -MulDiv(12, P, 72);
     Info.Font.Style := [fsBold];
-    Info.Font.Color := $00C47A20;
+    Info.Font.Color := RGB(38, 65, 92);
     Info.SetBounds(MulDiv(20, P, 96), MulDiv(12, P, 96),
       Result.ClientWidth - MulDiv(40, P, 96), MulDiv(80, P, 96));
-    Info.Caption := Tr('Bitte warten ...') + sLineBreak + AText;
+    Info.Caption := Tr('Bitte warten...') + sLineBreak + AText;
     Result.Show;
     Result.Update;
     UpdateWindow(Result.Handle);
@@ -2995,13 +3149,18 @@ constructor TFreePDF64PDFiumView.CreateInParent(AOwner: TComponent; AParent: TWi
   end;
 begin
   inherited Create(AOwner);
+  DisableAlign;
+  try
   Parent := AParent; // Vor dem Erzeugen von TPanel, TScrollBox und TEdit
   BevelOuter := bvNone;
-  // Application-level ESC handling: the PDF image is not focusable.
+  // ESC auf Anwendungsebene behandeln: Das PDF-Bild kann keinen Fokus erhalten.
   // TApplicationEvents preserves other application message subscribers.
   FSignatureKeyEvents := TApplicationEvents.Create(Self);
   FSignatureKeyEvents.OnMessage := SignatureApplicationMessage;
   FCore := TFreePDF64PDFiumCore.Create;
+  // Formularfeld erst bei ausdrücklicher Formularnavigation auswählen.
+  FActiveFormWidgetPage := -1;
+  FActiveFormWidgetIndex := -1;
   FPage := 0;
   FMatchPage := -1;
   FMatchChar := -1;
@@ -3107,6 +3266,8 @@ begin
   FViewSelect.Items.Add(Tr('Ganze Seite'));
   FViewSelect.Items.Add(Tr('Originalgröße (100 %)'));
   FViewSelect.Items.Add(Tr('Benutzerdefiniert'));
+  if SameText(PDFLanguage, 'en') then FViewSelect.Items.Add('Page height')
+  else FViewSelect.Items.Add('Seitenhöhe');
   FViewSelect.ItemIndex := 1;
   FViewSelect.OnChange := ViewModeChange;
   FTwoPage := False;
@@ -3261,13 +3422,13 @@ begin
   FMeasureMenuItem.OnMeasureItem := PopupMeasureItem;
   FMeasurePopup.Items.Add(FMeasureMenuItem);
   FMeasureScaleMenuItem := TMenuItem.Create(FMeasurePopup);
-  FMeasureScaleMenuItem.Caption := ToolbarHint('Maßstab ...', 'Scale ...');
+  FMeasureScaleMenuItem.Caption := ToolbarHint('Maßstab...', 'Scale...');
   FMeasureScaleMenuItem.OnClick := MeasureScaleClick;
   FMeasureScaleMenuItem.OnDrawItem := PopupDrawItem;
   FMeasureScaleMenuItem.OnMeasureItem := PopupMeasureItem;
   FMeasurePopup.Items.Add(FMeasureScaleMenuItem);
   FMeasureColorMenuItem := TMenuItem.Create(FMeasurePopup);
-  FMeasureColorMenuItem.Caption := ToolbarHint('Messfarbe ...', 'Measurement color ...');
+  FMeasureColorMenuItem.Caption := ToolbarHint('Messfarbe...', 'Measurement color...');
   FMeasureColorMenuItem.OnClick := MeasureColorClick;
   FMeasureColorMenuItem.OnDrawItem := PopupDrawItem;
   FMeasureColorMenuItem.OnMeasureItem := PopupMeasureItem;
@@ -3275,7 +3436,7 @@ begin
   FMeasurePopup.Items.Add(TMenuItem.Create(FMeasurePopup));
   with FMeasurePopup.Items[FMeasurePopup.Items.Count - 1] do
   begin
-    Caption := ToolbarHint('Messbericht ...', 'Measurement report ...');
+    Caption := ToolbarHint('Messbericht...', 'Measurement report...');
     OnClick := ShowMeasureReport;
     OnDrawItem := PopupDrawItem;
     OnMeasureItem := PopupMeasureItem;
@@ -3288,7 +3449,7 @@ begin
   FMeasureUnitSelect.Items.Add('in');
   FMeasureUnitSelect.ItemIndex := 0;
   FMeasureUnitSelect.OnChange := MeasureUnitChange;
-  FMeasureScaleButton := Btn(ToolbarHint('Maßstab ...', 'Scale ...'), 1180, 90, MeasureScaleClick);
+  FMeasureScaleButton := Btn(ToolbarHint('Maßstab...', 'Scale...'), 1180, 90, MeasureScaleClick);
   FMeasureScaleButton.Parent := FEditBar;
   FMeasureScaleButton.Hint := ToolbarHint('Maßstab eingeben, z. B. 1:50',
     'Enter drawing scale, e.g. 1:50');
@@ -3325,31 +3486,31 @@ begin
   FInsertPopup.Items.Add(TMenuItem.Create(FInsertPopup));
   FInsertPopup.Items[FInsertPopup.Items.Count - 1].Caption := '-';
   FInsertLinkItem := TMenuItem.Create(FInsertPopup);
-  FInsertLinkItem.Caption := ToolbarHint('Hyperlink hinzufügen ...', 'Add hyperlink ...');
+  FInsertLinkItem.Caption := ToolbarHint('Hyperlink hinzufügen...', 'Add hyperlink...');
   FInsertLinkItem.OnClick := LinkMenuClick;
   FInsertLinkItem.OnDrawItem := PopupDrawItem;
   FInsertLinkItem.OnMeasureItem := PopupMeasureItem;
   FInsertPopup.Items.Add(FInsertLinkItem);
   FInsertSignatureItem := TMenuItem.Create(FInsertPopup);
-  FInsertSignatureItem.Caption := ToolbarHint('Unterschrift hinzufügen ...', 'Add signature ...');
+  FInsertSignatureItem.Caption := ToolbarHint('Unterschrift hinzufügen...', 'Add signature...');
   FInsertSignatureItem.OnClick := SignatureClick;
   FInsertSignatureItem.OnDrawItem := PopupDrawItem;
   FInsertSignatureItem.OnMeasureItem := PopupMeasureItem;
   FInsertPopup.Items.Add(FInsertSignatureItem);
   FInsertImageItem := TMenuItem.Create(FInsertPopup);
-  FInsertImageItem.Caption := ToolbarHint('Bild einfügen ...', 'Insert image ...');
+  FInsertImageItem.Caption := ToolbarHint('Bild einfügen...', 'Insert image...');
   FInsertImageItem.OnClick := InsertImageClick;
   FInsertImageItem.OnDrawItem := PopupDrawItem;
   FInsertImageItem.OnMeasureItem := PopupMeasureItem;
   FInsertPopup.Items.Add(FInsertImageItem);
   FInsertImageWatermarkItem := TMenuItem.Create(FInsertPopup);
-  FInsertImageWatermarkItem.Caption := ToolbarHint('Bildwasserzeichen hinzufügen ...', 'Add image watermark ...');
+  FInsertImageWatermarkItem.Caption := ToolbarHint('Bildwasserzeichen hinzufügen...', 'Add image watermark...');
   FInsertImageWatermarkItem.OnClick := ImageWatermarkClick;
   FInsertImageWatermarkItem.OnDrawItem := PopupDrawItem;
   FInsertImageWatermarkItem.OnMeasureItem := PopupMeasureItem;
   FInsertPopup.Items.Add(FInsertImageWatermarkItem);
   FInsertTextWatermarkItem := TMenuItem.Create(FInsertPopup);
-  FInsertTextWatermarkItem.Caption := ToolbarHint('Textwasserzeichen hinzufügen ...', 'Add text watermark ...');
+  FInsertTextWatermarkItem.Caption := ToolbarHint('Textwasserzeichen hinzufügen...', 'Add text watermark...');
   FInsertTextWatermarkItem.OnClick := TextWatermarkClick;
   FInsertTextWatermarkItem.OnDrawItem := PopupDrawItem;
   FInsertTextWatermarkItem.OnMeasureItem := PopupMeasureItem;
@@ -3358,13 +3519,13 @@ begin
   FInsertPopup.Items.Add(TMenuItem.Create(FInsertPopup));
   FInsertPopup.Items[FInsertPopup.Items.Count - 1].Caption := '-';
   FInsertManageLinksItem := TMenuItem.Create(FInsertPopup);
-  FInsertManageLinksItem.Caption := ToolbarHint('Hyperlinks verwalten ...', 'Manage hyperlinks ...');
+  FInsertManageLinksItem.Caption := ToolbarHint('Hyperlinks verwalten...', 'Manage hyperlinks...');
   FInsertManageLinksItem.OnClick := ManageLinksClick;
   FInsertManageLinksItem.OnDrawItem := PopupDrawItem;
   FInsertManageLinksItem.OnMeasureItem := PopupMeasureItem;
   FInsertPopup.Items.Add(FInsertManageLinksItem);
   FInsertManageCommentsItem := TMenuItem.Create(FInsertPopup);
-  FInsertManageCommentsItem.Caption := ToolbarHint('Kommentare verwalten ...', 'Manage comments ...');
+  FInsertManageCommentsItem.Caption := ToolbarHint('Kommentare verwalten...', 'Manage comments...');
   FInsertManageCommentsItem.OnClick := ShowCommentOverviewMenuClick;
   FInsertManageCommentsItem.OnDrawItem := PopupDrawItem;
   FInsertManageCommentsItem.OnMeasureItem := PopupMeasureItem;
@@ -3384,7 +3545,7 @@ begin
   FRedactionFinalizeButton := TPDFDesignButton.Create(Self);
   FRedactionFinalizeButton.Parent := FBar;
   FRedactionFinalizeButton.Visible := False;
-  FRedactionFinalizeButton.Caption := ToolbarHint('Endgültig schwärzen ...', 'Apply secure redaction ...');
+  FRedactionFinalizeButton.Caption := ToolbarHint('Endgültig schwärzen...', 'Apply secure redaction...');
   FRedactionFinalizeButton.OnClick := FinalizeRedactionClick;
   FRedactionFinalizeButton.Enabled := False;
   FRedactionFinalizeButton.Hint := ToolbarHint(
@@ -3415,7 +3576,7 @@ begin
   FTextSizeSelect.OnChange := TextStyleChange;
   FTextColorButton := TPDFDesignButton.Create(Self);
   FTextColorButton.Parent := FEditBar;
-  FTextColorButton.Caption := ToolbarHint('Textfarbe ...', 'Text color ...');
+  FTextColorButton.Caption := ToolbarHint('Textfarbe...', 'Text color...');
   FTextColorButton.OnClick := TextColorClick;
   FTextColorSwatch := TPanel.Create(Self);
   FTextColorSwatch.Parent := FEditBar;
@@ -3426,7 +3587,7 @@ begin
   FTextColorSwatch.Cursor := crHandPoint;
   FTextColorSwatch.OnClick := TextColorClick;
 
-  FColorButton := Btn(Tr('Farbe ...'), 1072, 60, ColorClick);
+  FColorButton := Btn(Tr('Farbe...'), 1072, 60, ColorClick);
   FColorSwatch := TPanel.Create(Self);
   FColorSwatch.Parent := FBar;
   FColorSwatch.BevelOuter := bvLowered;
@@ -3445,26 +3606,26 @@ begin
   FSavePopup := TPopupMenu.Create(Self);
   FSavePopup.OwnerDraw := True;
   FSavePopup.Items.Add(TMenuItem.Create(FSavePopup));
-  FSavePopup.Items[0].Caption := ToolbarHint('PDF speichern unter ...', 'Save PDF As ...');
+  FSavePopup.Items[0].Caption := ToolbarHint('PDF speichern unter...', 'Save PDF As...');
   FSavePopup.Items[0].OnClick := SaveClick;
   FSavePopup.Items[0].OnDrawItem := PopupDrawItem;
   FSavePopup.Items[0].OnMeasureItem := PopupMeasureItem;
   FSavePopup.Items.Add(TMenuItem.Create(FSavePopup));
-  FSavePopup.Items[1].Caption := ToolbarHint('Seiten als Bilder exportieren ...', 'Export Pages as Images ...');
+  FSavePopup.Items[1].Caption := ToolbarHint('Seiten als Bilder exportieren...', 'Export Pages as Images...');
   FSavePopup.Items[1].OnClick := ExportPagesAsImages;
   FSavePopup.Items[1].OnDrawItem := PopupDrawItem;
   FSavePopup.Items[1].OnMeasureItem := PopupMeasureItem;
   FSavePopup.Items.Add(TMenuItem.Create(FSavePopup));
-  FSavePopup.Items[2].Caption := ToolbarHint('Seiten als Text exportieren ...', 'Export Pages as Text ...');
+  FSavePopup.Items[2].Caption := ToolbarHint('Seiten als Text exportieren...', 'Export Pages as Text...');
   FSavePopup.Items[2].OnClick := ExportPagesAsText;
   FSavePopup.Items[2].OnDrawItem := PopupDrawItem;
   FSavePopup.Items[2].OnMeasureItem := PopupMeasureItem;
   FSavePopup.Items.Add(TMenuItem.Create(FSavePopup));
-  FSavePopup.Items[3].Caption := ToolbarHint('PDF-Bilder extrahieren ...', 'Extract Embedded Images ...');
+  FSavePopup.Items[3].Caption := ToolbarHint('PDF-Bilder extrahieren...', 'Extract Embedded Images...');
   FSavePopup.Items[3].OnClick := ShowEmbeddedImages;
   FSavePopup.Items[3].OnDrawItem := PopupDrawItem;
   FSavePopup.Items[3].OnMeasureItem := PopupMeasureItem;
-  FQuickSave.Hint := ToolbarHint('Speichern unter ... (Strg+S)', 'Save As ... (Ctrl+S)');
+  FQuickSave.Hint := ToolbarHint('Speichern unter... (Strg+S)', 'Save As... (Ctrl+S)');
   FQuickSave.ShowHint := True;
   FMarker.Visible := False; // Bearbeiten schaltet den Markierungsmodus direkt.
   FShapeSelect.Parent := FEditBar;
@@ -3484,11 +3645,15 @@ begin
   // Die Textsuche befindet sich bereits in der oberen Viewer-Leiste.
   FFind := nil;
   FPages := TList.Create;
+  FWheelTimer := TTimer.Create(Self);
+  FWheelTimer.Enabled := False;
+  FWheelTimer.Interval := 16;
+  FWheelTimer.OnTimer := WheelTimerTick;
   FRenderTimer := TTimer.Create(Self);
   // Kurzer Timer fuer inkrementelles Rendering statt mehrerer
   // synchroner PDFium-Renderaufrufe innerhalb eines Scrollereignisses.
-  FRenderTimer.Interval := 20;
-  FPageCacheLimit := 8;
+  FRenderTimer.Interval := 16;
+  FPageCacheLimit := 24;
   FScrollRenderPending := False;
   FDraggingPage := False;
   FLastScrollTick := 0;
@@ -3500,6 +3665,11 @@ begin
   FOutlinePanel.Align := alLeft;
   FOutlinePanel.Width := 210;
   FOutlinePanel.Constraints.MinWidth := 185;
+  if CurrentPPI >= 192 then
+  begin
+    FOutlinePanel.Constraints.MinWidth := 140;
+    FOutlinePanel.Width := 140;
+  end;
   FOutlinePanel.Constraints.MaxWidth := 700;
   FOutlinePanel.Caption := '';
   FOutlinePanel.Visible := False;
@@ -3509,7 +3679,7 @@ begin
   FOutlineSplitter.Width := 9;
   FOutlineSplitter.Color := clSilver;
   FOutlineSplitter.Beveled := True;
-  FOutlineSplitter.MinSize := 185;
+  FOutlineSplitter.MinSize := FOutlinePanel.Constraints.MinWidth;
   // Die Seitenleiste waehrend des Ziehens live vergroessern/verkleinern.
   // Die Miniatur-Layouts werden separat zeitlich gebuendelt aktualisiert.
   FOutlineSplitter.ResizeStyle := rsUpdate;
@@ -3563,9 +3733,43 @@ begin
   FOutlineTree.PopupMenu := FOutlineMenu;
   OutlineMenuPopup(nil);
   FOutlineTree.OnMouseWheel := OutlineMouseWheel;
+  FOwnTab := TPDFDesignButton.Create(Self);
+  FOwnTab.Parent := FOutlineHeader;
+  FOwnTab.Caption := ToolbarHint('Persönliche Lesezeichen', 'Personal bookmarks');
+  FOwnTab.OnClick := ShowOwnBookmarks;
+  FOwnTree := TTreeView.Create(Self);
+  FOwnTree.Parent := FOutlinePanel;
+  FOwnTree.Align := alClient;
+  FOwnTree.ReadOnly := True;
+  FOwnTree.HideSelection := False;
+  FOwnTree.Visible := False;
+  FOwnTree.OnMouseUp := OwnBookmarkJump;
+  FOwnTree.RightClickSelect := True;
+  FOwnMenu := TPopupMenu.Create(Self);
+  FOwnMenu.OnPopup := OwnBookmarkMenu;
+  FOwnAdd := TMenuItem.Create(FOwnMenu);
+  FOwnAdd.Tag := 0;
+  FOwnAdd.OnClick := OwnBookmarkAction;
+  FOwnMenu.Items.Add(FOwnAdd);
+  FOwnRename := TMenuItem.Create(FOwnMenu);
+  FOwnRename.Tag := 1;
+  FOwnRename.OnClick := OwnBookmarkAction;
+  FOwnMenu.Items.Add(FOwnRename);
+  FOwnDelete := TMenuItem.Create(FOwnMenu);
+  FOwnDelete.Tag := 2;
+  FOwnDelete.OnClick := OwnBookmarkAction;
+  FOwnMenu.Items.Add(FOwnDelete);
+  FOwnTree.PopupMenu := FOwnMenu;
+  FOwnTree.DragMode := dmAutomatic;
+  FOwnTree.OnStartDrag := OwnBookmarkStartDrag;
+  FOwnTree.OnDragOver := OwnBookmarkDragOver;
+  FOwnTree.OnDragDrop := OwnBookmarkDragDrop;
+  FOwnTree.MultiSelect := True;
+  OutlineHeaderResize(nil);
   FThumbScroll := TPDFiumScrollBox.Create(Self);
   FThumbScroll.Parent := FOutlinePanel;
   FThumbScroll.Align := alClient;
+  FThumbScroll.HorzScrollBar.Visible := False;
   FThumbScroll.VertScrollBar.Tracking := True;
   FThumbScroll.Color := clWhite;
   FThumbScroll.TabStop := True;
@@ -3618,7 +3822,7 @@ begin
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
   FThumbMenu.Items[FThumbMenu.Items.Count - 1].Caption := '-';
   FExtractItem := TMenuItem.Create(FThumbMenu);
-  FExtractItem.Caption := Tr('Seite(n) extrahieren ...');
+  FExtractItem.Caption := Tr('Seite(n) extrahieren...');
   FExtractItem.OnClick := ExtractSelectedThumbs;
   FThumbMenu.Items.Add(FExtractItem);
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
@@ -3633,45 +3837,56 @@ begin
   FThumbMenu.Items.Add(FInsertAfterItem);
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
   FThumbMenu.Items[FThumbMenu.Items.Count - 1].Caption := '-';
+  FThumbBookmarkPage := -1;
+  FThumbBookmarkAdd := TMenuItem.Create(FThumbMenu);
+  FThumbBookmarkAdd.Caption := ToolbarHint('Persönliches Lesezeichen hinzufügen…', 'Add personal bookmark…');
+  FThumbBookmarkAdd.OnClick := ContextBookmarkAdd;
+  FThumbMenu.Items.Add(FThumbBookmarkAdd);
+  FThumbBookmarkShow := TMenuItem.Create(FThumbMenu);
+  FThumbBookmarkShow.Caption := ToolbarHint('Persönliche Lesezeichen anzeigen', 'Show personal bookmarks');
+  FThumbBookmarkShow.OnClick := ShowOwnBookmarks;
+  FThumbMenu.Items.Add(FThumbBookmarkShow);
+  FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
+  FThumbMenu.Items[FThumbMenu.Items.Count - 1].Caption := '-';
   FLinkMenuItem := TMenuItem.Create(FThumbMenu);
-  FLinkMenuItem.Caption := ToolbarHint('Hyperlink hinzufügen ...', 'Add hyperlink ...');
+  FLinkMenuItem.Caption := ToolbarHint('Hyperlink hinzufügen...', 'Add hyperlink...');
   FLinkMenuItem.OnClick := LinkMenuClick;
   FThumbMenu.Items.Add(FLinkMenuItem);
   FSignatureMenuItem := TMenuItem.Create(FThumbMenu);
-  FSignatureMenuItem.Caption := ToolbarHint('Unterschrift hinzufügen ...', 'Add signature ...');
+  FSignatureMenuItem.Caption := ToolbarHint('Unterschrift hinzufügen...', 'Add signature...');
   FSignatureMenuItem.OnClick := SignatureClick;
   FThumbMenu.Items.Add(FSignatureMenuItem);
   FThumbInsertImageItem := TMenuItem.Create(FThumbMenu);
-  FThumbInsertImageItem.Caption := ToolbarHint('Bild einfügen ...', 'Insert image ...');
+  FThumbInsertImageItem.Caption := ToolbarHint('Bild einfügen...', 'Insert image...');
   FThumbInsertImageItem.OnClick := ThumbInsertImageClick;
   FThumbMenu.Items.Add(FThumbInsertImageItem);
-  FImageWatermarkMenuItem := TMenuItem.Create(FThumbMenu);
-  FImageWatermarkMenuItem.Caption := Tr('Bildwasserzeichen hinzufügen ...');
-  FImageWatermarkMenuItem.OnClick := ImageWatermarkClick;
-  FThumbMenu.Items.Add(FImageWatermarkMenuItem);
   FWatermarkMenuItem := TMenuItem.Create(FThumbMenu);
-  FWatermarkMenuItem.Caption := Tr('Textwasserzeichen hinzufügen ...');
+  FWatermarkMenuItem.Caption := Tr('Textwasserzeichen hinzufügen...');
   FWatermarkMenuItem.OnClick := TextWatermarkClick;
   FThumbMenu.Items.Add(FWatermarkMenuItem);
+  FImageWatermarkMenuItem := TMenuItem.Create(FThumbMenu);
+  FImageWatermarkMenuItem.Caption := Tr('Bildwasserzeichen hinzufügen...');
+  FImageWatermarkMenuItem.OnClick := ImageWatermarkClick;
+  FThumbMenu.Items.Add(FImageWatermarkMenuItem);
   // Verwaltungsfunktionen als eigener Abschnitt nach den Wasserzeichen.
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
   FThumbMenu.Items[FThumbMenu.Items.Count - 1].Caption := '-';
   FManageLinksMenuItem := TMenuItem.Create(FThumbMenu);
-  FManageLinksMenuItem.Caption := ToolbarHint('Hyperlinks verwalten ...', 'Manage hyperlinks ...');
+  FManageLinksMenuItem.Caption := ToolbarHint('Hyperlinks verwalten...', 'Manage hyperlinks...');
   FManageLinksMenuItem.OnClick := ManageLinksClick;
   FThumbMenu.Items.Add(FManageLinksMenuItem);
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
   with FThumbMenu.Items[FThumbMenu.Items.Count - 1] do
   begin
-    Caption := ToolbarHint('Kommentare verwalten ...', 'Manage comments ...');
+    Caption := ToolbarHint('Kommentare verwalten...', 'Manage comments...');
     OnClick := ShowCommentOverviewMenuClick;
   end;
 
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
   FThumbMenu.Items[FThumbMenu.Items.Count - 1].Caption := '-';
-  // 3b.57: Vollstaendigen Pflichtfeldbericht auch ohne Speichern aufrufen.
+  // Vollstaendigen Pflichtfeldbericht auch ohne Speichern aufrufen.
   FRequiredFieldsMenuItem := TMenuItem.Create(FThumbMenu);
-  FRequiredFieldsMenuItem.Caption := Tr('Pflichtfelder prüfen ...') + ' (F7)';
+  FRequiredFieldsMenuItem.Caption := Tr('Pflichtfelder prüfen...') + ' (F7)';
   FRequiredFieldsMenuItem.OnClick := RequiredFieldsReportClick;
   FThumbMenu.Items.Add(FRequiredFieldsMenuItem);
   FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
@@ -3680,8 +3895,6 @@ begin
   FReloadMenuItem.Caption := Tr('Änderungen zurücksetzen (letzter Speicherstand)') + ' (Ctrl+Shift+R)';
   FReloadMenuItem.OnClick := ReloadPDFClick;
   FThumbMenu.Items.Add(FReloadMenuItem);
-  FThumbMenu.Items.Add(TMenuItem.Create(FThumbMenu));
-  FThumbMenu.Items[FThumbMenu.Items.Count - 1].Caption := '-';
   FThumbMenu.OnPopup := ThumbMenuPopup;
   FPageContextMenu := TPopupMenu.Create(Self);
   FPageContextMenu.AutoPopup := False;
@@ -3705,6 +3918,8 @@ begin
   FScroll := TPDFiumScrollBox.Create(Self);
   FScroll.Parent := Self;
   FScroll.Align := alClient;
+  FScroll.VertScrollBar.Tracking := True;
+  FScroll.HorzScrollBar.Tracking := True;
   FScroll.Color := clBtnShadow;
   // Gepufferte Darstellung vermeidet sichtbares Hintergrund-Aufblitzen
   // beim interaktiven Vergroessern und Verkleinern des Viewer-Fensters.
@@ -3730,8 +3945,8 @@ begin
   FBar.OnResize := LayoutToolbar;
   FEditBar.OnResize := LayoutToolbar;
   LayoutToolbar(nil);
-  // Apply the persisted language after every toolbar control has been created.
-  // The main form's startup refresh can run before this viewer exists.
+  // Gespeicherte Sprache nach Erstellung aller Symbolleistenelemente anwenden.
+  // Die Startaktualisierung des Hauptfensters kann vor Erstellung des Viewers erfolgen.
   RefreshLanguage;
   UpdateTextUndoButtons;
   LoadGlobalThumbnails;
@@ -3739,6 +3954,9 @@ begin
     GThumbnailViews := TList<TFreePDF64PDFiumView>.Create;
   GThumbnailViews.Add(Self);
   SetPageThumbnailsVisible(GThumbnailsVisible and not GThumbnailSplitMode);
+  finally
+    EnableAlign;
+  end;
 end;
 
 destructor TFreePDF64PDFiumView.Destroy;
@@ -3750,7 +3968,8 @@ begin
   if GThumbnailViews <> nil then GThumbnailViews.Remove(Self);
   if FTextEditor <> nil then
   begin
-    FTextEditor.OnKeyDown := nil;
+    FTextEditor.OnChange := nil;
+  FTextEditor.OnKeyDown := nil;
     FreeAndNil(FTextEditor);
   end;
   EndThumbDragVisual;
@@ -3760,6 +3979,7 @@ begin
     FInfoDialog.OnDestroy := nil;
     FreeAndNil(FInfoDialog);
   end;
+  StopWheelScroll;
   if Assigned(FSearchTimer) then FSearchTimer.Enabled := False;
   if Assigned(FRenderTimer) then FRenderTimer.Enabled := False;
   FreeAndNil(FFormFocusFrame);
@@ -4010,6 +4230,7 @@ var
   Password: string;
   Attempts: Integer;
 begin
+  StopWheelScroll;
   if not ConfirmUnsaved then Exit;
   try
     SetLength(FPageSizesValid, 0);
@@ -4043,6 +4264,7 @@ end;
 
 procedure TFreePDF64PDFiumView.OpenPDFPrepared(APrepared: TFreePDF64PDFiumCore);
 begin
+  StopWheelScroll;
   if APrepared = nil then
     raise EPDFiumViewer.Create('Kein vorbereitetes PDF-Dokument vorhanden.');
   if not ConfirmUnsaved then Abort;
@@ -4058,6 +4280,10 @@ end;
 
 procedure TFreePDF64PDFiumView.FinishPreparedOpen;
 begin
+  FActiveFormWidgetPage := -1;
+  FActiveFormWidgetIndex := -1;
+  if FFormFocusFrame <> nil then FFormFocusFrame.Visible := False;
+
   CancelMeasurement;
   FMeasureRects.Clear;
   FMeasureUndo.Clear;
@@ -4068,7 +4294,7 @@ begin
   FRedactionPreviewPages.Clear;
   ClearRedactionRedo;
   FCommentOwnerAuthorized := False;
-  // M2.1: nur einmal pro erfolgreich geoeffnetem Dokument abfragen.
+  // Nur einmal pro erfolgreich geoeffnetem Dokument abfragen.
   // Kein Widget-Scan, keine Aenderung an Render-/Zoom-/Scrollpfaden.
   FDocumentFormType := FCore.FormType;
   // Kompatibilitaetshinweis nur einmal beim Oeffnen, ohne Eingriff in Formulare.
@@ -4112,14 +4338,51 @@ begin
   FFitMode := True;
   FViewMode := 1;
   FViewSelect.ItemIndex := 1;
+  // Standardlayout vor dem ersten Seitenaufbau setzen.
+  FFirstPageRight := False;
+  case FInitialLayoutChoice of
+    0: begin
+      FTwoPage := False;
+      FContinuous := True;
+      case FCore.CatalogPageLayout of
+        1: FContinuous := False; // SinglePage
+        3, 4: FTwoPage := True; // TwoColumnLeft/Right
+        5, 6: begin FTwoPage := True; FContinuous := False; end;
+      end;
+      // Rechte Startseite: Deckblatt einzeln, danach Seitenpaare.
+      if FTwoPage then
+        FFirstPageRight := FCore.CatalogPageLayout in [4, 6];
+    end;
+    -1: begin FTwoPage := False; FContinuous := True; end; // gespeicherte Ansicht
+    1: begin FTwoPage := False; FContinuous := False; end;
+    2: begin FTwoPage := True; FContinuous := False; end;
+    3: begin FTwoPage := False; FContinuous := False; end;
+    4: begin FTwoPage := False; FContinuous := True; end;
+  end;
+  if FTwoPage then FLayoutPageLimit := Min(2, FCore.PageCount);
+  begin
+    FFlowSelect.ItemIndex := Ord(not FContinuous);
+    UpdateTwoPageIcon;
+    if FContinuous then FFlowToggleButton.Caption := '☷'
+    else FFlowToggleButton.Caption := '▤';
+  end;
+  case FInitialZoomChoice of
+    -1: begin FViewMode := 0; FViewSelect.ItemIndex := 0; end;
+    -3: begin FViewMode := 4; FViewSelect.ItemIndex := 4; end;
+    8..1000: begin
+      FFitMode := False;
+      FViewMode := 3;
+      FViewSelect.ItemIndex := 3;
+      FZoom := FInitialZoomChoice * CurrentPPI / 7200.0;
+    end;
+  end;
   // Nur das Layout vorbereiten; der vorhandene Render-Timer beginnt
   // erst in einem spaeteren Nachrichten-Durchlauf mit dem ersten Bild.
   FInitialRenderDeferred := True;
-
-  PaintPage;
-
   // Erst die PDF-Seite anzeigen, dann die Seitenleiste aufbauen.
   FSidebarInitPending := True;
+
+  PaintPage;
   FThumbTimer.Enabled := False;
   FThumbImages.Clear;
   while FThumbScroll.ControlCount > 0 do
@@ -4138,7 +4401,7 @@ begin
      (FLayoutViewportHeight <> FScroll.ClientHeight) then
   begin
     FResizePending := False;
-    LayoutAllPages;
+    LayoutAllPages(True);
   end;
 end;
 
@@ -4496,9 +4759,37 @@ begin
   if (FCore.PageCount = 0) or (FScroll.ClientWidth < 50) or
      (FScroll.ClientHeight < 50) then Exit;
   FResizePending := False;
-  PaintPage;
+  // Beim Erstaufbau ein bereits gueltiges Seitenlayout wiederverwenden.
+  if not (FInitialRenderDeferred and (PageImage(FPage) <> nil) and
+     (FLayoutViewportWidth = FScroll.ClientWidth) and
+     (FLayoutViewportHeight = FScroll.ClientHeight)) then
+    PaintPage(True);
   FScroll.Invalidate;
 
+end;
+
+procedure TFreePDF64PDFiumView.RenderFirstDisplayNow;
+begin
+  // Nur die erste Seite im fertigen, sichtbaren Dokumentbereich rendern.
+  // Normale Resize-, Zoom- und Scrollpfade bleiben unveraendert.
+  if (FCore = nil) or (FCore.PageCount = 0) or FRendering or
+     GetFirstPageReady or FZoomRenderPending or
+     (FScroll.ClientWidth < 50) or (FScroll.ClientHeight < 50) or
+     not FScroll.HandleAllocated then Exit;
+  if not IsWindowVisible(FScroll.Handle) or
+     IsIconic(GetAncestor(FScroll.Handle, GA_ROOT)) then Exit;
+  // Initiale WM_SIZE-Nachrichten brauchen keine Resize-Ruhezeit.
+  FResizePending := False;
+  if (FLayoutViewportWidth <> FScroll.ClientWidth) or
+     (FLayoutViewportHeight <> FScroll.ClientHeight) then
+  begin
+    FInitialRenderDeferred := True;
+    PaintPage;
+    FResizePending := False;
+  end;
+  FInitialRenderDeferred := False;
+  FRenderPending := True;
+  RenderVisiblePages;
 end;
 
 procedure TFreePDF64PDFiumView.FindClick(Sender: TObject);
@@ -4920,6 +5211,8 @@ var
   Img: TPDFiumImage;
   TargetY: Integer;
 begin
+  StopWheelScroll;
+
   if (FCore = nil) or (APage < 0) or (APage >= FCore.PageCount) then Exit;
 
   if (FInlineFormEditor <> nil) and
@@ -4990,6 +5283,84 @@ begin
   RenderVisiblePages;
 end;
 
+function TFreePDF64PDFiumView.NavigateByKey(AKey: Word): Boolean;
+var
+  P, TargetY, MaxY, RowStart: Integer;
+begin
+  Result := False;
+  if not (AKey in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT]) then Exit;
+  if (FCore = nil) or (FScroll = nil) or FRendering or
+     (FInlineFormEditor <> nil) or (FTextEditor <> nil) or
+     HasActiveFormWidget or FObjectEditMode or FSignatureMode or FLinkMode then Exit;
+  if FCore.PageCount = 0 then Exit;
+  Result := True;
+  if not (FContinuous and (AKey in [VK_PRIOR, VK_NEXT])) then
+    StopWheelScroll;
+  case AKey of
+    VK_HOME:
+      begin
+        ShowPage(0);
+        FScroll.VertScrollBar.Position := 0;
+      end;
+    VK_END:
+      begin
+        ShowPage(FCore.PageCount - 1);
+        if FContinuous then
+          FScroll.VertScrollBar.Position := Max(0,
+            FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+      end;
+    VK_PRIOR, VK_NEXT:
+      if FContinuous then
+      begin
+        P := FScroll.VertScrollBar.Position;
+        TargetY := P;
+        if AKey = VK_PRIOR then Dec(TargetY, Max(1, FScroll.ClientHeight))
+        else Inc(TargetY, Max(1, FScroll.ClientHeight));
+        MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+        if (TargetY > MaxY) and (FLayoutPageLimit < FCore.PageCount) then
+        begin
+          StopWheelScroll;
+          FLayoutPageLimit := Min(FCore.PageCount, FLayoutPageLimit + 8);
+          LayoutAllPages;
+          P := FScroll.VertScrollBar.Position;
+          TargetY := P + Max(1, FScroll.ClientHeight);
+          MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+        end;
+        // Auch bei Tastenwiederholung höchstens einen Ansichtsbereich vormerken.
+        if not FKeyboardScroll then StopWheelScroll;
+        FKeyboardScroll := True;
+        FWheelTarget := EnsureRange(TargetY, 0, MaxY);
+        FWheelExpected := P;
+        if AKey = VK_PRIOR then FRenderScrollDirection := -1
+        else FRenderScrollDirection := 1;
+        FRenderPending := True;
+        if not FWheelTimer.Enabled then
+        begin
+          FWheelTick := GetTickCount64 - 16;
+          FWheelTimer.Enabled := True;
+          WheelTimerTick(Self);
+        end;
+      end
+      else
+      begin
+        RowStart := FPage;
+        if FTwoPage then
+        begin
+          if FFirstPageRight then RowStart := Max(0, ((FPage + 1) div 2) * 2 - 1)
+          else RowStart := (FPage div 2) * 2;
+        end;
+        P := RowStart;
+        if AKey = VK_NEXT then
+        begin
+          if FTwoPage and not (FFirstPageRight and (P = 0)) then Inc(P, 2)
+          else Inc(P);
+        end
+        else if FTwoPage then Dec(P, 2) else Dec(P);
+        if P < FCore.PageCount then ShowPage(Max(0, P));
+      end;
+  end;
+end;
+
 procedure TFreePDF64PDFiumView.Navigate(Sender: TObject);
 begin
   if Sender = FPrev then ShowPage(FPage - 1)
@@ -5009,6 +5380,27 @@ var ObjPage,ObjDX,ObjDY,ObjStep: Integer;
     ObjPW,ObjPH: Single;
     ObjImg: TPDFiumImage;
 begin
+
+  if (Key = VK_ESCAPE) and (FTextEditor <> nil) then
+  begin
+    FTextEditor.Enabled := False;
+    PostMessage(Handle, WM_PDF_FINISH_TEXT, 0, 0);
+    Key := 0;
+    Exit;
+  end;
+  if (Key = VK_ESCAPE) and FLinkPlacement then
+  begin
+    CancelLinkPlacement;
+    Key := 0;
+    Exit;
+  end;
+  if (Key = VK_ESCAPE) and FInsertImageMode and FSignatureMode then
+  begin
+    CancelSignature;
+    UpdateTextUndoButtons;
+    Key := 0;
+    Exit;
+  end;
   if FObjectEditMode then
   begin
     if Key = VK_ESCAPE then
@@ -5054,7 +5446,26 @@ begin
     end;
   end;
   if FRedactionReportOpen then Exit;
-  // ESC also leaves the optical (non-destructive) redaction tool.
+  if FInsertImageMode and (Length(FImageHistory) > 0) and
+     (ssCtrl in Shift) and
+     (Screen.ActiveCustomForm = Application.MainForm) and
+     (FScroll <> nil) and FScroll.Focused then
+  begin
+    if Key = Ord('Z') then
+    begin
+      TextUndoClick(Self);
+      Key := 0;
+      Exit;
+    end;
+    if Key = Ord('Y') then
+    begin
+      TextRedoClick(Self);
+      Key := 0;
+      Exit;
+    end;
+  end;
+
+  // ESC beendet auch die optische (nicht destruktive) Schwärzung.
   if (Key = VK_ESCAPE) and FEditVisible and
      (FShapeSelect <> nil) and (FShapeSelect.ItemIndex = 5) then
   begin
@@ -5183,12 +5594,10 @@ begin
       Key := 0;
     end;
     VK_RETURN: begin GoToPage(nil); Key := 0; end;
-    VK_NEXT: begin ShowPage(FPage + 1); Key := 0; end;
-    VK_PRIOR: begin ShowPage(FPage - 1); Key := 0; end;
-    VK_HOME: if ssCtrl in Shift then
-      begin ShowPage(0); Key := 0; end;
-    VK_END: if ssCtrl in Shift then
-      begin ShowPage(FCore.PageCount - 1); Key := 0; end;
+    VK_HOME, VK_END, VK_PRIOR, VK_NEXT:
+      if (Sender <> FPageEdit) and
+         ((Shift = []) or ((Shift = [ssCtrl]) and (Key in [VK_HOME, VK_END]))) then
+        if NavigateByKey(Key) then Key := 0;
   end;
 end;
 
@@ -5223,10 +5632,13 @@ end;
 procedure TFreePDF64PDFiumView.ScrollMouseWheel(Sender: TObject;
   Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
   var Handled: Boolean);
-var Step, P: Integer;
+var Step, P, MaxY: Integer;
+  DeltaPixels: Integer;
+  Lines: UINT;
+  ExactDelta: Double;
 begin
   Handled := True;
-  if FCore.PageCount = 0 then Exit;
+  if (FCore.PageCount = 0) or (WheelDelta = 0) then Exit;
   if ssCtrl in Shift then
   begin
     if WheelDelta > 0 then
@@ -5238,23 +5650,99 @@ begin
   if not FContinuous then
   begin
     if WheelDelta < 0 then ShowPage(Min(FCore.PageCount - 1,
-      FPage + IfThen(FTwoPage, 2, 1)))
+      FPage + IfThen(FTwoPage and not (FFirstPageRight and (FPage = 0)), 2, 1)))
     else ShowPage(Max(0, FPage - IfThen(FTwoPage, 2, 1)));
     Exit;
   end;
-  Step := Max(32, FScroll.ClientHeight div 7);
-  P := FScroll.VertScrollBar.Position;
-  if WheelDelta < 0 then
-    FScroll.VertScrollBar.Position := P + Step
+  // Windows-Mausradeinstellungen mit DPI-skalierter logischer Zeilenhöhe.
+  Lines := 3;
+  if not SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, @Lines, 0) then
+    Lines := 3;
+  if Lines = 0 then
+  begin
+    StopWheelScroll;
+    Exit;
+  end;
+  if Lines = High(UINT) then
+    Step := Max(1, FScroll.ClientHeight)
   else
-    FScroll.VertScrollBar.Position := Max(0, P - Step);
-  // Rendern zeitversetzt im bestehenden Timer statt synchron bei jedem
-  // Mausrad-Impuls: verhindert sichtbares Flackern beim Scrollen.
-  FLastScrollPosition := FScroll.VertScrollBar.Position;
+    Step := Max(1, MulDiv(16, CurrentPPI, 96)) * Integer(Min(Lines, UINT(100)));
+  if FKeyboardScroll then StopWheelScroll;
+  P := FScroll.VertScrollBar.Position;
+  ExactDelta := Double(Step) * WheelDelta / WHEEL_DELTA + FWheelFraction;
+  DeltaPixels := Trunc(ExactDelta);
+  FWheelFraction := ExactDelta - DeltaPixels;
+  if DeltaPixels = 0 then Exit;
+  MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+  if (not FWheelTimer.Enabled) or (P <> FWheelExpected) then
+    FWheelTarget := P;
+  // Richtung sofort wechseln, ohne gegen wartende Mausradereignisse zu arbeiten.
+  if ((DeltaPixels > 0) and (FWheelTarget > P)) or
+     ((DeltaPixels < 0) and (FWheelTarget < P)) then FWheelTarget := P;
+  FWheelTarget := EnsureRange(FWheelTarget - DeltaPixels, 0, MaxY);
+  FWheelExpected := P;
+  if not FWheelTimer.Enabled then
+  begin
+    FWheelTick := GetTickCount64 - 16;
+    FWheelTimer.Enabled := True;
+    WheelTimerTick(Self);
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.StopWheelScroll;
+begin
+  if Assigned(FWheelTimer) then FWheelTimer.Enabled := False;
+  FWheelFraction := 0;
+  FKeyboardScroll := False;
+end;
+
+procedure TFreePDF64PDFiumView.WheelTimerTick(Sender: TObject);
+var
+  P, D, MoveBy, MaxY: Integer;
+  NowTick, Elapsed: UInt64;
+begin
+  if (FCore = nil) or (FCore.PageCount = 0) or not FContinuous or
+     FDraggingPage or FZoomRenderPending or FResizePending or
+     not FRenderTimer.Enabled or not IsWindowVisible(FScroll.Handle) or
+     (GetKeyState(VK_LBUTTON) < 0) then
+  begin
+    StopWheelScroll;
+    Exit;
+  end;
+  P := FScroll.VertScrollBar.Position;
+  if P <> FWheelExpected then
+  begin
+    StopWheelScroll;
+    Exit;
+  end;
+  MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+  FWheelTarget := EnsureRange(FWheelTarget, 0, MaxY);
+  D := FWheelTarget - P;
+  if D = 0 then
+  begin
+    StopWheelScroll;
+    Exit;
+  end;
+  NowTick := GetTickCount64;
+  Elapsed := NowTick - FWheelTick;
+  FWheelTick := NowTick;
+  if Elapsed = 0 then Exit;
+  if Elapsed > 80 then Elapsed := 80;
+  if FKeyboardScroll then
+    MoveBy := Max(1, Round(Double(FScroll.ClientHeight) * Min(Integer(Elapsed), 32) / 120.0))
+  else if Abs(D) <= 1 then
+    MoveBy := Abs(D)
+  else
+    MoveBy := Max(1, Round(Abs(D) * (1 - Exp(-Double(Elapsed) / 66.667))));
+  MoveBy := Min(Abs(D), MoveBy);
+  if D < 0 then MoveBy := -MoveBy;
+  FScroll.VertScrollBar.Position := P + MoveBy;
+  FWheelExpected := FScroll.VertScrollBar.Position;
+  FLastScrollTick := NowTick;
   FScrollRenderPending := True;
-  FLastScrollTick := GetTickCount64;
-  UpdateVisiblePage;
   FRenderPending := True;
+  if (FWheelExpected = FWheelTarget) or (FWheelExpected = P) then
+    StopWheelScroll;
 end;
 
 function TFreePDF64PDFiumView.WorkspaceScrollX: Integer;
@@ -5270,6 +5758,7 @@ end;
 procedure TFreePDF64PDFiumView.ApplySplitSync(AZoom: Double; ASetZoom: Boolean;
   AX, AY: Integer; ASetScroll: Boolean);
 begin
+  StopWheelScroll;
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
   if ASetZoom and (Abs(FZoom - AZoom) > 0.0001) then
     RestoreWorkspaceView(AZoom, False, WorkspaceScrollX, WorkspaceScrollY);
@@ -5277,7 +5766,6 @@ begin
   begin
     FScroll.HorzScrollBar.Position := Max(0, AX);
     FScroll.VertScrollBar.Position := Max(0, AY);
-    FLastScrollPosition := FScroll.VertScrollBar.Position;
     FScrollRenderPending := True;
     FLastScrollTick := GetTickCount64;
     FRenderPending := True;
@@ -5286,6 +5774,7 @@ end;
 
 procedure TFreePDF64PDFiumView.RestoreWorkspaceView(AZoom: Double; AFit: Boolean; AX, AY: Integer);
 begin
+
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
   if not AFit then
   begin
@@ -5315,7 +5804,7 @@ begin
   Result := 3;
   if (FCore = nil) or (FScroll = nil) then Exit;
   if FCore.PageCount = 0 then Exit;
-  if FFitMode and (FViewMode in [0, 1]) then Exit(FViewMode);
+  if FFitMode and (FViewMode in [0, 1, 4]) then Exit(FViewMode);
   if Abs(FZoom * 7200.0 / CurrentPPI - 100.0) < 0.01 then Exit(2);
   if (FPage < 0) or (FPage >= FCore.PageCount) then Exit;
   FirstPage := FPage;
@@ -5323,7 +5812,9 @@ begin
   if FTwoPage then
   begin
     FirstPage := (FPage div 2) * 2;
+    if FFirstPageRight then FirstPage := Max(0, ((FPage + 1) div 2) * 2 - 1);
     LastPage := Min(FirstPage + 1, FCore.PageCount - 1);
+    if FFirstPageRight and (FirstPage = 0) then LastPage := 0;
   end;
   W := 0;
   H := 0;
@@ -5356,10 +5847,31 @@ begin
   Result := FOutlinePanel.Visible;
 end;
 
+function TFreePDF64PDFiumView.WorkspaceSidebarWidth96: Integer;
+begin
+  Result := MulDiv(FOutlinePanel.Width, 96, Max(96, CurrentPPI));
+end;
+
+procedure TFreePDF64PDFiumView.RestoreWorkspaceSidebarWidth(AWidth96: Integer);
+var
+  W: Integer;
+begin
+  if AWidth96 <= 0 then
+  begin
+    if CurrentPPI >= 192 then FOutlinePanel.Width := MulDiv(140, CurrentPPI, 96);
+    Exit;
+  end;
+  W := MulDiv(EnsureRange(AWidth96, 1, 2000), Max(96, CurrentPPI), 96);
+  W := EnsureRange(W, FOutlinePanel.Constraints.MinWidth,
+    Max(FOutlinePanel.Constraints.MinWidth, FOutlinePanel.Constraints.MaxWidth));
+  if FOutlinePanel.Width <> W then
+    FOutlinePanel.Width := W;
+end;
+
 procedure TFreePDF64PDFiumView.RestoreWorkspaceLayout(
   AViewMode: Integer; ATwoPage, AContinuous, ASidebar: Boolean);
 begin
-  AViewMode := EnsureRange(AViewMode, 0, 3);
+  AViewMode := EnsureRange(AViewMode, 0, 4);
   if FTwoPage <> ATwoPage then TwoPageClick(nil);
   if FContinuous <> AContinuous then
   begin
@@ -5381,34 +5893,52 @@ end;
 procedure TFreePDF64PDFiumView.ZoomByFactor(AFactor: Double);
 var
   Img: TPDFiumImage;
-  AnchorPage: Integer;
+  AnchorPage, I, Distance, BestDistance: Integer;
   OldImageY, OldImageH, NewImageY, NewImageH: Integer;
   AnchorScreenY, NewScrollPos, MaxScrollPos: Integer;
   AnchorRatio: Double;
+  AnchorOffset: Integer;
   P: TPoint;
 begin
+  StopWheelScroll;
+
   FinishInlineFormEdit(True);
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
 
-  // Den Punkt in der aktuell sichtbaren Seite merken, der in der Mitte des
-  // Viewports liegt. Nach dem Zoomen wird derselbe Punkt wieder an dieselbe
-  // Bildschirmposition gesetzt, damit die Ansicht nicht zu anderen Seiten
-  // springt.
+  // Den Zoomanker aus der sichtbaren Seitengeometrie bestimmen.
+  // FPage wird anhand eines anderen Bezugspunkts im Viewport ermittelt.
   AnchorPage := EnsureRange(FPage, 0, FCore.PageCount - 1);
-  Img := PageImage(AnchorPage);
   AnchorScreenY := FScroll.ClientHeight div 2;
-  OldImageY := 0;
-  OldImageH := 0;
+  if FContinuous then
+  begin
+    BestDistance := MaxInt;
+    for I := 0 to FPages.Count - 1 do
+    begin
+      Img := PageImage(I);
+      if (Img = nil) or not Img.Visible or (Img.Height <= 0) then Continue;
+      P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
+      Distance := Max(0, Max(P.Y - AnchorScreenY,
+        AnchorScreenY - (P.Y + Img.Height)));
+      if Distance < BestDistance then
+      begin
+        BestDistance := Distance;
+        AnchorPage := I;
+        if Distance = 0 then Break;
+      end;
+    end;
+  end;
+  Img := PageImage(AnchorPage);
   AnchorRatio := 0.5;
-
+  AnchorOffset := 0;
   if (Img <> nil) and (Img.Height > 0) then
   begin
     P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
     OldImageY := P.Y;
     OldImageH := Img.Height;
-    AnchorRatio := (AnchorScreenY - OldImageY) / OldImageH;
-    if AnchorRatio < 0 then AnchorRatio := 0;
-    if AnchorRatio > 1 then AnchorRatio := 1;
+    AnchorRatio := EnsureRange((AnchorScreenY - OldImageY) / OldImageH,
+      0.0, 1.0);
+    // Liegt die Mitte im Seitenabstand, den Abstand zur Seitenkante erhalten.
+    AnchorOffset := AnchorScreenY - OldImageY - Round(AnchorRatio * OldImageH);
   end;
 
   FFitMode := False;
@@ -5431,53 +5961,45 @@ begin
     NewImageY := P.Y;
     NewImageH := Img.Height;
     NewScrollPos := FScroll.VertScrollBar.Position + NewImageY +
-      Round(AnchorRatio * NewImageH) - FScroll.ClientHeight div 2;
+      Round(AnchorRatio * NewImageH) + AnchorOffset - FScroll.ClientHeight div 2;
     MaxScrollPos := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
     FScroll.VertScrollBar.Position := EnsureRange(NewScrollPos, 0, MaxScrollPos);
   end;
 
   FLastScrollPosition := FScroll.VertScrollBar.Position;
   UpdateVisiblePage;
-  // 3b.63: Bildgroesse hat sich geaendert. Rahmengeometrie neu
+  // Bildgroesse hat sich geaendert. Rahmengeometrie neu
   // aus PDF-Koordinaten berechnen statt alte Pixelmasse beizubehalten.
   UpdateFormFocusFrame;
 end;
 
 procedure TFreePDF64PDFiumView.ZoomIn;
-const
-  Steps: array[0..17] of Integer =
-    (8, 12, 18, 25, 33, 50, 67, 75, 100, 125, 150, 175,
-     200, 300, 400, 600, 800, 1000);
 var
   I: Integer;
   CurrentPercent, TargetZoom: Double;
 begin
   if (FCore = nil) or (FCore.PageCount = 0) or (FZoom <= 0) then Exit;
   CurrentPercent := FZoom * 7200.0 / CurrentPPI;
-  for I := Low(Steps) to High(Steps) do
-    if Steps[I] > CurrentPercent + 0.01 then
+  for I := Low(PDFZoomSteps) to High(PDFZoomSteps) do
+    if PDFZoomSteps[I] > CurrentPercent + 0.01 then
     begin
-      TargetZoom := Steps[I] * CurrentPPI / 7200.0;
+      TargetZoom := PDFZoomSteps[I] * CurrentPPI / 7200.0;
       ZoomByFactor(TargetZoom / FZoom);
       Exit;
     end;
 end;
 
 procedure TFreePDF64PDFiumView.ZoomOut;
-const
-  Steps: array[0..17] of Integer =
-    (8, 12, 18, 25, 33, 50, 67, 75, 100, 125, 150, 175,
-     200, 300, 400, 600, 800, 1000);
 var
   I: Integer;
   CurrentPercent, TargetZoom: Double;
 begin
   if (FCore = nil) or (FCore.PageCount = 0) or (FZoom <= 0) then Exit;
   CurrentPercent := FZoom * 7200.0 / CurrentPPI;
-  for I := High(Steps) downto Low(Steps) do
-    if Steps[I] < CurrentPercent - 0.01 then
+  for I := High(PDFZoomSteps) downto Low(PDFZoomSteps) do
+    if PDFZoomSteps[I] < CurrentPercent - 0.01 then
     begin
-      TargetZoom := Steps[I] * CurrentPPI / 7200.0;
+      TargetZoom := PDFZoomSteps[I] * CurrentPPI / 7200.0;
       ZoomByFactor(TargetZoom / FZoom);
       Exit;
     end;
@@ -5494,7 +6016,6 @@ begin
   // PDF-Seitengroessen sind in Punkten (72 dpi). Das Layout berechnet
   // Pixel aus Punkten * FZoom. 100 % auf einem Windows-Bildschirm muss
   // daher die Punkte in Bildschirm-Pixel umrechnen (typisch 96/72).
-  // Der bisherige Wert 1.0 stellte nur 72/96 = 75 % dar.
   if Abs(FZoom - (CurrentPPI / 72.0)) > 0.0001 then
     ZoomByFactor((CurrentPPI / 72.0) / FZoom)
   else
@@ -5526,14 +6047,14 @@ begin
     ZoomOut;
 end;
 
-// Apply native Ribbon choices through the existing VCL controls and handlers.
+// Native Ribbon-Auswahl über vorhandene VCL-Steuerelemente und Ereignisroutinen anwenden.
 procedure TFreePDF64PDFiumView.SetRibbonSelection(ACommandId, AIndex: Integer; const AText: string);
 var
   N: Integer;
 begin
   if FCore = nil then Exit;
-  // Only the active object-editing tool may move PDF page objects.
-  // Switching to another interactive tool immediately deactivates it.
+  // Nur das aktive Objektwerkzeug darf PDF-Seitenobjekte verschieben.
+  // Beim Wechsel zu einem anderen interaktiven Werkzeug sofort deaktivieren.
   if FObjectEditMode and (ACommandId in [123, 124, 126, 133, 134, 135, 145, 146, 168..184, 217]) then
     ToggleObjectEditing;
   case ACommandId of
@@ -5569,7 +6090,7 @@ begin
   end;
 end;
 
-// Route native Ribbon commands through the existing PDFium handlers.
+// Native Ribbon-Befehle an vorhandene PDFium-Ereignisroutinen weiterleiten.
 // No duplicate editing, signature, watermark or redaction logic.
 procedure TFreePDF64PDFiumView.ExecuteRibbonPDFCommand(ACommandId: Integer);
 var
@@ -5580,6 +6101,21 @@ var
 begin
   if FCore = nil then Exit;
   case ACommandId of
+    245, 247: ShowOwnBookmarks(nil);
+    246: begin
+      ShowOwnBookmarks(nil);
+      OwnBookmarkAction(FOwnAdd);
+    end;
+    238, 239:
+      begin
+        PageAction := TMenuItem.Create(nil);
+        try
+          PageAction.Tag := Ord(ACommandId = 239);
+          InsertPDFAtThumbnail(PageAction);
+        finally
+          PageAction.Free;
+        end;
+      end;
     233..236:
       begin
         if (FCore.PageCount = 0) or (FPage < 0) or
@@ -5633,6 +6169,12 @@ begin
     229: ToggleObjectEditing;
     168, 169, 170, 171, 184:
       begin
+        if (ACommandId in [168..171]) and (ActiveRibbonToolCommand = ACommandId) then
+        begin
+          FMarkMode := False;
+          Screen.Cursor := crDefault;
+          Exit;
+        end;
         if not FEditVisible then ToggleEditBar(nil);
         if FShapeSelect <> nil then
         begin
@@ -5642,7 +6184,7 @@ begin
             170: FShapeSelect.ItemIndex := 2;
             171: FShapeSelect.ItemIndex := 3;
             184: begin
-              // Clicking the selected optical redaction tool again deactivates it.
+              // Erneuter Klick deaktiviert die optische Schwärzung.
               if FEditVisible and (FShapeSelect.ItemIndex = 5) then
                 FShapeSelect.ItemIndex := 0
               else
@@ -5650,6 +6192,16 @@ begin
             end;
           end;
           ShapeSelectChange(FShapeSelect);
+          if ACommandId in [168..171] then
+          begin
+            if FMeasureMode then MeasureClick(Self);
+            FLinkMode := False;
+            FTextInsertMode := False;
+            FHighlightMode := False;
+            FNoteMode := False;
+            FMarkMode := True;
+            UpdateTextUndoButtons;
+          end;
         end;
       end;
     172:
@@ -5699,6 +6251,26 @@ begin
         end;
       end;
     176: TextColorClick(Self);
+    252..254:
+      begin
+        var StyleFlag: System.UITypes.TFontStyle;
+        case ACommandId of
+          252: StyleFlag := fsBold;
+          253: StyleFlag := fsItalic;
+        else StyleFlag := fsUnderline;
+        end;
+        if FLinkPlacement then
+        begin
+          if StyleFlag in FLinkFontStyle then Exclude(FLinkFontStyle, StyleFlag)
+          else Include(FLinkFontStyle, StyleFlag);
+        end
+        else
+        begin
+          if StyleFlag in FTextInsertStyle then Exclude(FTextInsertStyle, StyleFlag)
+          else Include(FTextInsertStyle, StyleFlag);
+        end;
+        TextStyleChange(nil);
+      end;
     177: ManageLinksClick(Self);
     178: MeasureScaleClick(Self);
     179: MeasureColorClick(Self);
@@ -5808,8 +6380,8 @@ procedure TFreePDF64PDFiumView.RefreshLanguage;
 var
   I: Integer;
 begin
-  // Refresh every hint and child control, then explicitly reset the toolbar
-  // captions from their German source strings so repeated language changes work.
+  // Alle Hinweise und untergeordneten Steuerelemente aktualisieren, anschließend die
+  // Symbolleistenbeschriftungen aus den deutschen Ausgangstexten setzen, damit Sprachwechsel wiederholt funktionieren.
   TranslatePDFControls(Self);
   FPrev.Caption := '◀';
   FNext.Caption := '▶';
@@ -5820,7 +6392,7 @@ begin
   FMinus.Hint := ToolbarHint('Vergrößern', 'Zoom in');
   FPlus.Hint := ToolbarHint('Verkleinern', 'Zoom out');
   FPrint.Caption := '🖨';
-  FColorButton.Caption := Tr('Farbe ...');
+  FColorButton.Caption := Tr('Farbe...');
   if FNoteButton <> nil then
   begin
     FNoteButton.Caption := ToolbarHint('Kommentar', 'Comment');
@@ -5831,10 +6403,10 @@ begin
   FQuickSave.Caption := ''; // Symbol wird monochrom gezeichnet
   if FSavePopup <> nil then
   begin
-    FSavePopup.Items[0].Caption := ToolbarHint('PDF speichern unter ...', 'Save PDF As ...');
-    FSavePopup.Items[1].Caption := ToolbarHint('Seiten als Bilder exportieren ...', 'Export Pages as Images ...');
-    FSavePopup.Items[2].Caption := ToolbarHint('Seiten als Text exportieren ...', 'Export Pages as Text ...');
-    FSavePopup.Items[3].Caption := ToolbarHint('PDF-Bilder extrahieren ...', 'Extract Embedded Images ...');
+    FSavePopup.Items[0].Caption := ToolbarHint('PDF speichern unter...', 'Save PDF As...');
+    FSavePopup.Items[1].Caption := ToolbarHint('Seiten als Bilder exportieren...', 'Export Pages as Images...');
+    FSavePopup.Items[2].Caption := ToolbarHint('Seiten als Text exportieren...', 'Export Pages as Text...');
+    FSavePopup.Items[3].Caption := ToolbarHint('PDF-Bilder extrahieren...', 'Extract Embedded Images...');
   end;
   UpdateSaveState;
   UpdateTwoPageIcon();
@@ -5858,6 +6430,8 @@ begin
       FViewSelect.Items.Add(Tr('Ganze Seite'));
       FViewSelect.Items.Add(Tr('Originalgröße (100 %)'));
       FViewSelect.Items.Add(Tr('Benutzerdefiniert'));
+  if SameText(PDFLanguage, 'en') then FViewSelect.Items.Add('Page height')
+  else FViewSelect.Items.Add('Seitenhöhe');
       FViewSelect.ItemIndex := EnsureRange(I, 0, FViewSelect.Items.Count - 1);
     finally
       FViewSelect.Items.EndUpdate;
@@ -5896,43 +6470,108 @@ begin
     FThumbTab.Caption := Tr('Seiten');
   end;
   if FBookmarksTab <> nil then FBookmarksTab.Caption := Tr('Inhalte');
+  if FOwnTab <> nil then FOwnTab.Caption := ToolbarHint('Persönliche Lesezeichen', 'Personal bookmarks');
   if FThumbMenu <> nil then RefreshThumbMenuCaptions;
   if FManageLinksMenuItem <> nil then
-    FManageLinksMenuItem.Caption := ToolbarHint('Hyperlinks verwalten ...', 'Manage hyperlinks ...');
+    FManageLinksMenuItem.Caption := ToolbarHint('Hyperlinks verwalten...', 'Manage hyperlinks...');
   if FLinkMenuItem <> nil then
-    FLinkMenuItem.Caption := ToolbarHint('Hyperlink hinzufügen ...', 'Add hyperlink ...');
+    FLinkMenuItem.Caption := ToolbarHint('Hyperlink hinzufügen...', 'Add hyperlink...');
   if (FManageLinksMenuItem <> nil) and (FThumbMenu <> nil) and
      (FManageLinksMenuItem.MenuIndex + 1 < FThumbMenu.Items.Count) then
     FThumbMenu.Items[FManageLinksMenuItem.MenuIndex + 1].Caption :=
-      ToolbarHint('Kommentare verwalten ...', 'Manage comments ...');
+      ToolbarHint('Kommentare verwalten...', 'Manage comments...');
   if FWatermarkMenuItem <> nil then
-    FWatermarkMenuItem.Caption := Tr('Textwasserzeichen hinzufügen ...');
+    FWatermarkMenuItem.Caption := Tr('Textwasserzeichen hinzufügen...');
   if FThumbInsertImageItem <> nil then
-    FThumbInsertImageItem.Caption := ToolbarHint('Bild einfügen ...', 'Insert image ...');
+    FThumbInsertImageItem.Caption := ToolbarHint('Bild einfügen...', 'Insert image...');
   if FImageWatermarkMenuItem <> nil then
-    FImageWatermarkMenuItem.Caption := Tr('Bildwasserzeichen hinzufügen ...');
+    FImageWatermarkMenuItem.Caption := Tr('Bildwasserzeichen hinzufügen...');
   if FSignatureMenuItem <> nil then
-    FSignatureMenuItem.Caption := ToolbarHint('Unterschrift hinzufügen ...', 'Add signature ...');
+    FSignatureMenuItem.Caption := ToolbarHint('Unterschrift hinzufügen...', 'Add signature...');
   if FMeasureScaleMenuItem <> nil then
-    FMeasureScaleMenuItem.Caption := ToolbarHint('Maßstab ...', 'Scale ...');
-    FMeasureColorMenuItem.Caption := ToolbarHint('Messfarbe ...', 'Measurement color ...');
+    FMeasureScaleMenuItem.Caption := ToolbarHint('Maßstab...', 'Scale...');
+    FMeasureColorMenuItem.Caption := ToolbarHint('Messfarbe...', 'Measurement color...');
     FMeasureColorSwatch.Hint := ToolbarHint('Messfarbe auswählen', 'Choose measurement color');
   if FInsertLinkItem <> nil then
-    FInsertLinkItem.Caption := ToolbarHint('Hyperlink hinzufügen ...', 'Add hyperlink ...');
+    FInsertLinkItem.Caption := ToolbarHint('Hyperlink hinzufügen...', 'Add hyperlink...');
   if FInsertSignatureItem <> nil then
-    FInsertSignatureItem.Caption := ToolbarHint('Unterschrift hinzufügen ...', 'Add signature ...');
+    FInsertSignatureItem.Caption := ToolbarHint('Unterschrift hinzufügen...', 'Add signature...');
   if FInsertImageItem <> nil then
-    FInsertImageItem.Caption := ToolbarHint('Bild einfügen ...', 'Insert image ...');
+    FInsertImageItem.Caption := ToolbarHint('Bild einfügen...', 'Insert image...');
   if FInsertImageWatermarkItem <> nil then
-    FInsertImageWatermarkItem.Caption := ToolbarHint('Bildwasserzeichen hinzufügen ...', 'Add image watermark ...');
+    FInsertImageWatermarkItem.Caption := ToolbarHint('Bildwasserzeichen hinzufügen...', 'Add image watermark...');
   if FInsertTextWatermarkItem <> nil then
-    FInsertTextWatermarkItem.Caption := ToolbarHint('Textwasserzeichen hinzufügen ...', 'Add text watermark ...');
+    FInsertTextWatermarkItem.Caption := ToolbarHint('Textwasserzeichen hinzufügen...', 'Add text watermark...');
   if FInsertManageLinksItem <> nil then
-    FInsertManageLinksItem.Caption := ToolbarHint('Hyperlinks verwalten ...', 'Manage hyperlinks ...');
+    FInsertManageLinksItem.Caption := ToolbarHint('Hyperlinks verwalten...', 'Manage hyperlinks...');
   if FInsertManageCommentsItem <> nil then
-    FInsertManageCommentsItem.Caption := ToolbarHint('Kommentare verwalten ...', 'Manage comments ...');
+    FInsertManageCommentsItem.Caption := ToolbarHint('Kommentare verwalten...', 'Manage comments...');
   if FOutlineMenu <> nil then OutlineMenuPopup(nil);
   LayoutToolbar(nil);
+end;
+
+var
+  PDFOpenCursorReady, PDFClosedCursorReady: Boolean;
+
+function PDFPanCursor(Grabbing: Boolean): TCursor;
+const
+  OpenAnd: array[0..127] of Byte = (
+    $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$BF,$FF,$FF,$F6,$1F,$FF,
+    $FF,$E2,$0F,$FF,$FF,$C0,$0D,$FF,$FF,$C0,$00,$FF,$FF,$C0,$00,$7F,
+    $FF,$C0,$00,$7F,$FF,$C0,$00,$7F,$FF,$C0,$00,$3F,$FB,$C0,$00,$0F,
+    $F1,$C0,$00,$0F,$E0,$C0,$00,$0F,$F0,$40,$00,$0F,$F0,$00,$00,$0F,
+    $F8,$00,$00,$0F,$F8,$00,$00,$0F,$FC,$00,$00,$0F,$FC,$00,$00,$0F,
+    $FE,$00,$00,$0F,$FE,$00,$00,$1F,$FF,$00,$00,$1F,$FF,$00,$00,$3F,
+    $FF,$80,$00,$3F,$FF,$C0,$00,$7F,$FF,$C0,$00,$7F,$FF,$E0,$00,$FF,
+    $FF,$F0,$00,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF);
+  OpenXor: array[0..127] of Byte = (
+    $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,
+    $00,$00,$00,$00,$00,$00,$40,$00,$00,$08,$40,$00,$00,$08,$40,$00,
+    $00,$08,$C2,$00,$00,$08,$C6,$00,$00,$08,$C6,$00,$00,$08,$C6,$00,
+    $00,$08,$C6,$00,$00,$0F,$FE,$00,$00,$0F,$FF,$C0,$00,$0F,$FF,$C0,
+    $01,$0F,$FF,$C0,$01,$BF,$FF,$C0,$00,$FF,$FF,$C0,$00,$FF,$FF,$C0,
+    $00,$7F,$FF,$C0,$00,$7F,$FF,$C0,$00,$3F,$FF,$80,$00,$1F,$FF,$80,
+    $00,$0F,$FF,$00,$00,$0F,$FF,$00,$00,$07,$FE,$00,$00,$00,$00,$00,
+    $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00);
+  ClosedAnd: array[0..127] of Byte = (
+    $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,
+    $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FB,$87,$FF,$FF,$F1,$83,$FF,
+    $FF,$C0,$03,$7F,$FF,$C0,$00,$3F,$FE,$C0,$00,$1F,$FC,$40,$00,$0F,
+    $F0,$00,$00,$0F,$F0,$00,$00,$0F,$F8,$00,$00,$0F,$F8,$00,$00,$0F,
+    $F8,$00,$00,$0F,$F8,$00,$00,$0F,$FC,$00,$00,$0F,$FC,$00,$00,$0F,
+    $FE,$00,$00,$0F,$FE,$00,$00,$0F,$FF,$00,$00,$1F,$FF,$00,$00,$1F,
+    $FF,$80,$00,$3F,$FF,$C0,$00,$3F,$FF,$C0,$00,$7F,$FF,$E0,$00,$7F,
+    $FF,$F0,$00,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF);
+  ClosedXor: array[0..127] of Byte = (
+    $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,
+    $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,
+    $00,$04,$30,$00,$00,$0C,$E0,$00,$00,$0D,$E8,$00,$00,$0D,$EE,$80,
+    $00,$0D,$EE,$C0,$03,$0D,$EE,$C0,$03,$BD,$EE,$C0,$01,$FD,$EE,$C0,
+    $01,$FF,$FF,$C0,$01,$FF,$FF,$C0,$00,$FF,$FF,$C0,$00,$FF,$FF,$C0,
+    $00,$7F,$FF,$C0,$00,$7F,$FF,$C0,$00,$3F,$FF,$80,$00,$1F,$FF,$80,
+    $00,$0F,$FF,$00,$00,$0F,$FF,$00,$00,$07,$FE,$00,$00,$00,$00,$00,
+    $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00);
+var
+  H: HCURSOR;
+  Id: TCursor;
+begin
+  if Grabbing then Id := 181 else Id := 180;
+  if (Grabbing and not PDFClosedCursorReady) or (not Grabbing and not PDFOpenCursorReady) then
+  begin
+    if Grabbing then H := CreateCursor(HInstance, 15, 15, 32, 32, @ClosedAnd[0], @ClosedXor[0])
+    else H := CreateCursor(HInstance, 15, 15, 32, 32, @OpenAnd[0], @OpenXor[0]);
+    if H <> 0 then
+    begin
+      Screen.Cursors[Id] := H;
+      if Grabbing then PDFClosedCursorReady := True else PDFOpenCursorReady := True;
+    end
+    else
+    begin
+      if Grabbing then Result := crSizeAll else Result := crHandPoint;
+      Exit;
+    end;
+  end;
+  Result := Id;
 end;
 
 procedure TFreePDF64PDFiumView.ToggleHandTool;
@@ -5944,7 +6583,7 @@ begin
     FHighlightMode := False;
     FTextInsertMode := False;
     FNoteMode := False;
-    Screen.Cursor := crHandPoint;
+    Screen.Cursor := crDefault;
   end
   else
     Screen.Cursor := crDefault;
@@ -5968,14 +6607,14 @@ begin
   // abgefangen werden. Sonst wird beim MouseUp FMarkColor verwendet.
   if FShapeSelect.ItemIndex = 6 then
   begin
-    // Redaction preview is exclusive: disable all other active tools.
+    // Schwärzungsvorschau exklusiv: alle anderen aktiven Werkzeuge deaktivieren.
     if FMeasureMode then MeasureClick(Self);
     FLinkMode := False;
     FTextInsertMode := False;
     FNoteMode := False;
     FHighlightMode := False;
     FMarkMode := False;
-    if FTextEditor <> nil then FinishTextEditor(True);
+    if FTextEditor <> nil then FinishTextEditor(False);
     if FNoteButton <> nil then
       FNoteButton.Caption := ToolbarHint('Kommentar', 'Comment');
     if FTextInsertButton <> nil then
@@ -6028,7 +6667,7 @@ begin
   if (FCore = nil) or (FCore.PageCount <= 0) then Exit;
   TargetPage := EnsureRange(FPage, 0, FCore.PageCount - 1);
   FViewMode := FViewSelect.ItemIndex;
-  FFitMode := FViewMode in [0, 1];
+  FFitMode := FViewMode in [0, 1, 4];
   if FViewMode = 2 then FZoom := CurrentPPI / 72.0;
 
   // Bei grossen PDFs ist die Seitenliste oft noch nicht vollstaendig
@@ -6111,6 +6750,7 @@ end;
 
 procedure TFreePDF64PDFiumView.TwoPageClick(Sender: TObject);
 begin
+  FFirstPageRight := False;
   FTwoPage := not FTwoPage;
   if FTwoPage then
   begin
@@ -6187,7 +6827,9 @@ begin
     // Nur die aktive Seitenleistenansicht aufbauen.
     // Das Inhaltsverzeichnis wurde beim schnellen PDF-Start absichtlich
     // nicht mehr geladen und muss hier bei Bedarf nachgeholt werden.
-    if FOutlineTree.Visible then
+    if (FOwnTree <> nil) and FOwnTree.Visible then
+      RefreshOwnBookmarks
+    else if FOutlineTree.Visible then
       PopulateOutline
     else
     begin
@@ -6197,8 +6839,8 @@ begin
       ScrollThumbnailToCurrentPage;
     end;
   end;
-  // Only user-initiated sidebar clicks update the global preference.
-  // Programmatic calls (Sender=nil) must not overwrite the saved value.
+  // Globale Einstellung nur bei manuellen Klicks auf die Seitenleiste aktualisieren.
+  // Programmatische Aufrufe (Sender=nil) dürfen den gespeicherten Wert nicht überschreiben.
   if (Sender <> nil) and not GThumbnailSplitMode then
   begin
     LoadGlobalThumbnails;
@@ -6212,6 +6854,7 @@ end;
 
 procedure TFreePDF64PDFiumView.ShowOutlineTab(AThumbnails: Boolean);
 begin
+  if FOwnTree <> nil then FOwnTree.Visible := False;
   FThumbScroll.Visible := AThumbnails;
   FOutlineTree.Visible := not AThumbnails;
   if AThumbnails then
@@ -6337,6 +6980,12 @@ begin
     SWP_NOSIZE or SWP_NOACTIVATE);
   // Automatisches Scrollen am oberen/unteren Rand.
   TopP := FThumbScroll.ScreenToClient(ScreenPos);
+  if not PtInRect(FThumbScroll.ClientRect, TopP) then
+  begin
+    FThumbDropLine.Visible := False;
+    Exit;
+  end;
+  FThumbDropLine.Visible := True;
   NewPos := FThumbScroll.VertScrollBar.Position;
   MaxPos := Max(0, FThumbScroll.VertScrollBar.Range - FThumbScroll.ClientHeight);
   if TopP.Y < 26 then Dec(NewPos, 18)
@@ -6384,17 +7033,7 @@ begin
       ThumbClick(Sender);
       Exit;
     end;
-    // Bei bestehender Mehrfachauswahl muss ein einfacher Linksklick
-    // sofort die alte Auswahl aufheben und nur diese Seite markieren.
-    // Ohne Drag-Capture wuerde ThumbMouseUp sonst vorzeitig enden.
-    if FThumbSelected.Count > 1 then
-    begin
-      ThumbClick(Sender);
-      // Ein eventuell nachfolgendes OnClick nicht doppelt auswerten.
-      FThumbSuppressClick := True;
-      Exit;
-    end;
-    if FThumbSelected.Count <= 1 then
+    // Mehrfachauswahl erhalten, bis beim Loslassen der Maus Klick und Ziehen unterschieden werden.
     begin
       FThumbDragSource := Index;
       FThumbDragStart := TControl(Sender).ClientToScreen(Point(X, Y));
@@ -6405,6 +7044,7 @@ begin
     Exit;
   end;
   if Button <> mbRight then Exit;
+  FThumbBookmarkPage := Index;
   FThumbDragSource := -1;
   EndThumbDragVisual;
   if GetCapture = FThumbScroll.Handle then ReleaseCapture;
@@ -6442,6 +7082,7 @@ procedure TFreePDF64PDFiumView.ThumbMouseUp(Sender: TObject;
   Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
   SourceIndex, TargetIndex, I, Step: Integer;
+  Pages: TArray<Integer>;
   WasDragging: Boolean;
   SourceControl: TControl;
   P, TopP, BottomP: TPoint;
@@ -6470,6 +7111,23 @@ begin
   FThumbSuppressClick := False;
   if (FCore = nil) or (FThumbImages.Count = 0) then Exit;
   GetCursorPos(P);
+  if GetAsyncKeyState(VK_ESCAPE) < 0 then Exit;
+  if not PtInRect(FThumbScroll.ClientRect, FThumbScroll.ScreenToClient(P)) then
+  begin
+    if FThumbSelected.IndexOf(SourceIndex) >= 0 then
+    begin
+      Pages := FThumbSelected.ToArray;
+      TArray.Sort<Integer>(Pages);
+    end
+    else
+    begin
+      SetLength(Pages, 1);
+      Pages[0] := SourceIndex;
+    end;
+    if Assigned(FOnThumbDrop) then FOnThumbDrop(Self, P, Pages);
+    Exit;
+  end;
+  if (FThumbSelected.Count > 1) and (FThumbSelected.IndexOf(SourceIndex) >= 0) then Exit;
   // Die Zielposition anhand der sichtbaren Miniaturen ermitteln.
   // Ausserhalb des Bereichs wird die erste/letzte aufgebaute Miniatur verwendet.
   if TargetIndex < 0 then TargetIndex := FThumbImages.Count - 1;
@@ -6506,6 +7164,136 @@ begin
   end;
 end;
 
+procedure TFreePDF64PDFiumView.RefreshAfterPageTransfer(APage: Integer);
+var I: Integer;
+begin
+  FSearchTimer.Enabled := False;
+  FSearchRunning := False;
+  SetLength(FSearchMatches, 0);
+  FFindTerm := '';
+  FMatchPage := -1;
+  FMatchChar := -1;
+  FMatchCount := 0;
+  FTotalSearchMatches := 0;
+  FSelecting := False;
+  FSelAnchorPage := -1;
+  FSelFocusPage := -1;
+  FObjectSelectedPage := -1;
+  FObjectSelectedIndex := -1;
+  FThumbSelected.Clear;
+  FThumbAnchor := -1;
+  ClearStrokeRedo;
+  ClearRedactionRedo;
+  FMeasureUndo.Clear;
+  FMeasureRedo.Clear;
+  for I := 0 to FPages.Count - 1 do
+    TPDFiumImage(FPages[I]).Picture.Assign(nil);
+  SetLength(FLoadedPages, 0);
+  SetLength(FPageSizesValid, 0);
+  FPage := EnsureRange(APage, 0, FCore.PageCount - 1);
+  FLayoutPageLimit := Min(FCore.PageCount, Max(FPage + 1, FLayoutPageLimit));
+  FInitialRenderDeferred := False;
+  FZoomRenderPending := False;
+  FScrollRenderPending := False;
+  FResizePending := False;
+  PaintPage;
+  PopulateOutline;
+  BuildThumbnails;
+  ShowPage(FPage);
+  UpdateSaveState;
+  if Assigned(FOnSearchCountChanged) then FOnSearchCountChanged(Self);
+end;
+
+procedure TFreePDF64PDFiumView.TransferPagesTo(ADest: TFreePDF64PDFiumView;
+  const APages: TArray<Integer>; AMove: Boolean);
+var
+  OldCount, Target, I: Integer;
+  SR, DR, ST, DT, SZ, DZ: Boolean;
+  procedure CheckTransfer(V: TFreePDF64PDFiumView; const Role: string);
+  var
+    Reasons: string;
+    procedure AddReason(const DE, EN: string);
+    begin
+      if Reasons <> '' then Reasons := Reasons + sLineBreak;
+      Reasons := Reasons + ToolbarHint(DE, EN);
+    end;
+  begin
+    Reasons := '';
+    if V.FRendering then
+      AddReason('Eine Seite wird gerade gerendert.', 'A page is currently being rendered.');
+    if V.FTextEditor <> nil then
+      AddReason('Ein Texteditor ist geöffnet.', 'A text editor is open.');
+    if V.FInlineFormEditor <> nil then
+      AddReason('Ein Formularfeld wird bearbeitet.', 'A form field is being edited.');
+    if V.FSignaturePlaced then
+      AddReason('Eine Unterschrift wird platziert.', 'A signature is being placed.');
+    if V.FLinkPlacement then
+      AddReason('Ein Hyperlink wird platziert.', 'A hyperlink is being placed.');
+    if V.FObjectDragging or V.FObjectScaling or V.FObjectRotating then
+      AddReason('Ein PDF-Objekt wird bearbeitet.', 'A PDF object is being edited.');
+    if V.FNoteDragging or V.FHighlightAreaDragging then
+      AddReason('Eine Anmerkung wird bearbeitet.', 'An annotation is being edited.');
+    if V.FMeasureDragging then
+      AddReason('Eine Messung läuft.', 'A measurement is in progress.');
+    if V.FLinkMovePending then
+      AddReason('Ein Hyperlink wird verschoben.', 'A hyperlink is being moved.');
+    if V.FRedactionPreviews.Count > 0 then
+      AddReason('Nicht abgeschlossene Schwärzungsvorschauen vorhanden.', 'Pending redaction previews exist.');
+    if V.FMeasureRects.Count > 0 then
+      AddReason('Messrechtecke sind vorhanden.', 'Measurement rectangles exist.');
+    if V.FInfoDialog <> nil then
+      AddReason('Der PDF-Inspektor ist geöffnet.', 'The PDF inspector is open.');
+    if V.FDocumentFormType in [2, 3] then
+      AddReason('Das Dokument enthält ein XFA-Formular. Eine Seitenübertragung könnte dessen Formularstruktur beschädigen. Verwenden Sie eine PDF ohne XFA-Formular.',
+        'The document contains an XFA form. Transferring pages could damage its form structure. Use a PDF without an XFA form.')
+    else if (V.FDocumentFormType <> 0) and (V.FCore.FormWidgetCount > 0) then
+      AddReason('Das Dokument enthält interaktive Formularfelder. Beim Übertragen von Seiten könnten Feldverknüpfungen oder Formularwerte verloren gehen. Verwenden Sie eine PDF ohne interaktive Formularfelder.',
+        'The document contains interactive form fields. Transferring pages could lose field relationships or form values. Use a PDF without interactive form fields.');
+    if V.FCore.HasDocumentJavaScript then
+      AddReason('Das Dokument enthält JavaScript. Skripte können auf bestimmte Seiten oder Felder verweisen. Verwenden Sie eine PDF ohne Dokument-JavaScript.', 'The document contains JavaScript. Scripts may reference specific pages or fields. Use a PDF without document JavaScript.');
+    if Reasons <> '' then
+      raise EPDFiumViewer.Create(Role + ': ' + ExtractFileName(V.FCore.FileName) +
+        sLineBreak + sLineBreak + Reasons + sLineBreak + sLineBreak +
+        ToolbarHint('Schließen Sie gegebenenfalls laufende Bearbeitungen oder den PDF-Inspektor und versuchen Sie es erneut. Beide Dokumente bleiben unverändert.',
+          'Finish any active edits or close the PDF inspector if applicable, then try again. Both documents remain unchanged.'));
+  end;
+begin
+  if (ADest = nil) or (ADest = Self) or (FCore = nil) or
+     (ADest.FCore = nil) or (Length(APages) = 0) then Exit;
+  if (FCore.PageCount = 0) or (ADest.FCore.PageCount = 0) then Exit;
+  CheckTransfer(Self, ToolbarHint('Quelldokument', 'Source document'));
+  CheckTransfer(ADest, ToolbarHint('Zieldokument', 'Destination document'));
+  if AMove and (Length(APages) >= FCore.PageCount) then
+    raise EPDFiumViewer.Create(ToolbarHint('Mindestens eine Seite muss im Quelldokument bleiben.',
+      'At least one page must remain in the source document.'));
+  OldCount := ADest.FCore.PageCount;
+  Target := FPage;
+  for I := 0 to High(APages) do if APages[I] < FPage then Dec(Target);
+  SR := FRenderTimer.Enabled; DR := ADest.FRenderTimer.Enabled;
+  ST := FThumbTimer.Enabled; DT := ADest.FThumbTimer.Enabled;
+  SZ := FThumbResizeTimer.Enabled; DZ := ADest.FThumbResizeTimer.Enabled;
+  FRenderTimer.Enabled := False; ADest.FRenderTimer.Enabled := False;
+  FThumbTimer.Enabled := False; ADest.FThumbTimer.Enabled := False;
+  FThumbResizeTimer.Enabled := False; ADest.FThumbResizeTimer.Enabled := False;
+  try
+    ADest.FCore.CopyPagesFrom(FCore, APages);
+    // Ziel aktualisieren, bevor Inhalte aus der Quelle gelöscht werden.
+    ADest.RefreshAfterPageTransfer(OldCount);
+    if AMove then
+    begin
+      FCore.DeletePages(APages);
+      RefreshAfterPageTransfer(Target);
+    end;
+  finally
+    FRenderTimer.Enabled := SR; ADest.FRenderTimer.Enabled := DR;
+    FThumbTimer.Enabled := ST or FThumbTimer.Enabled;
+    ADest.FThumbTimer.Enabled := DT or ADest.FThumbTimer.Enabled;
+    FThumbResizeTimer.Enabled := SZ; ADest.FThumbResizeTimer.Enabled := DZ;
+    UpdateSaveState;
+    ADest.UpdateSaveState;
+  end;
+end;
+
 procedure TFreePDF64PDFiumView.UpdateSaveState;
   procedure SetButtonState(B: TPDFiumSaveButton);
   begin
@@ -6515,14 +7303,14 @@ procedure TFreePDF64PDFiumView.UpdateSaveState;
       B.Highlighted := True;
       B.Caption := ''; // Schwarzer Statuspunkt wird im Symbol gezeichnet
       B.Font.Style := [fsBold];
-      B.Hint := ToolbarHint('Speichern unter ... (Strg+S) – Änderungen nicht gespeichert', 'Save As ... (Ctrl+S) – Unsaved changes');
+      B.Hint := ToolbarHint('Speichern unter... (Strg+S) – Änderungen nicht gespeichert', 'Save As... (Ctrl+S) – Unsaved changes');
     end
     else
     begin
       B.Highlighted := False;
       B.Caption := ''; // Schwarz-weisses Diskettensymbol
       B.Font.Style := [];
-      B.Hint := ToolbarHint('Speichern unter ... (Strg+S)', 'Save As ... (Ctrl+S)');
+      B.Hint := ToolbarHint('Speichern unter... (Strg+S)', 'Save As... (Ctrl+S)');
     end;
     B.ShowHint := True;
     B.Invalidate;
@@ -6550,7 +7338,7 @@ begin
   if (Target < 0) or (Target >= FCore.PageCount) then Exit;
   OldThumbTimer := FThumbTimer.Enabled;
   OldRenderTimer := FRenderTimer.Enabled;
-  Busy := ShowPDFBusyNotice('Seite wird verschoben.');
+  Busy := ShowPDFBusyNotice(Self, ToolbarHint('Seite wird verschoben.', 'Moving page.'));
   FThumbTimer.Enabled := False;
   FRenderTimer.Enabled := False;
   try
@@ -6646,9 +7434,19 @@ var
   Pages: TArray<Integer>;
   I, J, Temp: Integer;
 begin
-  if (FCore = nil) or (FCore.PageCount = 0) or
-     (FThumbSelected.Count = 0) then Exit;
-  Pages := FThumbSelected.ToArray;
+  if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  if (Sender is TMenuItem) and
+     (TMenuItem(Sender).GetParentMenu = FPageContextMenu) then
+  begin
+    if (FPage < 0) or (FPage >= FCore.PageCount) then Exit;
+    SetLength(Pages, 1);
+    Pages[0] := FPage;
+  end
+  else
+  begin
+    if FThumbSelected.Count = 0 then Exit;
+    Pages := FThumbSelected.ToArray;
+  end;
   for I := 0 to High(Pages) do
     for J := I + 1 to High(Pages) do
       if Pages[J] < Pages[I] then
@@ -6774,36 +7572,38 @@ begin
     ToolbarHint('Ausgewählte Seite(n) 90° nach links drehen', 'Rotate selected page(s) 90° left');
   FMoveUpItem.Caption := Tr('↑ Seite nach oben');
   FMoveDownItem.Caption := Tr('↓ Seite nach unten');
-  FExtractItem.Caption := Tr('Seite(n) extrahieren ...');
-  FInsertBeforeItem.Caption := Tr('PDF davor einfügen ...');
-  FInsertAfterItem.Caption := Tr('PDF danach einfügen ...');
+  FExtractItem.Caption := Tr('Seite(n) extrahieren...');
+  FInsertBeforeItem.Caption := Tr('PDF davor einfügen...');
+  FInsertAfterItem.Caption := Tr('PDF danach einfügen...');
   if FManageLinksMenuItem <> nil then
-    FManageLinksMenuItem.Caption := ToolbarHint('Hyperlinks verwalten ...', 'Manage hyperlinks ...');
+    FManageLinksMenuItem.Caption := ToolbarHint('Hyperlinks verwalten...', 'Manage hyperlinks...');
   if FLinkMenuItem <> nil then
-    FLinkMenuItem.Caption := ToolbarHint('Hyperlink hinzufügen ...', 'Add hyperlink ...');
+    FLinkMenuItem.Caption := ToolbarHint('Hyperlink hinzufügen...', 'Add hyperlink...');
   if (FManageLinksMenuItem <> nil) and (FThumbMenu <> nil) and
      (FManageLinksMenuItem.MenuIndex + 1 < FThumbMenu.Items.Count) then
     FThumbMenu.Items[FManageLinksMenuItem.MenuIndex + 1].Caption :=
-      ToolbarHint('Kommentare verwalten ...', 'Manage comments ...');
+      ToolbarHint('Kommentare verwalten...', 'Manage comments...');
   if FWatermarkMenuItem <> nil then
-    FWatermarkMenuItem.Caption := Tr('Textwasserzeichen hinzufügen ...');
+    FWatermarkMenuItem.Caption := Tr('Textwasserzeichen hinzufügen...');
   if FThumbInsertImageItem <> nil then
-    FThumbInsertImageItem.Caption := ToolbarHint('Bild einfügen ...', 'Insert image ...');
+    FThumbInsertImageItem.Caption := ToolbarHint('Bild einfügen...', 'Insert image...');
   if FImageWatermarkMenuItem <> nil then
-    FImageWatermarkMenuItem.Caption := Tr('Bildwasserzeichen hinzufügen ...');
+    FImageWatermarkMenuItem.Caption := Tr('Bildwasserzeichen hinzufügen...');
   if FSignatureMenuItem <> nil then
-    FSignatureMenuItem.Caption := ToolbarHint('Unterschrift hinzufügen ...', 'Add signature ...');
+    FSignatureMenuItem.Caption := ToolbarHint('Unterschrift hinzufügen...', 'Add signature...');
   if FRequiredFieldsMenuItem <> nil then
-    FRequiredFieldsMenuItem.Caption := Tr('Pflichtfelder prüfen ...') + ' (F7)';
+    FRequiredFieldsMenuItem.Caption := Tr('Pflichtfelder prüfen...') + ' (F7)';
   FReloadMenuItem.Caption :=
     Tr('PDF neu laden (Änderungen verwerfen)');
 end;
 
 function AskHyperlinkDetails(AOwner: TComponent; const AEnglish: Boolean;
-  out ACaption, ATarget: string): Boolean;
+  out ACaption, ATarget: string; out AFontName: string;
+  out AFontSize: Integer; out AColor: TColor; out AStyle: TFontStyles;
+  AFonts, ASizes: TComboBox): Boolean;
 var
   Dlg: TForm;
-  L1, L2, MoveHint: TLabel;
+  L1, L2: TLabel;
   E1, E2: TEdit;
   OKBtn, CancelBtn: TButton;
   PPI: Integer;
@@ -6824,7 +7624,7 @@ begin
     Dlg.BorderStyle := bsDialog;
     Dlg.Position := poScreenCenter;
     Dlg.ClientWidth := Px(420);
-    Dlg.ClientHeight := Px(172);
+    Dlg.ClientHeight := Px(164);
     Dlg.Caption := 'Hyperlink hinzufügen';
     if AEnglish then Dlg.Caption := 'Add hyperlink';
 
@@ -6846,24 +7646,15 @@ begin
     E2.Parent := Dlg;
     E2.SetBounds(Px(16), Px(86), Px(388), Px(25));
     E2.Text := ATarget;
-    MoveHint := TLabel.Create(Dlg);
-    MoveHint.Parent := Dlg;
-    MoveHint.SetBounds(Px(16), Px(135), Px(200), Px(20));
-    MoveHint.Caption := 'Mit Strg+Klick an Position verschieben';
-    if AEnglish then
-      MoveHint.Caption := 'Move to position with Ctrl+click';
-    MoveHint.AutoSize := False;
-    MoveHint.Font.Size := 8;
-    MoveHint.Layout := tlCenter;
     OKBtn := TButton.Create(Dlg);
     OKBtn.Parent := Dlg;
-    OKBtn.SetBounds(Px(222), Px(131), Px(85), Px(28));
+    OKBtn.SetBounds(Px(222), Px(124), Px(85), Px(28));
     OKBtn.Caption := 'OK';
     OKBtn.ModalResult := mrOk;
     OKBtn.Default := True;
     CancelBtn := TButton.Create(Dlg);
     CancelBtn.Parent := Dlg;
-    CancelBtn.SetBounds(Px(319), Px(131), Px(85), Px(28));
+    CancelBtn.SetBounds(Px(319), Px(124), Px(85), Px(28));
     CancelBtn.Caption := 'Abbrechen';
     if AEnglish then CancelBtn.Caption := 'Cancel';
     CancelBtn.ModalResult := mrCancel;
@@ -6902,6 +7693,13 @@ begin
         E2.SelectAll;
         Continue;
       end;
+      // Aktuelle Schriftart und Größe der gemeinsamen Textsymbolleiste verwenden.
+      AFontName := AFonts.Text;
+      if Trim(AFontName) = '' then AFontName := 'Arial';
+      if not TryStrToInt(ASizes.Text, AFontSize) then AFontSize := 12;
+      if (AFontSize < 1) or (AFontSize > 200) then AFontSize := 12;
+      AColor := clBlue;
+      AStyle := [fsUnderline];
       ACaption := Trim(E1.Text);
       Result := True;
       Break;
@@ -7002,7 +7800,7 @@ begin
     BtnJump.OnClick := Navigator.JumpClick;
     BtnEdit := TPDFDesignButton.Create(Dlg);
     BtnEdit.Parent := Dlg;
-    BtnEdit.Caption := ToolbarHint('Linkziel ändern ...', 'Edit target ...');
+    BtnEdit.Caption := ToolbarHint('Linkziel ändern...', 'Edit target...');
     BtnEdit.SetBounds(Px(128), Dlg.ClientHeight - Px(49), Px(150), Px(32));
     BtnEdit.Anchors := [akLeft, akBottom];
     BtnEdit.ModalResult := mrRetry;
@@ -7136,7 +7934,7 @@ begin
     AddLabel(Tr('Wasserzeichentext:'), 12);
     EditText := TEdit.Create(D);
     EditText.Parent := D;
-    EditText.Text := 'ENTWURF';
+    EditText.Text := ToolbarHint('ENTWURF', 'DRAFT');
     EditText.SetBounds(MulDiv(18, Scale, 96), MulDiv(33, Scale, 96),
       MulDiv(350, Scale, 96), MulDiv(25, Scale, 96));
 
@@ -7230,6 +8028,19 @@ var
   SigPageImage: TPDFiumImage;
   Step, DX, DY, MaxLeft, MaxTop: Integer;
 begin
+  // Pending image placement takes priority over other viewer shortcuts.
+  if FInsertImageMode and FSignatureMode and
+     (Msg.message = WM_KEYDOWN) and (Msg.wParam = VK_ESCAPE) and
+     not FRedactionReportOpen and
+     (Screen.ActiveCustomForm = Application.MainForm) and
+     (FInlineFormEditor = nil) and (FTextEditor = nil) and
+     not (Screen.ActiveControl is TCustomEdit) then
+  begin
+    CancelSignature;
+    UpdateTextUndoButtons;
+    Handled := True;
+    Exit;
+  end;
   // ESC fuer PDF-Objektbearbeitung auch bei Fokus auf Ribbon/Hauptfenster.
   // Keine fremden Dialoge oder Eingabefelder abfangen.
   if FObjectEditMode and (Msg.message = WM_KEYDOWN) and
@@ -7244,7 +8055,7 @@ begin
   end;
   // Modale Berichtstasten dürfen niemals PDF-Vormerkungen verändern.
   if FRedactionReportOpen then Exit;
-  // Patch 32au: Nur lesender Analysebericht fuer vorgemerkte Schwaerzungen.
+  // Nur lesender Analysebericht fuer vorgemerkte Schwaerzungen.
   // Strg+Umschalt+R ist bewusst nur im Vorschauwerkzeug aktiv.
   if (Msg.message = WM_KEYDOWN) and (Msg.wParam = Ord('R')) and
      (GetKeyState(VK_CONTROL) < 0) and (GetKeyState(VK_SHIFT) < 0) and
@@ -7308,7 +8119,7 @@ begin
        Analysis.UnknownBoundsObjects, Analysis.AnnotationCount,
        Analysis.AnnotationComments, Analysis.AnnotationWidgets,
        Analysis.AnnotationOther, Analysis.AnnotationDuplicateHits]);
-    // Patch 32av: Der Status beschreibt ausschließlich die Vollständigkeit
+    // Der Status beschreibt ausschließlich die Vollständigkeit
     // der Voranalyse, nicht die Sicherheit einer späteren Schwärzung.
     if AnalysisOK and not Analysis.HasUnsupportedContent then
       ReportText := ReportText + #13#10#13#10 + ToolbarHint(
@@ -7421,6 +8232,7 @@ begin
       OffsetRect(FSignatureRect,
         EnsureRange(FSignatureRect.Left + DX, 0, MaxLeft) - FSignatureRect.Left,
         EnsureRange(FSignatureRect.Top + DY, 0, MaxTop) - FSignatureRect.Top);
+      if FInsertImageMode then RecordImagePlacement;
       SigPageImage.Invalidate;
     end;
     Handled := True;
@@ -7440,12 +8252,12 @@ begin
     Handled := True;
     Exit;
   end;
-  // ESC must cancel BEFORE the active main form or its controls process it.
-  // Never create a PDF image object from a keyboard event.
+  // ESC muss abbrechen, bevor das aktive Hauptfenster oder seine Steuerelemente die Taste verarbeiten.
+  // Kein PDF-Bildobjekt aus einem Tastaturereignis erzeugen.
   if FSignatureMode and FSignaturePlaced and (Msg.message = WM_KEYDOWN) and
      (Msg.wParam = VK_RETURN) then
   begin
-    CommitSignature;
+    if not FInsertImageMode then CommitSignature;
     Handled := True;
     Exit;
   end;
@@ -7458,6 +8270,217 @@ begin
   end;
 end;
 
+procedure TFreePDF64PDFiumView.RecordImagePlacement;
+var
+  R: TRectF;
+begin
+  if not (FInsertImageMode and FSignaturePlaced) then Exit;
+  if (FSignaturePageWidth <= 0) or (FSignaturePageHeight <= 0) then Exit;
+  R := RectF(FSignatureRect.Left / FSignaturePageWidth,
+    FSignatureRect.Top / FSignaturePageHeight,
+    FSignatureRect.Right / FSignaturePageWidth,
+    FSignatureRect.Bottom / FSignaturePageHeight);
+  if FImageHistoryIndex >= 0 then
+    if (Abs(FImageHistory[FImageHistoryIndex].Left - R.Left) < 0.000001) and
+       (Abs(FImageHistory[FImageHistoryIndex].Top - R.Top) < 0.000001) and
+       (Abs(FImageHistory[FImageHistoryIndex].Right - R.Right) < 0.000001) and
+       (Abs(FImageHistory[FImageHistoryIndex].Bottom - R.Bottom) < 0.000001) then Exit;
+  Inc(FImageHistoryIndex);
+  SetLength(FImageHistory, FImageHistoryIndex + 1);
+  FImageHistory[FImageHistoryIndex] := R;
+  UpdateTextUndoButtons;
+  UpdateSaveState;
+end;
+
+procedure TFreePDF64PDFiumView.RestoreImagePlacement;
+var
+  Img: TPDFiumImage;
+  R: TRectF;
+begin
+  if (FSignaturePreviewPage < 0) or (FSignaturePreviewPage >= FPages.Count) then Exit;
+  Img := PageImage(FSignaturePreviewPage);
+  if (Img = nil) or (Img.Width <= 0) or (Img.Height <= 0) then Exit;
+  FSignaturePlaced := FImageHistoryIndex >= 0;
+  FSignaturePreviewVisible := FSignaturePlaced;
+  FSignatureDragging := False;
+  FSignatureResizing := False;
+  Img.MouseCapture := False;
+  if FSignaturePlaced then
+  begin
+    R := FImageHistory[FImageHistoryIndex];
+    FSignatureRect := Rect(Round(R.Left * Img.Width), Round(R.Top * Img.Height),
+      Round(R.Right * Img.Width), Round(R.Bottom * Img.Height));
+    FSignaturePageWidth := Img.Width;
+    FSignaturePageHeight := Img.Height;
+  end;
+  Img.Invalidate;
+  UpdateSaveState;
+  UpdateTextUndoButtons;
+end;
+
+procedure TFreePDF64PDFiumView.SyncImagePlacementSize;
+var
+  Img: TPDFiumImage;
+begin
+  if not (FInsertImageMode and FSignaturePlaced) then Exit;
+  if (FSignaturePreviewPage < 0) or (FSignaturePreviewPage >= FPages.Count) then Exit;
+  Img := PageImage(FSignaturePreviewPage);
+  if (Img = nil) or (Img.Width <= 0) or (Img.Height <= 0) then Exit;
+  if (FSignaturePageWidth > 0) and (FSignaturePageHeight > 0) and
+     ((Img.Width <> FSignaturePageWidth) or (Img.Height <> FSignaturePageHeight)) then
+  begin
+    FSignatureRect := Rect(MulDiv(FSignatureRect.Left, Img.Width, FSignaturePageWidth),
+      MulDiv(FSignatureRect.Top, Img.Height, FSignaturePageHeight),
+      MulDiv(FSignatureRect.Right, Img.Width, FSignaturePageWidth),
+      MulDiv(FSignatureRect.Bottom, Img.Height, FSignaturePageHeight));
+    FSignatureDragging := False;
+    FSignatureResizing := False;
+  end;
+  FSignaturePageWidth := Img.Width;
+  FSignaturePageHeight := Img.Height;
+end;
+
+procedure TFreePDF64PDFiumView.SyncLinkPlacement(AImage: TPDFiumImage);
+begin
+  if (FLinkPlacementSize.X > 0) and (FLinkPlacementSize.Y > 0) then
+    FLinkPlacementRect := Rect(
+      MulDiv(FLinkPlacementRect.Left, AImage.Width, FLinkPlacementSize.X),
+      MulDiv(FLinkPlacementRect.Top, AImage.Height, FLinkPlacementSize.Y),
+      MulDiv(FLinkPlacementRect.Right, AImage.Width, FLinkPlacementSize.X),
+      MulDiv(FLinkPlacementRect.Bottom, AImage.Height, FLinkPlacementSize.Y));
+  FLinkPlacementSize := Point(AImage.Width, AImage.Height);
+end;
+
+procedure TFreePDF64PDFiumView.FitLinkPlacement(AImage: TPDFiumImage);
+var
+  B: TBitmap;
+  PW, PH: Single;
+  W, H, X, Y, Pad: Integer;
+begin
+  if (FCore = nil) or not FCore.PageSize(AImage.Tag, PW, PH) then Exit;
+  B := TBitmap.Create;
+  try
+    B.Canvas.Font.Name := FLinkFontName;
+    B.Canvas.Font.Style := FLinkFontStyle;
+    B.Canvas.Font.Height := -Max(1, Round(FLinkFontSize * AImage.Width / Max(1.0, Double(PW))));
+    Pad := Max(2, MulDiv(2, CurrentPPI, 96));
+    W := B.Canvas.TextWidth(FLinkPlacementCaption) + 2 * Pad;
+    H := B.Canvas.TextHeight(FLinkPlacementCaption) + 2 * Pad;
+    X := EnsureRange(FLinkPlacementRect.Left, 0, Max(0, AImage.Width - W));
+    Y := EnsureRange(FLinkPlacementRect.Top, 0, Max(0, AImage.Height - H));
+    FLinkPlacementRect := Rect(X, Y, X + W, Y + H);
+  finally
+    B.Free;
+  end;
+end;
+
+function TFreePDF64PDFiumView.LinkPlacementOK(AImage: TPDFiumImage): TRect;
+var W,H,X,Y: Integer;
+begin
+  W := MulDiv(44, CurrentPPI, 96);
+  H := MulDiv(24, CurrentPPI, 96);
+  X := EnsureRange(FLinkPlacementRect.Right-W,0,Max(0,AImage.Width-W));
+  Y := FLinkPlacementRect.Bottom + MulDiv(6,CurrentPPI,96);
+  if Y+H>AImage.Height then Y := FLinkPlacementRect.Top-H-MulDiv(6,CurrentPPI,96);
+  Y := EnsureRange(Y,0,Max(0,AImage.Height-H));
+  Result := Rect(X,Y,X+W,Y+H);
+end;
+
+procedure TFreePDF64PDFiumView.CancelLinkPlacement;
+var Img: TPDFiumImage;
+begin
+  if not FLinkPlacement then Exit;
+  Img := PageImage(FLinkPlacementPage);
+  FLinkPlacement := False;
+  if FTextColorButton <> nil then FTextColorButton.Enabled := True;
+  if FTextColorSwatch <> nil then
+  begin
+    FTextColorSwatch.Enabled := True;
+    FTextColorSwatch.Color := FTextInsertColor;
+  end;
+  FLinkPlacementDragging := False;
+  FLinkMode := False;
+  FLinkPlacementCaption := '';
+  FLinkPlacementURL := '';
+  Screen.Cursor := crDefault;
+  if Img <> nil then
+  begin
+    Img.MouseCapture := False;
+    Img.Cursor := crDefault;
+    Img.Invalidate;
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.CommitLinkPlacement;
+var Img: TPDFiumImage; X1,Y1,X2,Y2: Double; B: TPDFInkRect; Pg: Integer;
+  Bitmap: TBitmap;
+  Metrics: TTextMetric;
+  PW, PH: Single;
+  TX, TY: Integer;
+begin
+  if not FLinkPlacement or (FCore=nil) then Exit;
+  Pg := FLinkPlacementPage;
+  Img := PageImage(Pg);
+  if Img=nil then Exit;
+  SyncLinkPlacement(Img);
+  if not FCore.PageSize(Pg,PW,PH) then Exit;
+  Bitmap := TBitmap.Create;
+  try
+    Bitmap.Canvas.Font.Name := FLinkFontName;
+    Bitmap.Canvas.Font.Style := FLinkFontStyle;
+    Bitmap.Canvas.Font.Height := -Max(1,Round(FLinkFontSize*Img.Width/Max(1.0,Double(PW))));
+    if not GetTextMetrics(Bitmap.Canvas.Handle,Metrics) then Exit;
+    TX := FLinkPlacementRect.Left +
+      (FLinkPlacementRect.Width-Bitmap.Canvas.TextWidth(FLinkPlacementCaption)) div 2;
+    TY := FLinkPlacementRect.Top +
+      (FLinkPlacementRect.Height-Bitmap.Canvas.TextHeight(FLinkPlacementCaption)) div 2 + Metrics.tmAscent;
+  finally
+    Bitmap.Free;
+  end;
+  if not FCore.DevicePointToPage(Pg,Img.Width,Img.Height,TX,TY,X1,Y1) or
+     not FCore.DevicePointToPage(Pg,Img.Width,Img.Height,FLinkPlacementRect.Right,
+    FLinkPlacementRect.Bottom,X2,Y2) then Exit;
+  if FCore.InsertVisibleLinkText(Pg,X1,Y1,
+    Max(2,Abs(X2-X1)),FLinkPlacementCaption,B,FLinkFontName,FLinkFontSize,clBlue,FLinkFontStyle) and
+    FCore.AddURILink(Pg,B.Left-1,B.Bottom-2,B.Right+1,B.Top+2,FLinkPlacementURL) then
+  begin
+    CancelLinkPlacement;
+    RefreshTextPage(Pg);
+    UpdateSaveState;
+    UpdateTextUndoButtons;
+  end
+  else
+  begin
+    CancelLinkPlacement;
+    PDFModernMessageDlg(ToolbarHint('Hyperlink konnte nicht eingefügt werden.',
+      'Could not insert hyperlink.'),mtError,[mbOK],0);
+  end;
+end;
+
+function TFreePDF64PDFiumView.PlacementOKRect(AImage: TPDFiumImage): TRect;
+var W, H, X, Y: Integer;
+begin
+  W := MulDiv(44, CurrentPPI, 96);
+  H := MulDiv(24, CurrentPPI, 96);
+  X := EnsureRange(FSignatureRect.Right - W, 0, Max(0, AImage.Width - W));
+  Y := FSignatureRect.Bottom + MulDiv(6, CurrentPPI, 96);
+  if Y + H > AImage.Height then Y := FSignatureRect.Top - H - MulDiv(6, CurrentPPI, 96);
+  Y := EnsureRange(Y, 0, Max(0, AImage.Height - H));
+  Result := Rect(X, Y, X + W, Y + H);
+end;
+
+procedure TFreePDF64PDFiumView.CommitPendingImageForSave;
+begin
+  if FLinkPlacement then
+    raise EPDFiumViewer.Create(ToolbarHint('Bitte den Hyperlink zuerst mit OK bestätigen.',
+      'Please confirm the hyperlink with OK first.'));
+  if FInsertImageMode and not FSignaturePlaced and (Length(FImageHistory) > 0) then
+    CancelSignature;
+  if not (FInsertImageMode and FSignaturePlaced) then Exit;
+  raise EPDFiumViewer.Create(ToolbarHint('Bitte das Bild zuerst am Rahmen mit OK bestätigen.',
+    'Please confirm the image using OK on its frame first.'));
+end;
+
 procedure TFreePDF64PDFiumView.CommitSignature;
 var
   Pg: Integer;
@@ -7467,6 +8490,7 @@ var
   SigW, SigH: Double;
 begin
   if not FSignaturePlaced or (FCore = nil) or (FSignatureFile = '') then Exit;
+  SyncImagePlacementSize;
   Pg := FSignaturePreviewPage;
   if (Pg < 0) or (Pg >= FPages.Count) then Exit;
   Img := PageImage(Pg);
@@ -7501,7 +8525,15 @@ begin
 end;
 
 procedure TFreePDF64PDFiumView.CancelSignature;
+var
+  PreviewImage: TPDFiumImage;
+  WasDragging: Boolean;
 begin
+  // Aktuelle Vorschauseite vor dem Zurücksetzen des Platzierungszustands merken.
+  PreviewImage := nil;
+  WasDragging := FSignatureDragging or FSignatureResizing;
+  if FSignatureMode and (FPages <> nil) then
+    PreviewImage := PageImage(FSignaturePreviewPage);
   FSignaturePreviewVisible := False;
   FSignaturePlaced := False;
   FSignatureDragging := False;
@@ -7509,12 +8541,23 @@ begin
   FreeAndNil(FSignaturePreview);
   FSignatureMode := False;
   FInsertImageMode := False;
+  FImageHistory := nil;
+  FImageHistoryIndex := -1;
   Screen.Cursor := crDefault;
   if FImage <> nil then FImage.Cursor := crDefault;
   if FSignatureTemporary and (FSignatureFile <> '') then
     System.SysUtils.DeleteFile(FSignatureFile);
   FSignatureTemporary := False;
   FSignatureFile := '';
+  FSignaturePreviewPage := -1;
+  FSignatureResizeCorner := 0;
+  if PreviewImage <> nil then
+  begin
+    if WasDragging then PreviewImage.MouseCapture := False;
+    PreviewImage.Cursor := crDefault;
+    // Vorschau über die Seite zeichnen, nicht in deren Bitmap einbetten.
+    PreviewImage.Invalidate;
+  end;
 end;
 
 procedure TFreePDF64PDFiumView.SignatureClick(Sender: TObject);
@@ -7528,6 +8571,12 @@ var
   SaveChoice: Integer;
 begin
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  if FInsertImageMode and FSignaturePlaced then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Bitte das platzierte Bild zuerst speichern oder mit Esc verwerfen.',
+      'Please save the placed image first or discard it with Esc.'), mtInformation, [mbOK], 0);
+    Exit;
+  end;
   CancelSignature;
   Choice := ChoosePDFSignatureSource(Self, FEditToggle.FDesign,
     ToolbarHint('Unterschrift hinzufügen', 'Add signature'),
@@ -7647,8 +8696,9 @@ begin
       (TPngImage(FSignaturePreview.Graphic).TransparencyMode = ptmPartial)) then
     begin
       var SourceBmp := TBitmap.Create;
-      var AlphaPng := TPngImage.Create;
+      var AlphaPng: TPngImage := nil;
       try
+        AlphaPng := TPngImage.Create;
         SourceBmp.PixelFormat := pf24bit;
         SourceBmp.SetSize(FSignaturePreview.Width, FSignaturePreview.Height);
         SourceBmp.Canvas.Brush.Color := clWhite;
@@ -8017,6 +9067,12 @@ var
   SelectedFile, PreparedFile: string;
 begin
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  if FInsertImageMode and FSignaturePlaced then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Bitte das platzierte Bild zuerst speichern oder mit Esc verwerfen.',
+      'Please save the placed image first or discard it with Esc.'), mtInformation, [mbOK], 0);
+    Exit;
+  end;
   FileDlg := TOpenDialog.Create(Self);
   try
     FileDlg.Title := ToolbarHint('Bild zum Einfügen auswählen', 'Select image to insert');
@@ -8066,7 +9122,6 @@ begin
   finally
     Pic.Free;
   end;
-  FSignatureTemporary := False;
   FSignaturePreviewVisible := False;
   FSignaturePlaced := False;
   FSignatureDragging := False;
@@ -8075,6 +9130,8 @@ begin
   FSignaturePreviewPage := FPage;
   FSignatureMode := True;
   FInsertImageMode := True;
+  FImageHistory := nil;
+  FImageHistoryIndex := -1;
   FMeasureMode := False;
   CancelMeasurement;
   if FMeasureButton <> nil then SetActiveModeButton(FMeasureButton, False);
@@ -8204,7 +9261,13 @@ begin
   // Niemals anhand von Menuetexten die Sprache ueberschreiben.
   if FThumbTab <> nil then FThumbTab.Caption := Tr('Seiten');
   if FBookmarksTab <> nil then FBookmarksTab.Caption := Tr('Inhalte');
+  if FOwnTab <> nil then FOwnTab.Caption := ToolbarHint('Persönliche Lesezeichen', 'Personal bookmarks');
   if FThumbMenu <> nil then RefreshThumbMenuCaptions;
+  FThumbBookmarkAdd.Caption := ToolbarHint('Persönliches Lesezeichen hinzufügen…', 'Add personal bookmark…');
+  FThumbBookmarkShow.Caption := ToolbarHint('Persönliche Lesezeichen anzeigen', 'Show personal bookmarks');
+  FThumbBookmarkAdd.Enabled := (FCore <> nil) and (FThumbBookmarkPage >= 0) and
+    (FThumbBookmarkPage < FCore.PageCount);
+  FThumbBookmarkShow.Enabled := (FCore <> nil) and (FCore.PageCount > 0);
   if FExtractItem <> nil then
     FExtractItem.Enabled := FThumbSelected.Count > 0;
   if FThumbInsertImageItem <> nil then
@@ -8233,6 +9296,19 @@ begin
      (Owner is TFreePDF64PDFiumView) then
   begin
     Viewer := TFreePDF64PDFiumView(Owner);
+    if Viewer.FLinkPlacement then
+    begin
+      Viewer.CancelLinkPlacement;
+      Message.Result := 1;
+      Exit;
+    end;
+    if Viewer.FInsertImageMode and Viewer.FSignatureMode then
+    begin
+      Viewer.CancelSignature;
+      Viewer.UpdateTextUndoButtons;
+      Message.Result := 1;
+      Exit;
+    end;
     if Viewer.FObjectEditMode then
     begin
       Viewer.ObjectEditEscape;
@@ -8393,8 +9469,8 @@ begin
   begin
     Key := 0;
     FinishInlineFormEdit(True);
-    // Do not navigate/re-enter PDFium from inside the editor KeyDown.
-    // The old editor is disposed of by the posted WM_APP+172 message.
+    // In KeyDown des Editors weder navigieren noch PDFium erneut aufrufen.
+    // Der alte Editor wird über die gesendete Nachricht WM_APP+172 freigegeben.
     if ssShift in Shift then
       PostMessage(Handle, WM_APP + 173, 0, 0)
     else
@@ -8404,9 +9480,9 @@ end;
 
 procedure TFreePDF64PDFiumView.WMDeferredFormTab(var Msg: TMessage);
 begin
-  // Navigate only after the editor's keyboard/focus event has returned.
-  // In particular, an XFA widget may invalidate its native focus state
-  // during the preceding commit.
+  // Erst nach Abschluss des Tastatur- oder Fokusereignisses des Editors navigieren.
+  // Insbesondere ein XFA-Widget kann seinen nativen Fokuszustand
+  // beim vorherigen Übernehmen der Eingabe verlieren.
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
   if Msg.WParam = 0 then FocusAdjacentFormWidget(-1)
   else FocusAdjacentFormWidget(1);
@@ -8603,15 +9679,56 @@ begin
   RequiredFieldsReportClick(nil);
 end;
 
+type
+  TPDFRequiredFieldsReportDialog = class(TForm)
+  public
+    ReportMemo: TMemo;
+    procedure CopyReportClick(Sender: TObject);
+    procedure ExportReportClick(Sender: TObject);
+  end;
+
+procedure TPDFRequiredFieldsReportDialog.CopyReportClick(Sender: TObject);
+begin
+  Clipboard.AsText := ReportMemo.Lines.Text;
+end;
+
+procedure TPDFRequiredFieldsReportDialog.ExportReportClick(Sender: TObject);
+var
+  ExportDialog: TSaveDialog;
+begin
+  ExportDialog := TSaveDialog.Create(Self);
+  try
+    ExportDialog.Title := Tr('Pflichtfeldbericht speichern');
+    ExportDialog.Filter := Tr('Textdateien') + ' (*.txt)|*.txt';
+    ExportDialog.DefaultExt := 'txt';
+    ExportDialog.FileName := 'FreePDF64_Pflichtfeldbericht.txt';
+    if ExportDialog.Execute then
+      try
+        ReportMemo.Lines.SaveToFile(ExportDialog.FileName, TEncoding.UTF8);
+      except
+        on E: Exception do
+          PDFModernMessageDlg(
+            Tr('Bericht konnte nicht gespeichert werden: ') +
+            E.Message, mtError, [mbOK], 0);
+      end;
+  finally
+    ExportDialog.Free;
+  end;
+end;
+
 procedure TFreePDF64PDFiumView.RequiredFieldsReportClick(Sender: TObject);
 var
   Report: TStringList;
-  Dialog: TForm;
+  Dialog: TPDFRequiredFieldsReportDialog;
   Memo: TMemo;
   ButtonPanel: TPanel;
   CloseButton, CopyButton, ExportButton: TButton;
-  MissingCount, I: Integer;
-  ExportDialog: TSaveDialog;
+  MissingCount, I, P: Integer;
+
+  function DP(Value: Integer): Integer;
+  begin
+    Result := MulDiv(Value, P, 96);
+  end;
 begin
   // Auch beim direkten Aufruf den Sprachzustand abgleichen.
   ThumbMenuPopup(nil);
@@ -8628,25 +9745,26 @@ begin
         Exit;
       end;
     end;
-    Dialog := TForm.CreateNew(Self);
+    P := Max(96, CurrentPPI);
+    Dialog := TPDFRequiredFieldsReportDialog.CreateNew(Self);
     try
       Dialog.Caption := Tr('Pflichtfeldbericht');
       Dialog.Position := poScreenCenter;
       Dialog.BorderStyle := bsSizeable;
-      Dialog.ClientWidth := 680;
-      Dialog.ClientHeight := 460;
-      Dialog.Constraints.MinWidth := 430;
-      Dialog.Constraints.MinHeight := 260;
+      Dialog.ClientWidth := DP(680);
+      Dialog.ClientHeight := DP(460);
+      Dialog.Constraints.MinWidth := DP(530);
+      Dialog.Constraints.MinHeight := DP(260);
 
       ButtonPanel := TPanel.Create(Dialog);
       ButtonPanel.Parent := Dialog;
       ButtonPanel.Align := alBottom;
-      ButtonPanel.Height := 48;
+      ButtonPanel.Height := DP(52);
       ButtonPanel.BevelOuter := bvNone;
 
       CloseButton := TButton.Create(Dialog);
       CloseButton.Parent := ButtonPanel;
-      CloseButton.SetBounds(560, 8, 108, 32);
+      CloseButton.SetBounds(ButtonPanel.ClientWidth - DP(132), DP(8), DP(120), DP(36));
       CloseButton.Anchors := [akRight, akTop];
       CloseButton.Caption := Tr('Schliessen');
       CloseButton.ModalResult := mrOk;
@@ -8654,15 +9772,16 @@ begin
 
       CopyButton := TButton.Create(Dialog);
       CopyButton.Parent := ButtonPanel;
-      CopyButton.SetBounds(12, 8, 155, 32);
+      CopyButton.SetBounds(DP(12), DP(8), DP(170), DP(36));
       CopyButton.Caption := Tr('Bericht kopieren');
 
       ExportButton := TButton.Create(Dialog);
       ExportButton.Parent := ButtonPanel;
-      ExportButton.SetBounds(178, 8, 155, 32);
+      ExportButton.SetBounds(DP(192), DP(8), DP(180), DP(36));
       ExportButton.Caption := Tr('Als Text speichern');
 
       Memo := TMemo.Create(Dialog);
+      Dialog.ReportMemo := Memo;
       Memo.Parent := Dialog;
       Memo.Align := alClient;
       Memo.ReadOnly := True;
@@ -8701,40 +9820,10 @@ begin
         Memo.Lines.EndUpdate;
       end;
 
-      // Keine zusaetzlichen globalen Event-Handler: Aktionen laufen
-      // in einem lokalen modalen Dialog ueber die Button-ModalResults.
-      CopyButton.ModalResult := mrRetry;
-      ExportButton.ModalResult := mrYes;
+      CopyButton.OnClick := Dialog.CopyReportClick;
+      ExportButton.OnClick := Dialog.ExportReportClick;
       ApplyPDFDialogDesign(Dialog);
-      repeat
-        case Dialog.ShowModal of
-          mrRetry:
-            Clipboard.AsText := Memo.Lines.Text;
-          mrYes:
-            begin
-              ExportDialog := TSaveDialog.Create(Dialog);
-              try
-                ExportDialog.Title := Tr('Pflichtfeldbericht speichern');
-                ExportDialog.Filter := Tr('Textdateien') + ' (*.txt)|*.txt';
-                ExportDialog.DefaultExt := 'txt';
-                ExportDialog.FileName := 'FreePDF64_Pflichtfeldbericht.txt';
-                if ExportDialog.Execute then
-                  try
-                    Memo.Lines.SaveToFile(ExportDialog.FileName, TEncoding.UTF8);
-                  except
-                    on E: Exception do
-                      PDFModernMessageDlg(
-                        Tr('Bericht konnte nicht gespeichert werden: ') +
-                        E.Message, mtError, [mbOK], 0);
-                  end;
-              finally
-                ExportDialog.Free;
-              end;
-            end;
-        else
-          Break;
-        end;
-      until False;
+      Dialog.ShowModal;
     finally
       Dialog.Free;
     end;
@@ -8847,7 +9936,7 @@ begin
   OldScrollY := FScroll.VertScrollBar.Position;
   VisiblePage := FPage;
   OldLayoutLimit := FLayoutPageLimit;
-  Busy := ShowPDFBusyNotice('Seite(n) werden gedreht.');
+  Busy := ShowPDFBusyNotice(Self, ToolbarHint('Seiten werden gedreht.', 'Rotating pages.'));
   try
     try
       FThumbTimer.Enabled := False;
@@ -8940,7 +10029,7 @@ begin
     Exit;
   end;
   if PDFModernMessageDlg(Format(Tr('%d ausgewählte PDF-Seite(n) entfernen?')+sLineBreak+
-     Tr('Das Original bleibt unverändert. Dauerhaft wird die Änderung erst mit "Speichern unter ...".'),
+     Tr('Das Original bleibt unverändert. Dauerhaft wird die Änderung erst mit "Speichern unter...".'),
      [FThumbSelected.Count]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
   Pages := FThumbSelected.ToArray;
   Target := FPage;
@@ -9024,6 +10113,7 @@ end;
 procedure TFreePDF64PDFiumView.OutlineHeaderResize(Sender: TObject);
 var
   Margin, Gap, CloseW, TabH, ButtonW, TabsWidth, DesiredH, FirstW, SecondW, NeededW: Integer;
+  CloseMargin, CloseTop, CloseH: Integer;
   MeasureBitmap: TBitmap;
 begin
   if (FOutlineHeader = nil) or (FThumbTab = nil) or
@@ -9065,7 +10155,19 @@ begin
       MulDiv(28, CurrentPPI, 96));
     CloseW := Max(TabH, MulDiv(28, CurrentPPI, 96));
     CloseW := Min(CloseW, Max(18, FOutlineHeader.ClientWidth div 4));
-    TabsWidth := Max(0, FOutlineHeader.ClientWidth - 2 * Margin - CloseW - 2 * Gap);
+    CloseMargin := Margin;
+    CloseTop := Margin;
+    CloseH := TabH;
+    if CurrentPPI >= 192 then
+    begin
+      Margin := Max(3, MulDiv(3, CurrentPPI, 96));
+      Gap := Max(2, MulDiv(2, CurrentPPI, 96));
+      CloseMargin := Max(1, MulDiv(1, CurrentPPI, 96));
+      CloseTop := CloseMargin;
+      CloseW := Max(18, MulDiv(19, CurrentPPI, 96));
+      CloseH := Max(18, MulDiv(21, CurrentPPI, 96));
+    end;
+    TabsWidth := Max(0, FOutlineHeader.ClientWidth - Margin - CloseMargin - CloseW - 2 * Gap);
     // Englisch "Bookmarks" braucht mehr Platz als "Pages".
     // Reale Textbreiten statt starrer 50/50-Aufteilung verwenden.
     FirstW := MeasureBitmap.Canvas.TextWidth(FThumbTab.Caption) + 2 * Gap + MulDiv(14, CurrentPPI, 96);
@@ -9082,9 +10184,14 @@ begin
     FThumbTab.SetBounds(Margin, Margin, ButtonW, TabH);
     FBookmarksTab.SetBounds(Margin + ButtonW + Gap, Margin,
       SecondW, TabH);
-    FOutlineClose.SetBounds(FOutlineHeader.ClientWidth - Margin - CloseW,
-      Margin, CloseW, TabH);
+    FOutlineClose.SetBounds(FOutlineHeader.ClientWidth - CloseMargin - CloseW,
+      CloseTop, CloseW, CloseH);
     DesiredH := TabH + 2 * Margin;
+    if FOwnTab <> nil then
+    begin
+      FOwnTab.SetBounds(Margin, DesiredH, Max(1, FOutlineHeader.ClientWidth - 2 * Margin), TabH);
+      Inc(DesiredH, TabH + Margin);
+    end;
     if FOutlineHeader.Height <> DesiredH then
       FOutlineHeader.Height := DesiredH;
   finally
@@ -9097,24 +10204,12 @@ begin
   if (FThumbScroll = nil) or (FThumbImages = nil) or
      FThumbResizeInProgress then Exit;
 
-  // Eine neue Bitmap (z.B. nach Wasserzeichen) kann die Scrollbar
-  // umschalten und damit ClientWidth aendern, ohne dass die Seitenleiste
-  // selbst breiter geworden ist. Das darf die Miniaturen nicht vergroessern.
-  // Explizite Layout-Aufrufe (Sender=nil) bleiben immer moeglich.
-  if (Sender <> nil) and (FOutlinePanel <> nil) then
-  begin
-    // Eine neu eingeblendete Scrollleiste veraendert ClientWidth,
-    // ohne die Breite der Seitenleiste zu veraendern.
-    if (FThumbLastOutlineWidth = FOutlinePanel.ClientWidth) and
-       (FThumbLastClientWidth = FThumbScroll.ClientWidth) then Exit;
+  // Nur tatsächliche Breitenänderungen lösen eine Größenanpassung aus. Die Sichtbarkeit
+  // der nativen Bildlaufleiste darf das Miniaturlayout nicht rückwirkend beeinflussen.
+  if (Sender <> nil) and (FThumbLastClientWidth = FThumbScroll.Width) then Exit;
+  FThumbLastClientWidth := FThumbScroll.Width;
+  if FOutlinePanel <> nil then
     FThumbLastOutlineWidth := FOutlinePanel.ClientWidth;
-    FThumbLastClientWidth := FThumbScroll.ClientWidth;
-  end
-  else if FOutlinePanel <> nil then
-  begin
-    FThumbLastOutlineWidth := FOutlinePanel.ClientWidth;
-    FThumbLastClientWidth := FThumbScroll.ClientWidth;
-  end;
 
   // Bei laufendem Ziehen nicht fuer jede einzelne Mausbewegung alle
   // Steuerelemente neu positionieren. Der Timer buendelt die Updates auf
@@ -9142,26 +10237,77 @@ end;
 
 procedure TFreePDF64PDFiumView.ApplyThumbnailLayout;
 var
-  I, ThumbWidth, ThumbHeight, LeftX, Y: Integer;
+  I, ThumbWidth, ThumbHeight, LeftX, Y, PPI, AvailableWidth,
+    LabelHeight, LabelWidth, Gap, ScrollReserve, EdgeReserve, AnchorY, Desired, MaxPos, ContentHeight: Integer;
+  Anchor: TImage;
+  WidthChanged: Boolean;
   Img: TImage;
   Lab: TLabel;
   Border, SelectionBorder: TShape;
+
+  function ImageHeight(AImage: TImage; AWidth: Integer): Integer;
+  begin
+          if (AImage.Tag >= 0) and (AImage.Tag < Length(FPageSizesValid)) and
+             FPageSizesValid[AImage.Tag] and
+             (FPageWidths[AImage.Tag] > 0) and (FPageHeights[AImage.Tag] > 0) then
+            Result := Round(AWidth *
+              FPageHeights[AImage.Tag] / FPageWidths[AImage.Tag])
+          else if (Length(FPageSizesValid) > 0) and FPageSizesValid[0] and
+                  (FPageWidths[0] > 0) and (FPageHeights[0] > 0) then
+            // Noch nicht geladene Seiten mit demselben Massstab wie Seite 1.
+            Result := Round(AWidth * FPageHeights[0] / FPageWidths[0])
+          else
+            Result := Round(118 * AWidth / 145);
+          Result := EnsureRange(Result, 55, 420);
+  end;
 begin
   if (FThumbScroll = nil) or (FThumbImages = nil) or
      FThumbResizeInProgress then Exit;
 
   FThumbResizeInProgress := True;
   try
-    // Miniaturen an die tatsaechliche Breite der Seitenleiste anpassen.
-    // Stabile Bildbreite unabhaengig davon, ob die vertikale Scrollleiste
-    // sichtbar ist. Nur die horizontale Position folgt der Clientbreite.
-    ThumbWidth := EnsureRange(FThumbScroll.Width -
-      GetSystemMetrics(SM_CXVSCROLL) - 24, 80, 320);
-    ThumbWidth := Min(ThumbWidth, Max(1, FThumbScroll.ClientWidth - 16));
-    LeftX := Max(0, (FThumbScroll.ClientWidth - ThumbWidth) div 2);
-    // TScrollBox verschiebt die Top-Koordinaten der Child-Controls
-    // beim Scrollen. Ein erneutes Layout darf den Scrolloffset nicht
-    // als zusaetzlichen oberen Leerraum in die Miniaturen einbauen.
+    // Anhand der Inhaltshöhe bei voller Breite entscheiden, nicht anhand der Bildlaufleiste.
+    // Verhindert Rückkopplung an der Einblendschwelle der Bildlaufleiste.
+    PPI := Max(96, CurrentPPI);
+    if not FThumbScroll.HandleAllocated then
+      FThumbScroll.HandleNeeded;
+    ScrollReserve := Max(1, MulDiv(GetSystemMetrics(SM_CXVSCROLL),
+      PPI, Max(96, Screen.PixelsPerInch)));
+    EdgeReserve := 2 * Max(1, MulDiv(GetSystemMetrics(SM_CXEDGE),
+      PPI, Max(96, Screen.PixelsPerInch)));
+    AvailableWidth := Max(1, FThumbScroll.Width - EdgeReserve);
+    ThumbWidth := Max(1, Min(320, AvailableWidth -
+      2 * Max(9, MulDiv(6, PPI, 96))));
+    LabelHeight := Max(MulDiv(18, PPI, 96), Abs(FThumbScroll.Font.Height) + 6);
+    Gap := MulDiv(5, PPI, 96);
+    ContentHeight := 12;
+    for I := 0 to FThumbImages.Count - 1 do
+    begin
+      Inc(ContentHeight, ImageHeight(TImage(FThumbImages[I]), ThumbWidth) +
+        Gap + LabelHeight);
+      if I < FThumbImages.Count - 1 then
+        Inc(ContentHeight, MulDiv(11, PPI, 96));
+      if ContentHeight > FThumbScroll.ClientHeight then Break;
+    end;
+    if ContentHeight > FThumbScroll.ClientHeight then
+    begin
+      AvailableWidth := Max(1, AvailableWidth - ScrollReserve);
+      ThumbWidth := Max(1, Min(320, AvailableWidth -
+        2 * Max(9, MulDiv(6, PPI, 96))));
+    end;
+    Anchor := nil;
+    AnchorY := 0;
+    WidthChanged := False;
+    if (FPage >= 0) and (FPage < FThumbImages.Count) then
+    begin
+      Anchor := TImage(FThumbImages[FPage]);
+      WidthChanged := Anchor.Width <> ThumbWidth;
+      AnchorY := Anchor.Top;
+    end;
+    LeftX := Max(0, (AvailableWidth - ThumbWidth) div 2);
+    LabelWidth := ThumbWidth;
+    LabelHeight := Max(MulDiv(18, PPI, 96), Abs(FThumbScroll.Font.Height) + 6);
+    Gap := MulDiv(5, PPI, 96);
     Y := 12 - FThumbScroll.VertScrollBar.Position;
     Border := nil;
     SelectionBorder := nil;
@@ -9176,6 +10322,7 @@ begin
     try
       for I := 0 to FThumbScroll.ControlCount - 1 do
       begin
+        if FThumbScroll.Controls[I] = FThumbDropLine then Continue;
         if FThumbScroll.Controls[I] is TShape then
         begin
           if Copy(FThumbScroll.Controls[I].Name, 1, 15) = 'ThumbSelection_' then
@@ -9189,20 +10336,7 @@ begin
         begin
           Img := TImage(FThumbScroll.Controls[I]);
 
-          // Seitenverhaeltnis aus dem bereits vorhandenen Seitenmass-Cache.
-          // Es wird waehrend des Ziehens kein PDFium-Rendering ausgeloest.
-          if (Img.Tag >= 0) and (Img.Tag < Length(FPageSizesValid)) and
-             FPageSizesValid[Img.Tag] and
-             (FPageWidths[Img.Tag] > 0) and (FPageHeights[Img.Tag] > 0) then
-            ThumbHeight := Round(ThumbWidth *
-              FPageHeights[Img.Tag] / FPageWidths[Img.Tag])
-          else if (Length(FPageSizesValid) > 0) and FPageSizesValid[0] and
-                  (FPageWidths[0] > 0) and (FPageHeights[0] > 0) then
-            // Noch nicht geladene Seiten mit demselben Massstab wie Seite 1.
-            ThumbHeight := Round(ThumbWidth * FPageHeights[0] / FPageWidths[0])
-          else
-            ThumbHeight := Round(118 * ThumbWidth / 145);
-          ThumbHeight := EnsureRange(ThumbHeight, 55, 420);
+          ThumbHeight := ImageHeight(Img, ThumbWidth);
 
           if (Img.Left <> LeftX) or (Img.Top <> Y) or
              (Img.Width <> ThumbWidth) or (Img.Height <> ThumbHeight) then
@@ -9227,7 +10361,7 @@ begin
                 ThumbWidth + 4, ThumbHeight + 4);
             SelectionBorder := nil;
           end;
-          Inc(Y, ThumbHeight + 5);
+          Inc(Y, ThumbHeight + Gap);
           Continue;
         end;
 
@@ -9237,22 +10371,41 @@ begin
           if Copy(Lab.Name, 1, 11) = 'ThumbCheck_' then
            begin
              Lab.Left := LeftX + ThumbWidth - Lab.Width - 4;
+             if (Lab.Tag >= 0) and (Lab.Tag < FThumbImages.Count) then
+               Lab.Top := TImage(FThumbImages[Lab.Tag]).Top + 4;
              Continue;
            end;
-           if (Lab.Left <> (FThumbScroll.ClientWidth - 70) div 2) or
-             (Lab.Top <> Y) or (Lab.Width <> 70) or (Lab.Height <> 18) then
-            Lab.SetBounds((FThumbScroll.ClientWidth - 70) div 2, Y, 70, 18);
-          Inc(Y, 29);
+           Lab.AutoSize := False;
+           Lab.Alignment := taCenter;
+           if (Lab.Left <> LeftX) or (Lab.Top <> Y) or
+              (Lab.Width <> LabelWidth) or (Lab.Height <> LabelHeight) then
+             Lab.SetBounds(LeftX, Y, LabelWidth, LabelHeight);
+           Inc(Y, LabelHeight + MulDiv(11, PPI, 96));
         end;
       end;
     finally
-      FThumbScroll.EnableAlign;
-      SendMessage(FThumbScroll.Handle, WM_SETREDRAW, 1, 0);
+      try
+        FThumbScroll.EnableAlign;
+        // Position der aktiven Miniatur im sichtbaren Bereich bei Breitenänderungen erhalten.
+        // Auf den sichtbaren Bereich und den tatsächlichen Scrollbereich begrenzen.
+        if WidthChanged and (Anchor <> nil) and FThumbScroll.Visible then
+        begin
+          AnchorY := EnsureRange(AnchorY, 4,
+            Max(4, FThumbScroll.ClientHeight - Anchor.Height - 4));
+          Desired := FThumbScroll.VertScrollBar.Position + Anchor.Top - AnchorY;
+          MaxPos := Max(0, FThumbScroll.VertScrollBar.Range -
+            FThumbScroll.ClientHeight);
+          FThumbScroll.VertScrollBar.Position := EnsureRange(Desired, 0, MaxPos);
+        end;
+      finally
+        SendMessage(FThumbScroll.Handle, WM_SETREDRAW, 1, 0);
+      end;
       FThumbScroll.Invalidate;
     end;
   finally
     FThumbResizeInProgress := False;
   end;
+
 end;
 
 procedure TFreePDF64PDFiumView.AppendThumbnailBatch(ACount: Integer);
@@ -9265,29 +10418,24 @@ var
 begin
   if (FThumbScroll = nil) or (FCore = nil) then Exit;
   // Maximal ACount Steuerelementgruppen pro Timer-Durchlauf erstellen.
-  // Kein PDFium-PageSize fuer jede Seite vor der ersten Anzeige aufrufen.
+  // Seitenmasse nur fuer den aktuellen kleinen Batch ermitteln.
   Y := 12;
-  if FThumbScroll.ControlCount > 0 then
-  begin
-    Lab := FThumbScroll.Controls[FThumbScroll.ControlCount - 1] as TLabel;
-    Y := Lab.Top + Lab.Height + 11;
-  end;
+  for I := FThumbScroll.ControlCount - 1 downto 0 do
+    if FThumbScroll.Controls[I] is TLabel then
+    begin
+      Lab := TLabel(FThumbScroll.Controls[I]);
+      if Copy(Lab.Name, 1, 11) = 'ThumbCheck_' then Continue;
+      Y := Lab.Top + Lab.Height + 11;
+      Break;
+    end;
   LastPage := Min(FCore.PageCount, FThumbNext + ACount);
   FThumbScroll.DisableAlign;
   try
     for I := FThumbNext to LastPage - 1 do
     begin
       H := 118;
-      if (Length(FPageSizesValid) > 0) and FPageSizesValid[0] and
-         (FPageWidths[0] > 0) and (FPageHeights[0] > 0) then
-        H := Round(145 * FPageHeights[0] / FPageWidths[0]);
-      if (I < Length(FPageSizesValid)) and FPageSizesValid[I] and
-         (FPageWidths[I] > 0) and (FPageHeights[I] > 0) then
-      begin
-        W := FPageWidths[I];
-        PH := FPageHeights[I];
+      if CachedPageSize(I, W, PH) and (W > 0) and (PH > 0) then
         H := Round(145 * PH / W);
-      end;
       H := EnsureRange(H, 55, 185);
       Border := TShape.Create(FThumbScroll);
       Border.Parent := FThumbScroll;
@@ -9379,6 +10527,7 @@ end;
 
 procedure TFreePDF64PDFiumView.BuildThumbnails;
 begin
+  if FSidebarInitPending and not GetFirstPageReady then Exit;
   EndThumbDragVisual;
   FThumbTimer.Enabled := False;
   FThumbSelected.Clear;
@@ -9488,8 +10637,14 @@ var
   PageW, PageH, Ratio: Single;
   Pt: TPoint;
 begin
+  // Die erste Dokumentseite hat Vorrang vor den Miniaturen.
+  if FSidebarInitPending and not GetFirstPageReady then Exit;
   // Der Timer darf den Kopfbereich nicht bei jedem Tick neu zeichnen.
   if (FThumbScroll = nil) or not FThumbScroll.Visible then Exit;
+  if (FCore = nil) or FThumbDragging or (FThumbDragSource >= 0) then Exit;
+  if FRendering or FDraggingPage or FZoomRenderPending or
+    FKeyboardScroll or FScrollRenderPending or ((FLastScrollTick <> 0) and
+    (GetTickCount64 - FLastScrollTick < 150)) then Exit;
   // Weitere Miniaturen inkrementell aufbauen, statt tausende Controls
   // beim Klick auf die Seitenleiste synchron zu erzeugen.
   if FThumbNext < FCore.PageCount then
@@ -9508,8 +10663,12 @@ begin
     // Die fuer das Layout verwendeten vorlaeufigen Seitenmasse duerfen
     // nicht die Bitmap verzerren: erst die echten PDF-Seitenmasse lesen.
     // Die gerenderte Bitmap muss das Original-Seitenverhaeltnis behalten.
-    if not FCore.PageSize(Img.Tag, PageW, PageH) then Continue;
+    if not CachedPageSize(Img.Tag, PageW, PageH) then Continue;
     if (PageW <= 0) or (PageH <= 0) then Continue;
+    // Nach einer Drehung oder bei bislang unbekannten Seitenmassen
+    // auch den Rahmen und die nachfolgenden Miniaturen neu ausrichten.
+    if Img.Height <> EnsureRange(Round(Img.Width * PageH / PageW), 55, 420) then
+      ApplyThumbnailLayout;
     Ratio := PageW / PageH;
     RenderW := Img.Width;
     RenderH := Round(RenderW / Ratio);
@@ -9528,6 +10687,318 @@ begin
     finally Bmp.Free; end;
     Break; // Eine Miniatur je Tick, damit die VCL reagiert.
   end;
+end;
+
+function TFreePDF64PDFiumView.OwnBookmarkSection: string;
+var S: string; I: Integer;
+begin
+  Result := 'PDF_';
+  S := LowerCase(ExpandFileName(FCore.FileName));
+  for I := 1 to Length(S) do Result := Result + IntToHex(Ord(S[I]), 4);
+end;
+
+procedure TFreePDF64PDFiumView.RefreshOwnBookmarks;
+var Ini: TMemIniFile; Keys, Order: TStringList; I, P: Integer; S, K: string;
+begin
+  if (FCore = nil) or (FCore.FileName = '') then Exit;
+  Ini := TMemIniFile.Create(ViewerDataFolder + 'Bookmarks.ini', TEncoding.UTF8);
+  Keys := TStringList.Create;
+  Order := TStringList.Create;
+  FOwnTree.Items.BeginUpdate;
+  try
+    FOwnTree.Items.Clear;
+    Ini.ReadSection(OwnBookmarkSection, Keys);
+    Order.CommaText := Ini.ReadString(OwnBookmarkSection, '_order', '');
+    for K in Keys do
+      if (StrToIntDef(K, -1) >= 0) and (Order.IndexOf(K) < 0) then Order.Add(K);
+    for I := 0 to Order.Count - 1 do
+    begin
+      K := Order[I];
+      P := StrToIntDef(K, -1);
+      if (P < 0) or (P >= FCore.PageCount) or (Keys.IndexOf(K) < 0) then Continue;
+      S := Ini.ReadString(OwnBookmarkSection, K, '') + ' (' + IntToStr(P + 1) + ')';
+      if (FOwnFilter <> '') and (Pos(LowerCase(FOwnFilter), LowerCase(S)) = 0) then Continue;
+      FOwnTree.Items.AddObject(nil, S, Pointer(NativeInt(P + 1)));
+    end;
+  finally
+    FOwnTree.Items.EndUpdate;
+    Order.Free;
+    Keys.Free;
+    Ini.Free;
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.StoreOwnOrder;
+var Ini: TMemIniFile; L: TStringList; I: Integer;
+begin
+  if (FOwnFilter <> '') or (FCore = nil) then Exit;
+  L := TStringList.Create;
+  Ini := TMemIniFile.Create(ViewerDataFolder + 'Bookmarks.ini', TEncoding.UTF8);
+  try
+    for I := 0 to FOwnTree.Items.Count - 1 do
+      L.Add(IntToStr(NativeInt(FOwnTree.Items[I].Data) - 1));
+    Ini.WriteString(OwnBookmarkSection, '_order', L.CommaText);
+    Ini.UpdateFile;
+  finally
+    Ini.Free;
+    L.Free;
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkStartDrag(Sender: TObject; var DragObject: TDragObject);
+begin
+  FOwnDragPage := -1;
+  if FOwnTree.Selected <> nil then FOwnDragPage := NativeInt(FOwnTree.Selected.Data) - 1;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkDragOver(Sender, Source: TObject; X, Y: Integer; State: TDragState; var Accept: Boolean);
+begin
+  Accept := (Source = FOwnTree) and (FOwnFilter = '') and (FOwnDragPage >= 0) and (FOwnTree.GetNodeAt(X,Y) <> nil);
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkDragDrop(Sender, Source: TObject; X, Y: Integer);
+var N, Target: TTreeNode; I: Integer;
+begin
+  if (Source <> FOwnTree) or (FOwnFilter <> '') then Exit;
+  Target := FOwnTree.GetNodeAt(X,Y);
+  if Target = nil then Exit;
+  for I := 0 to FOwnTree.Items.Count - 1 do
+  begin
+    N := FOwnTree.Items[I];
+    if NativeInt(N.Data) - 1 <> FOwnDragPage then Continue;
+    if N <> Target then
+    begin
+      if N.Index < Target.Index then
+      begin
+        if Target.GetNextSibling <> nil then N.MoveTo(Target.GetNextSibling, naInsert)
+        else N.MoveTo(nil, naAdd);
+      end
+      else N.MoveTo(Target, naInsert);
+      StoreOwnOrder;
+    end;
+    Break;
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkSort(Sender: TObject);
+var I,J,C, Mode: Integer; A,B: TTreeNode;
+begin
+  if FOwnFilter <> '' then Exit;
+  Mode := TMenuItem(Sender).Tag;
+  FOwnTree.Items.BeginUpdate;
+  try
+    for I := 0 to FOwnTree.Items.Count - 2 do
+      for J := I + 1 to FOwnTree.Items.Count - 1 do
+      begin
+        A := FOwnTree.Items[I]; B := FOwnTree.Items[J];
+        if Mode < 2 then C := CompareText(A.Text,B.Text)
+        else if NativeInt(A.Data) < NativeInt(B.Data) then C := -1
+        else if A.Data = B.Data then C := 0 else C := 1;
+        if Odd(Mode) then C := -C;
+        if C > 0 then B.MoveTo(A, naInsert);
+      end;
+  finally
+    FOwnTree.Items.EndUpdate;
+  end;
+  StoreOwnOrder;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkFilter(Sender: TObject);
+var S: string;
+begin
+  S := FOwnFilter;
+  if InputQuery(ToolbarHint('Persönliche Lesezeichen', 'Personal bookmarks'),
+    ToolbarHint('Suchtext (leer = alle):', 'Search text (empty = all):'), S) then
+  begin
+    FOwnFilter := Trim(S);
+    RefreshOwnBookmarks;
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.ShowOwnBookmarks(Sender: TObject);
+begin
+  if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  FThumbScroll.Visible := False;
+  FOutlineTree.Visible := False;
+  FOwnTree.Visible := True;
+  FOwnTree.BringToFront;
+  if not FOutlinePanel.Visible then ToggleOutline(nil)
+  else RefreshOwnBookmarks;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkMenu(Sender: TObject);
+var M: TMenuItem; I: Integer;
+  procedure AddItem(const DE, EN: string; ATag: Integer; Handler: TNotifyEvent);
+  begin
+    M := TMenuItem.Create(FOwnMenu);
+    M.Caption := ToolbarHint(DE, EN);
+    M.Tag := ATag;
+    M.OnClick := Handler;
+    M.Enabled := (FOwnFilter = '') or (FOwnMenu.Items.Count = 3);
+    FOwnMenu.Items.Add(M);
+  end;
+begin
+  for I := FOwnMenu.Items.Count - 1 downto 3 do FOwnMenu.Items[I].Free;
+  AddItem('Suchen / filtern…', 'Search / filter…', 0, OwnBookmarkFilter);
+  AddItem('Name A–Z', 'Name A–Z', 0, OwnBookmarkSort);
+  AddItem('Name Z–A', 'Name Z–A', 1, OwnBookmarkSort);
+  AddItem('Seite aufsteigend', 'Page ascending', 2, OwnBookmarkSort);
+  AddItem('Seite absteigend', 'Page descending', 3, OwnBookmarkSort);
+  FOwnAdd.Caption := ToolbarHint('Persönliches Lesezeichen hinzufügen…', 'Add personal bookmark…');
+  FOwnRename.Caption := ToolbarHint('Lesezeichen umbenennen…', 'Rename bookmark…');
+  FOwnDelete.Caption := ToolbarHint('Lesezeichen löschen', 'Delete bookmark');
+  FOwnRename.Enabled := FOwnTree.Selected <> nil;
+  FOwnDelete.Enabled := FOwnRename.Enabled;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkJump(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+var
+  P, XPos, YPos: Integer;
+  Node: TTreeNode;
+  Ini: TMemIniFile;
+  Key, Section: string;
+  Z, RX, RY: Integer;
+  Img: TPDFiumImage;
+begin
+  if (Button <> mbLeft) or (FCore = nil) or (ssCtrl in Shift) or (ssShift in Shift) then Exit;
+  Node := FOwnTree.GetNodeAt(X, Y);
+  if Node = nil then Exit;
+  P := NativeInt(Node.Data) - 1;
+  if (P < 0) or (P >= FCore.PageCount) then Exit;
+  Key := IntToStr(P);
+  Section := OwnBookmarkSection;
+  Ini := TMemIniFile.Create(ViewerDataFolder + 'Bookmarks.ini', TEncoding.UTF8);
+  try
+    Z := Ini.ReadInteger(Section, '_zoom_' + Key, 0);
+    RX := Ini.ReadInteger(Section, '_x_' + Key, 0);
+    RY := Ini.ReadInteger(Section, '_y_' + Key, 0);
+  finally
+    Ini.Free;
+  end;
+  if (Z < 800) or (Z > 100000) then
+  begin
+    ShowPage(P);
+    Exit;
+  end;
+  StopWheelScroll;
+  FZoomRenderPending := False;
+  FFitMode := False;
+  FViewMode := 3;
+  FViewSelect.ItemIndex := 3;
+  FZoom := Z * CurrentPPI / 720000.0;
+  FPage := P;
+  FLayoutPageLimit := Min(FCore.PageCount, Max(FLayoutPageLimit, P + 1 + Ord(FTwoPage)));
+  PaintPage(True);
+  ShowPage(P);
+  Img := PageImage(P);
+  if (Img = nil) or not Img.Visible then Exit;
+  XPos := FScroll.HorzScrollBar.Position + Img.Left +
+    Round(EnsureRange(RX, -2000000, 2000000) / 1000000.0 * Img.Width);
+  YPos := FScroll.VertScrollBar.Position + Img.Top +
+    Round(EnsureRange(RY, -2000000, 2000000) / 1000000.0 * Img.Height);
+  FScroll.HorzScrollBar.Position := Max(0, XPos);
+  FScroll.VertScrollBar.Position := Max(0, YPos);
+  FLastScrollPosition := FScroll.VertScrollBar.Position;
+  FLastScrollTick := GetTickCount64;
+  FScrollRenderPending := True;
+  FRenderPending := True;
+  RenderVisiblePages;
+end;
+
+procedure TFreePDF64PDFiumView.OwnBookmarkAction(Sender: TObject);
+var P, Action, I: Integer; Ini: TMemIniFile;
+begin
+  if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  Action := TMenuItem(Sender).Tag;
+  if (Action = 2) and (FOwnTree.SelectionCount > 1) then
+  begin
+    if MessageDlg(ToolbarHint('Ausgewählte Lesezeichen löschen?', 'Delete selected bookmarks?'), mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+    Ini := TMemIniFile.Create(ViewerDataFolder + 'Bookmarks.ini', TEncoding.UTF8);
+    try
+      for I := 0 to FOwnTree.SelectionCount - 1 do
+      begin
+        P := NativeInt(FOwnTree.Selections[I].Data) - 1;
+        Ini.DeleteKey(OwnBookmarkSection, IntToStr(P));
+        Ini.DeleteKey(OwnBookmarkSection, '_zoom_' + IntToStr(P));
+        Ini.DeleteKey(OwnBookmarkSection, '_x_' + IntToStr(P));
+        Ini.DeleteKey(OwnBookmarkSection, '_y_' + IntToStr(P));
+      end;
+      Ini.UpdateFile;
+    finally
+      Ini.Free;
+    end;
+    RefreshOwnBookmarks;
+    Exit;
+  end;
+  P := FPage;
+  if Action <> 0 then
+  begin
+    if FOwnTree.Selected = nil then Exit;
+    P := NativeInt(FOwnTree.Selected.Data) - 1;
+  end;
+  SaveOwnBookmark(P, Action);
+end;
+
+procedure TFreePDF64PDFiumView.ContextBookmarkAdd(Sender: TObject);
+var P: Integer;
+begin
+  if Sender = FThumbBookmarkAdd then P := FThumbBookmarkPage
+  else P := TMenuItem(Sender).Tag;
+  SaveOwnBookmark(P, 0);
+end;
+
+procedure TFreePDF64PDFiumView.SaveOwnBookmark(APage, Action: Integer);
+var Ini: TMemIniFile; P, Z, RX, RY: Integer; S, Key, Section: string;
+  Img: TPDFiumImage;
+begin
+  if (FCore = nil) or (FCore.FileName = '') then Exit;
+  P := APage;
+  if (P < 0) or (P >= FCore.PageCount) then Exit;
+  Key := IntToStr(P);
+  Section := OwnBookmarkSection;
+  Z := Round(FZoom * 720000.0 / Max(1, CurrentPPI));
+  RX := 0;
+  RY := 0;
+  Img := PageImage(P);
+  if (P = FPage) and (Img <> nil) and Img.Visible and
+     (Img.Width > 0) and (Img.Height > 0) then
+  begin
+    RX := Round(-Img.Left / Img.Width * 1000000.0);
+    RY := Round(-Img.Top / Img.Height * 1000000.0);
+  end;
+  Ini := TMemIniFile.Create(ViewerDataFolder + 'Bookmarks.ini', TEncoding.UTF8);
+  try
+    if Action = 2 then
+    begin
+      if MessageDlg(ToolbarHint('Lesezeichen löschen?', 'Delete bookmark?'), mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+      Ini.DeleteKey(Section, Key);
+      Ini.DeleteKey(Section, '_zoom_' + Key);
+      Ini.DeleteKey(Section, '_x_' + Key);
+      Ini.DeleteKey(Section, '_y_' + Key);
+    end
+    else
+    begin
+      S := Ini.ReadString(Section, Key, '');
+      if (S = '') or ((Action = 0) and
+         ((S = 'Seite ' + IntToStr(P + 1)) or
+          (S = 'Page ' + IntToStr(P + 1)))) then
+        S := ToolbarHint('Seite ', 'Page ') + IntToStr(P + 1);
+      if not InputQuery(ToolbarHint('Lesezeichen', 'Bookmark'), ToolbarHint('Name:', 'Name:'), S) then Exit;
+      S := Trim(S);
+      if S = '' then Exit;
+      Ini.WriteString(Section, Key, S);
+      if Action = 0 then
+      begin
+        Ini.WriteInteger(Section, '_zoom_' + Key, EnsureRange(Z, 800, 100000));
+        Ini.WriteInteger(Section, '_x_' + Key, RX);
+        Ini.WriteInteger(Section, '_y_' + Key, RY);
+      end;
+    end;
+    Ini.UpdateFile;
+  finally
+    Ini.Free;
+  end;
+  RefreshOwnBookmarks;
 end;
 
 procedure TFreePDF64PDFiumView.OutlineChange(Sender: TObject; Node: TTreeNode);
@@ -9607,6 +11078,7 @@ procedure TFreePDF64PDFiumView.PopulateOutline;
     end;
   end;
 begin
+  if FSidebarInitPending and not GetFirstPageReady then Exit;
   FOutlineTree.Items.BeginUpdate;
   try
     FOutlineTree.Items.Clear;
@@ -10221,6 +11693,8 @@ begin
   FInfoDetailsScroll := nil;
   FInfoFontsScroll := nil;
   FInfoObjectsScroll := nil;
+  FInfoPagesScroll := nil;
+  FInfoImagesScroll := nil;
   FInfoDialog := nil;
   if Assigned(FInfo) then FInfo.Font.Style := [];
 end;
@@ -10237,7 +11711,13 @@ begin
     FInfoFontsScroll.Visible := PageIndex = 2;
   if Assigned(FInfoObjectsScroll) then
     FInfoObjectsScroll.Visible := PageIndex = 1;
+  if Assigned(FInfoPagesScroll) then
+    FInfoPagesScroll.Visible := PageIndex = 3;
+  if Assigned(FInfoImagesScroll) then
+    FInfoImagesScroll.Visible := PageIndex = 4;
   case PageIndex of
+    3: FInfoContentScroll := FInfoPagesScroll;
+    4: FInfoContentScroll := FInfoImagesScroll;
     1: FInfoContentScroll := FInfoObjectsScroll;
     2: FInfoContentScroll := FInfoFontsScroll;
   else
@@ -10271,6 +11751,211 @@ begin
   if Assigned(FInfoDialog) then FInfoDialog.Close;
 end;
 
+procedure TFreePDF64PDFiumView.InfoExportClick(Sender: TObject);
+var
+  D: TForm;
+  Checks: array[0..4] of TCheckBox;
+  Boxes: array[0..4] of TScrollBox;
+  Names: array[0..4] of string;
+  OKBtn, CancelBtn: TButton;
+  SD: TSaveDialog;
+  Lines: TStringList;
+  I, J, K, SectionNo: Integer;
+  Section, FieldName, Value, Target, Temp, Ext: string;
+  Any: Boolean;
+  function P(N: Integer): Integer;
+  begin
+    Result := MulDiv(N, Screen.PixelsPerInch, 96);
+  end;
+  function CSV(const S: string): string;
+  begin
+    Result := S;
+    // Verhindert die Interpretation von Dokumentmetadaten als Tabellenformeln.
+    if (Result <> '') and CharInSet(Result[1], ['=', '+', '-', '@', #9, #13, #10]) then
+      Result := #39 + Result;
+    Result := '"' + StringReplace(Result, '"', '""', [rfReplaceAll]) + '"';
+  end;
+  procedure AddTextRow(const AField, AValue: string);
+  var
+    Prefix, Rest, Part: string;
+    N, Cut: Integer;
+  begin
+    Prefix := AField + StringOfChar(' ', Max(1, 38 - Length(AField))) + ': ';
+    if Length(Prefix) > 40 then
+    begin
+      Lines.Add(AField + ':');
+      Prefix := StringOfChar(' ', 40);
+    end;
+    Rest := StringReplace(AValue, #13#10, #10, [rfReplaceAll]);
+    Rest := StringReplace(Rest, #13, #10, [rfReplaceAll]);
+    Rest := StringReplace(Rest, #9, '    ', [rfReplaceAll]);
+    repeat
+      N := Min(72, Length(Rest));
+      Cut := Pos(#10, Rest);
+      if (Cut > 0) and (Cut <= N + 1) then N := Cut - 1
+      else if N < Length(Rest) then
+      begin
+        Cut := N;
+        while (Cut > 0) and (Rest[Cut] <> ' ') do Dec(Cut);
+        if Cut > 0 then N := Cut;
+      end;
+      Part := Copy(Rest, 1, N);
+      Lines.Add(Prefix + Part);
+      Delete(Rest, 1, N);
+      if (Rest <> '') and (Rest[1] = #10) then Delete(Rest, 1, 1);
+      Prefix := StringOfChar(' ', 40);
+    until Rest = '';
+  end;
+  procedure AddRow(const AField, AValue: string);
+  begin
+    if SD.FilterIndex = 3 then
+      Lines.Add(CSV(Names[I]) + ';' + CSV(Section) + ';' + CSV(AField) + ';' + CSV(AValue))
+    else if AField = '' then Lines.Add(AValue)
+    else if SD.FilterIndex = 1 then Lines.Add('R' + #9 + AField + #9 + AValue)
+    else AddTextRow(AField, AValue);
+  end;
+begin
+  if FInfoDialog = nil then Exit;
+  Boxes[0] := FInfoDetailsScroll; Boxes[1] := FInfoObjectsScroll;
+  Boxes[2] := FInfoFontsScroll; Boxes[3] := FInfoPagesScroll;
+  Boxes[4] := FInfoImagesScroll;
+  Names[0] := Tr('Dokumentinformationen');
+  Names[1] := ToolbarHint('PDF-Objektbearbeitung', 'PDF object editing');
+  Names[2] := Tr('Schriftartenübersicht');
+  Names[3] := ToolbarHint('Seitenanalyse', 'Page analysis');
+  Names[4] := ToolbarHint('Bildanalyse', 'Image analysis');
+  D := TForm.CreateNew(FInfoDialog);
+  try
+  try
+    D.Caption := ToolbarHint('Dokumenteigenschaften exportieren', 'Export document properties');
+    D.BorderStyle := bsDialog;
+    D.Position := poOwnerFormCenter;
+    D.PopupMode := pmExplicit;
+    D.PopupParent := FInfoDialog;
+    D.Font.Assign(FInfoDialog.Font);
+    D.ClientWidth := P(360); D.ClientHeight := P(245);
+    for I := 0 to 4 do
+    begin
+      Checks[I] := TCheckBox.Create(D);
+      Checks[I].Parent := D;
+      Checks[I].Caption := Names[I];
+      Checks[I].Checked := True;
+      Checks[I].SetBounds(P(20), P(16 + I * 32), P(320), P(26));
+    end;
+    OKBtn := TButton.Create(D); OKBtn.Parent := D;
+    OKBtn.Caption := ToolbarHint('Exportieren...', 'Export...');
+    OKBtn.ModalResult := mrOk; OKBtn.Default := True;
+    OKBtn.SetBounds(P(20), P(192), P(150), P(34));
+    CancelBtn := TButton.Create(D); CancelBtn.Parent := D;
+    CancelBtn.Caption := Tr('Abbrechen');
+    CancelBtn.ModalResult := mrCancel; CancelBtn.Cancel := True;
+    CancelBtn.SetBounds(P(190), P(192), P(150), P(34));
+    ApplyPDFDialogDesign(D);
+    repeat
+      if D.ShowModal <> mrOk then Exit;
+      Any := False;
+      for I := 0 to 4 do Any := Any or Checks[I].Checked;
+      if not Any then PDFModernMessageDlg(ToolbarHint('Bitte mindestens einen Bereich auswählen.',
+        'Please select at least one section.'), mtInformation, [mbOK], 0);
+    until Any;
+    SD := TSaveDialog.Create(D);
+    Lines := TStringList.Create;
+    try
+      SD.Title := D.Caption;
+      SD.Filter := 'PDF (*.pdf)|*.pdf|' + ToolbarHint('Textdatei', 'Text file') +
+        ' (*.txt)|*.txt|CSV (*.csv)|*.csv';
+      SD.FilterIndex := 1;
+      SD.Options := SD.Options + [ofOverwritePrompt, ofPathMustExist, ofNoChangeDir];
+      SD.FileName := ChangeFileExt(ExtractFileName(FCore.FileName), '') + '_Report';
+      if not SD.Execute then Exit;
+      case SD.FilterIndex of
+        2: Ext := '.txt'; 3: Ext := '.csv';
+      else Ext := '.pdf'; end;
+      Target := ExpandFileName(SD.FileName);
+      if not SameText(ExtractFileExt(Target), Ext) then Target := Target + Ext;
+      if SameText(Target, ExpandFileName(FCore.FileName)) then
+        raise Exception.Create(ToolbarHint('Die Originaldatei darf nicht überschrieben werden.',
+          'The original document must not be overwritten.'));
+      if FileExists(Target) and not SameText(Target, ExpandFileName(SD.FileName)) then
+        if PDFModernMessageDlg(ToolbarHint('Vorhandene Datei ersetzen?', 'Replace existing file?'),
+          mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+      if SD.FilterIndex = 3 then
+        Lines.Add(CSV(ToolbarHint('Ansicht', 'View')) + ';' + CSV(ToolbarHint('Abschnitt', 'Section')) +
+          ';' + CSV(ToolbarHint('Eigenschaft', 'Property')) + ';' + CSV(ToolbarHint('Wert', 'Value')))
+      else
+      begin
+        if SD.FilterIndex = 1 then
+        begin
+          Lines.Add('H' + #9 + Tr('Dokumenteigenschaften'));
+          Lines.Add('S' + #9 + ExtractFileName(FCore.FileName));
+        end else
+        begin
+          Lines.Add(UpperCase(Tr('Dokumenteigenschaften')));
+          Lines.Add(StringOfChar('=', 112));
+          Lines.Add(ExtractFileName(FCore.FileName));
+        end;
+        Lines.Add('');
+      end;
+      SectionNo := 0;
+      for I := 0 to 4 do
+      begin
+        if not Checks[I].Checked or (Boxes[I] = nil) then Continue;
+        Section := Names[I];
+        Inc(SectionNo);
+        if SD.FilterIndex = 1 then Lines.Add('H' + #9 + IntToStr(SectionNo) + '. ' + Section)
+        else if SD.FilterIndex = 2 then
+        begin
+          Lines.Add('');
+          Lines.Add(IntToStr(SectionNo) + '. ' + UpperCase(Section));
+          Lines.Add(StringOfChar('=', 112));
+        end;
+        J := 0;
+        while J < Boxes[I].ControlCount do
+        begin
+          if not (Boxes[I].Controls[J] is TLabel) then begin Inc(J); Continue; end;
+          FieldName := TLabel(Boxes[I].Controls[J]).Caption;
+          if fsBold in TLabel(Boxes[I].Controls[J]).Font.Style then
+          begin
+            Section := FieldName;
+            if SD.FilterIndex = 1 then Lines.Add('S' + #9 + Section)
+            else if SD.FilterIndex = 2 then
+            begin
+              Lines.Add(''); Lines.Add(Section);
+              Lines.Add(StringOfChar('-', 112));
+            end;
+            Inc(J); Continue;
+          end;
+          K := J + 1;
+          if (K < Boxes[I].ControlCount) and (Boxes[I].Controls[K] is TLabel) then
+          begin
+            Value := TLabel(Boxes[I].Controls[K]).Caption;
+            AddRow(FieldName, Value);
+            J := K + 1;
+          end else Inc(J);
+        end;
+      end;
+      Temp := Target + '.fp64_' + IntToStr(GetCurrentProcessId) + '_' + IntToStr(GetTickCount64) + '.tmp';
+      try
+        if SD.FilterIndex = 1 then TFreePDF64PDFiumCore.ExportInspectorPDF(Temp, Lines)
+        else Lines.SaveToFile(Temp, TEncoding.UTF8);
+        if not MoveFileEx(PChar(Temp), PChar(Target), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+          RaiseLastOSError;
+      finally
+        if FileExists(Temp) then DeleteFile(Temp);
+      end;
+    finally
+      Lines.Free;
+      SD.Free;
+    end;
+  except
+    on E: Exception do PDFModernMessageDlg(ToolbarHint('Export fehlgeschlagen: ', 'Export failed: ') +
+      E.Message, mtError, [mbOK], 0);
+  end;
+  finally
+    D.Free;
+  end;
+end;
+
 procedure TFreePDF64PDFiumView.ShowDocumentProperties;
 begin
   InfoClick(Self);
@@ -10296,10 +11981,12 @@ var
   EditRights: Boolean;
   Dlg: TForm;
   Header, SectionTitle, Lab, Val: TLabel;
-  CloseBtn, EditMetaBtn: TButton;
-  ContentScroll, FontsScroll, ObjectsScroll: TScrollBox;
+  CloseBtn, EditMetaBtn, ExportBtn: TButton;
+  ContentScroll, FontsScroll, ObjectsScroll, PagesScroll, ImagesScroll: TScrollBox;
+  ImageCount: Integer;
+  FirstImage: Boolean;
   PageSelect: TComboBox;
-  DetailsContentH: Integer;
+  DetailsContentH, FontsContentW: Integer;
   Stream: TFileStream;
   Fonts: TStringList;
   FontIndex: Integer;
@@ -10311,6 +11998,28 @@ var
   function P(N: Integer): Integer;
   begin
     Result := MulDiv(N, Screen.PixelsPerInch, 96);
+  end;
+  function PaperName(W, H: Single): string;
+  var A, B: Double;
+  begin
+    A := Min(W, H) * 25.4 / 72;
+    B := Max(W, H) * 25.4 / 72;
+    Result := ToolbarHint('Benutzerdefiniert', 'Custom');
+    if (Abs(A-210)<1) and (Abs(B-297)<1) then Result := 'A4'
+    else if (Abs(A-297)<1) and (Abs(B-420)<1) then Result := 'A3'
+    else if (Abs(A-148)<1) and (Abs(B-210)<1) then Result := 'A5'
+    else if (Abs(A-215.9)<1) and (Abs(B-279.4)<1) then Result := 'Letter'
+    else if (Abs(A-215.9)<1) and (Abs(B-355.6)<1) then Result := 'Legal';
+  end;
+  function ImageColorSpace(K: Integer): string;
+  begin
+    case K of
+      1: Result := 'DeviceGray'; 2: Result := 'DeviceRGB';
+      3: Result := 'DeviceCMYK'; 4: Result := 'CalGray';
+      5: Result := 'CalRGB'; 6: Result := 'Lab'; 7: Result := 'ICCBased';
+      8: Result := 'Separation'; 9: Result := 'DeviceN';
+      10: Result := 'Indexed'; 11: Result := 'Pattern';
+    else Result := Tr('Nicht verfügbar'); end;
   end;
   function DisplayValue(const S: string): string;
   begin
@@ -10353,6 +12062,14 @@ var
     SectionTitle.Caption := Tr(ACaption);
     SectionTitle.Font.Style := [fsBold];
     SectionTitle.SetBounds(P(26), RowY, P(420), FieldHeight);
+    if ContentScroll = FInfoFontsScroll then
+    begin
+      SectionTitle.AutoSize := False;
+      Dlg.Canvas.Font.Assign(SectionTitle.Font);
+      SectionTitle.Width := Max(P(420),
+        Dlg.Canvas.TextWidth(SectionTitle.Caption) + P(12));
+      FontsContentW := Max(FontsContentW, SectionTitle.Left + SectionTitle.Width + P(12));
+    end;
     Inc(RowY, RowStep + P(2));
   end;
   procedure AddField(const ACaption, AValue: string);
@@ -10369,7 +12086,18 @@ var
     Val.Caption := DisplayValue(AValue);
     Val.Hint := AValue;
     Val.ShowHint := True;
-    Val.SetBounds(P(180), RowY, P(275), FieldHeight);
+    if ContentScroll = FInfoFontsScroll then
+    begin
+      Val.EllipsisPosition := epNone;
+      Val.AutoSize := False;
+      Val.WordWrap := False;
+      Dlg.Canvas.Font.Assign(Val.Font);
+      Val.SetBounds(P(180), RowY,
+        Max(P(275), Dlg.Canvas.TextWidth(Val.Caption) + P(12)), FieldHeight);
+      FontsContentW := Max(FontsContentW, Val.Left + Val.Width + P(12));
+    end
+    else
+      Val.SetBounds(P(180), RowY, P(275), FieldHeight);
     Inc(RowY, RowStep);
   end;
   procedure AddPermission(const ACaption: string; const Mask: UInt64);
@@ -10389,7 +12117,7 @@ var
     Inc(RowY, RowStep);
   end;
 begin
-  // Second click closes the already open document properties window.
+  // Ein zweiter Klick schließt das bereits geöffnete Dokumenteigenschaftenfenster.
   if Assigned(FInfoDialog) then
   begin
     FInfoDialog.Close;
@@ -10431,7 +12159,7 @@ begin
     Dlg.Position := poDesigned;
     DialogW := P(485);
     // Kompakter Dialog; der Informationsbereich ist separat scrollbar.
-    DialogH := P(610);
+    DialogH := P(520);
     if DialogH > Screen.WorkAreaHeight - P(70) then
       DialogH := Screen.WorkAreaHeight - P(70);
     Dlg.ClientWidth := DialogW;
@@ -10464,10 +12192,12 @@ begin
     PageSelect.ItemHeight := Max(PageSelect.Canvas.TextHeight('Ag') + P(8), P(20));
     PageSelect.SetBounds(P(26), P(69), DialogW - P(52),
       Max(P(30), PageSelect.ItemHeight + P(8)));
-    PageSelect.DropDownCount := 3;
+    PageSelect.DropDownCount := 5;
     PageSelect.Items.Add(Tr('Dokumentinformationen'));
     PageSelect.Items.Add(ToolbarHint('PDF-Objektbearbeitung', 'PDF object editing'));
     PageSelect.Items.Add(Tr('Schriftartenübersicht'));
+    PageSelect.Items.Add(ToolbarHint('Seitenanalyse', 'Page analysis'));
+    PageSelect.Items.Add(ToolbarHint('Bildanalyse', 'Image analysis'));
     PageSelect.ItemIndex := 0;
     PageSelect.OnChange := InfoPageChange;
 
@@ -10532,7 +12262,7 @@ begin
 
     end;
     // PDF Standard Security Handler permission bits (ISO 32000).
-    // For unencrypted PDFs there are no permission restrictions.
+    // Bei unverschlüsselten PDFs bestehen keine Berechtigungsbeschränkungen.
     AddSection('Berechtigungen');
     AddPermission('Drucken:', UInt64(4));
     AddPermission('Hochauflösend drucken:', UInt64(4) or UInt64(2048));
@@ -10545,9 +12275,14 @@ begin
 
     EditMetaBtn := TButton.Create(Dlg);
     EditMetaBtn.Parent := Dlg;
-    EditMetaBtn.Caption := ToolbarHint('Metadaten bearbeiten ...', 'Edit metadata ...');
+    EditMetaBtn.Caption := ToolbarHint('Metadaten bearbeiten...', 'Edit metadata...');
     EditMetaBtn.OnClick := MetadataEditClick;
-    EditMetaBtn.SetBounds(P(26), DialogH - P(51), P(185), P(35));
+    EditMetaBtn.SetBounds(P(26), DialogH - P(51), P(165), P(35));
+    ExportBtn := TButton.Create(Dlg);
+    ExportBtn.Parent := Dlg;
+    ExportBtn.Caption := ToolbarHint('Exportieren...', 'Export...');
+    ExportBtn.OnClick := InfoExportClick;
+    ExportBtn.SetBounds(P(199), DialogH - P(51), P(125), P(35));
     EditMetaBtn.Hint := ToolbarHint(
       'Titel, Autor, Betreff, Schlüsselwörter und Ersteller in einer neuen PDF speichern.',
       'Edit title, author, subject, keywords and creator in a new PDF file.');
@@ -10558,7 +12293,7 @@ begin
     CloseBtn.OnClick := InfoCloseButtonClick;
     CloseBtn.Cancel := True;
     // Der Schliessen-Button bleibt ausserhalb des scrollbaren Bereichs.
-    CloseBtn.SetBounds(DialogW - P(225), DialogH - P(51), P(195), P(35));
+    CloseBtn.SetBounds(P(332), DialogH - P(51), P(127), P(35));
     DetailsContentH := RowY + P(15);
     ContentScroll.VertScrollBar.Range := DetailsContentH;
     ContentScroll.VertScrollBar.Position := 0;
@@ -10570,12 +12305,15 @@ begin
     FInfoFontsScroll := FontsScroll;
     FontsScroll.OnMouseWheel := InfoDialogMouseWheel;
     FontsScroll.BorderStyle := bsNone;
-    FontsScroll.HorzScrollBar.Visible := False;
+    FontsScroll.AutoScroll := False;
+    FontsScroll.HorzScrollBar.Visible := True;
+    FontsScroll.HorzScrollBar.Tracking := True;
     FontsScroll.VertScrollBar.Tracking := True;
     FontsScroll.SetBounds(P(8), P(107), DialogW - P(16),
       DialogH - P(107) - P(65));
     FontsScroll.Visible := False;
     ContentScroll := FontsScroll;
+    FontsContentW := 0;
     RowY := P(15);
     AddSection('Schriftartenübersicht');
     Fonts := FCore.DocumentFontSummary;
@@ -10587,12 +12325,23 @@ begin
         AddField('Anzahl Schriftarten:', IntToStr(Fonts.Count));
         for FontIndex := 0 to Fonts.Count - 1 do
           AddField(IntToStr(FontIndex + 1) + '.', Fonts[FontIndex]);
+        AddField(ToolbarHint('Legende:', 'Legend:'), ToolbarHint('Schriftname | Seiten', 'Font name | pages'));
       end;
-      AddField('Einbettungsstatus:', 'Nicht verfügbar');
+
+    finally
+      Fonts.Free;
+    end;
+    AddSection(ToolbarHint('Einbettungsstatus und Schriftprogramm', 'Embedding status and font program'));
+    Fonts := FCore.InspectorFontEmbedding(ToolbarHint('DE', 'EN') = 'EN');
+    try
+      for FontIndex := 0 to Fonts.Count - 1 do
+        AddField(IntToStr(FontIndex + 1) + '.', Fonts[FontIndex]);
     finally
       Fonts.Free;
     end;
     ContentH := RowY + P(15);
+    FontsScroll.HorzScrollBar.Range := FontsContentW;
+    FontsScroll.HorzScrollBar.Position := 0;
     FontsScroll.VertScrollBar.Range := ContentH;
     FontsScroll.VertScrollBar.Position := 0;
     // Dritte Dropdown-Seite: Objektbearbeitung getrennt von Dokumentinformationen.
@@ -10635,6 +12384,11 @@ begin
     AddField(ToolbarHint('Vektorobjekte:', 'Vector objects:'), IntToStr(ObjectSummary.PathCount));
     AddField(ToolbarHint('Bildobjekte:', 'Image objects:'), IntToStr(ObjectSummary.ImageCount));
     AddField(ToolbarHint('Weitere Objekte:', 'Other objects:'), IntToStr(ObjectSummary.OtherCount));
+    AddField(ToolbarHint('Verschachtelte Textobjekte:', 'Nested text objects:'), IntToStr(ObjectSummary.NestedTextCount));
+    AddField(ToolbarHint('Verschachtelte Vektorobjekte:', 'Nested vector objects:'), IntToStr(ObjectSummary.NestedPathCount));
+    AddField(ToolbarHint('Verschachtelte Bildobjekte:', 'Nested image objects:'), IntToStr(ObjectSummary.NestedImageCount));
+    if ObjectSummary.NestedIncomplete then
+      AddField(ToolbarHint('Verschachtelte Analyse:', 'Nested analysis:'), ToolbarHint('Unvollständig', 'Incomplete'));
     AddField(ToolbarHint('Technisch auswählbar:', 'Technically selectable:'),
       IntToStr(ObjectSummary.EditableCount));
     AddField(ToolbarHint('Nicht sicher auswählbar:', 'Not reliably selectable:'),
@@ -10648,9 +12402,68 @@ begin
     AddField(ToolbarHint('Hinweis:', 'Note:'),
       ToolbarHint('Auswahl ist keine Bearbeitungsgarantie',
         'Selection does not guarantee editing'));
-
     ObjectsScroll.VertScrollBar.Range := RowY + P(15);
     ObjectsScroll.VertScrollBar.Position := 0;
+    PagesScroll := TScrollBox.Create(Dlg);
+    PagesScroll.Parent := Dlg;
+    FInfoPagesScroll := PagesScroll;
+    PagesScroll.OnMouseWheel := InfoDialogMouseWheel;
+    PagesScroll.BorderStyle := bsNone;
+    PagesScroll.HorzScrollBar.Visible := False;
+    PagesScroll.VertScrollBar.Tracking := True;
+    PagesScroll.SetBounds(P(8), P(107), DialogW - P(16),
+      DialogH - P(107) - P(65));
+    PagesScroll.Visible := False;
+    ContentScroll := PagesScroll;
+    RowY := P(15);
+    AddSection(ToolbarHint('Seitenanalyse', 'Page analysis'));
+    for var InspectPage := 0 to FCore.PageCount - 1 do
+    begin
+      if FCore.PageSize(InspectPage, PW, PH) then
+        AddField(ToolbarHint('Seite ', 'Page ') + IntToStr(InspectPage + 1),
+          Format('%.1f × %.1f mm (%s)', [PW * 25.4 / 72, PH * 25.4 / 72, PaperName(PW, PH)]));
+      AddField(ToolbarHint('Rotation:', 'Rotation:'), IntToStr(FCore.InspectorPageRotation(InspectPage)) + '°');
+    end;
+    PagesScroll.VertScrollBar.Range := RowY + P(15);
+    PagesScroll.VertScrollBar.Position := 0;
+    ImagesScroll := TScrollBox.Create(Dlg);
+    ImagesScroll.Parent := Dlg;
+    FInfoImagesScroll := ImagesScroll;
+    ImagesScroll.OnMouseWheel := InfoDialogMouseWheel;
+    ImagesScroll.BorderStyle := bsNone;
+    ImagesScroll.HorzScrollBar.Visible := False;
+    ImagesScroll.VertScrollBar.Tracking := True;
+    ImagesScroll.SetBounds(P(8), P(107), DialogW - P(16),
+      DialogH - P(107) - P(65));
+    ImagesScroll.Visible := False;
+    ContentScroll := ImagesScroll;
+    RowY := P(15);
+    AddSection(ToolbarHint('Bildanalyse', 'Image analysis'));
+    ImageCount := 0;
+    for var InspectPage := 0 to FCore.PageCount - 1 do
+    begin
+      FirstImage := True;
+      for var InspectImage in FCore.GetEmbeddedImages(InspectPage, True) do
+      begin
+        Inc(ImageCount);
+        if FirstImage then
+        begin
+          AddSection(ToolbarHint('Seite ', 'Page ') + IntToStr(InspectPage + 1));
+          FirstImage := False;
+        end;
+        AddField(ToolbarHint('Bildobjekt ', 'Image object ') + InspectImage.InspectorObjectPath,
+          Format('%d × %d px', [InspectImage.PixelWidth, InspectImage.PixelHeight]));
+        if (InspectImage.InspectorDpiX > 0) and (InspectImage.InspectorDpiY > 0) then
+          AddField('DPI:', Format('%.1f × %.1f', [InspectImage.InspectorDpiX, InspectImage.InspectorDpiY]))
+        else AddField('DPI:', Tr('Nicht verfügbar'));
+        AddField(ToolbarHint('Farbraum:', 'Color space:'), ImageColorSpace(InspectImage.InspectorColorSpace));
+      end;
+    end;
+
+    if ImageCount = 0 then
+      AddField(ToolbarHint('Bilder:', 'Images:'), ToolbarHint('Keine Bildobjekte gefunden', 'No image objects found'));
+    ImagesScroll.VertScrollBar.Range := RowY + P(15);
+    ImagesScroll.VertScrollBar.Position := 0;
     FInfoContentScroll := FInfoDetailsScroll;
     // Nach der endgueltigen Groessenberechnung erneut am PDF-Fenster ausrichten.
     Dlg.Left := PDFWindow.Left + (PDFWindow.Width - Dlg.Width) div 2;
@@ -10665,6 +12478,8 @@ begin
     FInfoDetailsScroll := nil;
     FInfoFontsScroll := nil;
     FInfoObjectsScroll := nil;
+  FInfoPagesScroll := nil;
+  FInfoImagesScroll := nil;
     FInfoDialog := nil;
     Dlg.Free;
     raise;
@@ -10673,6 +12488,7 @@ end;
 
 procedure TFreePDF64PDFiumView.ResizeView(Sender: TObject);
 begin
+
   // Nicht bei jeder Mausbewegung alle PDF-Seiten neu layouten/rendern.
   // Der bestehende Render-Timer erledigt das nach einer kurzen Ruhephase.
   if (FCore <> nil) and (FCore.PageCount > 0) and
@@ -10694,7 +12510,7 @@ end;
 procedure TFreePDF64PDFiumView.UpdateVisiblePage;
 var I, Y, Best, Dist, D: Integer; Img: TPDFiumImage;
 begin
-  if FRendering or (FCore.PageCount = 0) then Exit;
+  if FRendering or FResizePending or (FCore.PageCount = 0) then Exit;
   Y := FScroll.ClientHeight div 3;
   Best := FPage;
   Dist := MaxInt;
@@ -10712,7 +12528,9 @@ begin
   for I := 0 to FPages.Count - 1 do
   begin
     Img := PageImage(I);
-    D := Abs((FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0))).Y + Img.Height div 2) - Y);
+    if (Img = nil) or not Img.Visible then Continue;
+    // Seiten sind direkte Kinder der ScrollBox; Top ist viewportrelativ.
+    D := Abs((Img.Top + Img.Height div 2) - Y);
     if D < Dist then begin Dist := D; Best := I; end;
   end;
   // Nur eine tatsaechliche Aenderung der sichtbaren Seite soll die
@@ -10730,6 +12548,7 @@ begin
        (FOutlinePanel <> nil) and FOutlinePanel.Visible and
        (FThumbScroll <> nil) and FThumbScroll.Visible then
       ScrollThumbnailToCurrentPage;
+    UpdateThumbnailSelection;
   end;
   // Laufende Eingabe niemals durch Scroll-/Render-Aktualisierung ersetzen.
   if not FPageEdit.Focused then
@@ -10738,7 +12557,6 @@ begin
   FNext.Enabled := FPage < FCore.PageCount - 1;
   FPageTotal.Caption := Format('/ %d', [FCore.PageCount]);
   FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
-  UpdateThumbnailSelection;
 end;
 
 procedure TFreePDF64PDFiumView.RenderTimerTick(Sender: TObject);
@@ -10748,7 +12566,7 @@ var
 begin
   if (FQuickSave <> nil) and (FCore <> nil) then
   begin
-    if FCore.Modified <> FQuickSave.Highlighted then
+    if HasUnsavedChanges <> FQuickSave.Highlighted then
       UpdateSaveState;
   end;
   if FRendering or (FCore.PageCount = 0) then Exit;
@@ -10757,8 +12575,9 @@ begin
     FSidebarInitPending := False;
     if FOutlinePanel.Visible then
     begin
-      PopulateOutline;
-      BuildThumbnails;
+      if FOutlineTree.Visible then PopulateOutline;
+      if FThumbScroll.Visible and (FThumbImages.Count = 0) then
+        BuildThumbnails;
     end;
   end;
   if FInitialRenderDeferred then
@@ -10781,10 +12600,13 @@ begin
   // die Groessenaenderung abschliessen und ggf. das Layout aktualisieren.
   if FResizePending and (not GetFirstPageReady) then
   begin
-    if GetTickCount64 - FLastResizeTick < 100 then Exit;
-    FResizePending := False;
-    // Vor der ersten Seite kein zweites synchrones Layout erzwingen:
-    // OpenPDF/PaintPage hat die erste Seite bereits angeordnet.
+    // Nur im sichtbaren, nicht minimierten Dokumentbereich vorziehen.
+    if not FScroll.HandleAllocated or
+       not IsWindowVisible(FScroll.Handle) or
+       IsIconic(GetAncestor(FScroll.Handle, GA_ROOT)) or
+       (FScroll.ClientWidth < 50) or (FScroll.ClientHeight < 50) then Exit;
+    RenderFirstDisplayNow;
+    Exit;
   end;
   if FResizePending then
   begin
@@ -10796,7 +12618,7 @@ begin
     if (FScroll.ClientWidth <= 100) or (FScroll.ClientHeight <= 100) or
        IsIconic(GetAncestor(Handle, GA_ROOT)) then Exit;
     FResizePending := False;
-    PaintPage;
+    PaintPage(True);
     if not FFitMode then
     begin
       // Beim Zweitseitenmodus das sichtbare Seitenpaar zentrieren,
@@ -10829,18 +12651,19 @@ begin
   PositionNow := FScroll.VertScrollBar.Position;
   if PositionNow <> FLastScrollPosition then
   begin
+    if PositionNow > FLastScrollPosition then
+      FRenderScrollDirection := 1
+    else
+      FRenderScrollDirection := -1;
     FLastScrollPosition := PositionNow;
     UpdateVisiblePage;
-    // Waehrend schneller Scrollfolgen alte Bitmaps anzeigen und
-    // teures PDFium-Rendering erst nach einer kurzen Ruhepause starten.
+    // Sichtbare Seiten auch bei fortlaufender Scrollbewegung nachladen.
     FScrollRenderPending := True;
     FLastScrollTick := GetTickCount64;
     FRenderPending := True;
-    Exit;
   end;
   if FScrollRenderPending then
   begin
-    if GetTickCount64 - FLastScrollTick < 130 then Exit;
     FScrollRenderPending := False;
     RenderVisiblePages;
     Exit;
@@ -10865,6 +12688,7 @@ begin
   end;
   if (FLayoutPageLimit > 0) and (FLayoutPageLimit < FCore.PageCount) then
   begin
+    if FDraggingPage then Exit;
     // Den Hintergrundaufbau waehrend und unmittelbar nach Zoom- und
     // Scrollaktionen pausieren. LayoutAllPages arbeitet synchron und
     // wuerde sonst trotz verzoegertem PDFium-Rendering den UI-Thread
@@ -10897,6 +12721,10 @@ begin
   PositionNow := FScroll.VertScrollBar.Position;
   if PositionNow <> FLastScrollPosition then
   begin
+    if PositionNow > FLastScrollPosition then
+      FRenderScrollDirection := 1
+    else
+      FRenderScrollDirection := -1;
     FLastScrollPosition := PositionNow;
     UpdateVisiblePage;
     RenderVisiblePages;
@@ -10909,21 +12737,17 @@ procedure TFreePDF64PDFiumView.RenderVisiblePages;
 var
   I, BestIndex, BestDistance, Distance, TopOnScreen, BottomOnScreen: Integer;
   CachedCount, EvictIndex, EvictDistance: Integer;
-  ScanFirst, ScanLast: Integer;
+  ScanFirst, ScanLast, ScrollDirection: Integer;
   Img: TPDFiumImage;
   NewBitmap: TBitmap;
-  P: TPoint;
-  InView: Boolean;
+  InView, Scrolling, VisiblePage, Ahead: Boolean;
+  CacheBytes, RemovedBytes, CacheLimit: Int64;
 begin
   if FRendering or (FCore.PageCount = 0) then Exit;
   if FInitialRenderDeferred then Exit;
   // Waehrend einer Zoomfolge nur die vorhandenen Bitmaps skalieren.
   if FZoomRenderPending then Exit;
-  if FScrollRenderPending then
-  begin
-    if GetTickCount64 - FLastScrollTick < 130 then Exit;
-    FScrollRenderPending := False;
-  end;
+  FScrollRenderPending := False;
   // Beim aktiven Ziehen keine PDFium-Renderarbeit im UI-Thread starten.
   if FResizePending then Exit;
   FRendering := True;
@@ -10937,32 +12761,76 @@ begin
     // Damit werden bei langen Dokumenten nicht bei jedem Render-Tick
     // Hunderte VCL-Controls samt ScreenToClient abgefragt.
     // Die aktuelle Seite wird beim Scrollen durch UpdateVisiblePage gesetzt.
+    Scrolling := FDraggingPage or ((FLastScrollTick <> 0) and
+      (GetTickCount64 - FLastScrollTick < 90));
+    ScrollDirection := FRenderScrollDirection;
+    CacheLimit := Int64(256) * 1024 * 1024;
+    if FCore.PageCount <= 24 then CacheLimit := Int64(512) * 1024 * 1024;
+    CachedCount := 0;
+    CacheBytes := 0;
+    for I := 0 to High(FLoadedPages) do
+      if FLoadedPages[I] then
+      begin
+        Inc(CachedCount);
+        Img := PageImage(I);
+        if Img <> nil then
+          Inc(CacheBytes, Int64(Img.Picture.Bitmap.Width) *
+            Img.Picture.Bitmap.Height * 4);
+      end;
     ScanFirst := Max(0, FPage - 32);
     ScanLast := Min(FPages.Count - 1, FPage + 32);
     for I := ScanFirst to ScanLast do
     begin
       Img := PageImage(I);
       if (Img = nil) or not Img.Visible then Continue;
-      P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
-      TopOnScreen := P.Y;
+      TopOnScreen := Img.Top;
       BottomOnScreen := TopOnScreen + Img.Height;
-      // Eine Bildschirmhoehe vor und hinter dem sichtbaren Bereich
-      // vorladen. Sichtbare Seiten erhalten unten weiterhin Vorrang.
-      InView := (BottomOnScreen >= -FScroll.ClientHeight) and
-        (TopOnScreen <= 2 * FScroll.ClientHeight);
-      if (I = FPage) or InView then
+      VisiblePage := (BottomOnScreen >= 0) and
+        (TopOnScreen <= FScroll.ClientHeight);
+      Ahead := ((ScrollDirection > 0) and (TopOnScreen > FScroll.ClientHeight)) or
+        ((ScrollDirection < 0) and (BottomOnScreen < 0));
+      InView := (BottomOnScreen >= -2 * FScroll.ClientHeight) and
+        (TopOnScreen <= 3 * FScroll.ClientHeight);
+      if Ahead then
+        InView := (BottomOnScreen >= -4 * FScroll.ClientHeight) and
+          (TopOnScreen <= 5 * FScroll.ClientHeight);
+      if (FCore.PageCount <= 24) and not Scrolling then InView := True;
+      // Während der Bewegung nur den nächsten sichtbaren Bereich in Bewegungsrichtung vorladen.
+      // Visible pages always outrank speculative work.
+      if Assigned(FWheelTimer) and FWheelTimer.Enabled and
+        not FKeyboardScroll and not VisiblePage then
+      begin
+        if InView and not FLoadedPages[I] then FRenderPending := True;
+        Continue;
+      end;
+      if Scrolling and not VisiblePage then
+      begin
+        if (not Ahead) or (BottomOnScreen < -FScroll.ClientHeight) or
+          (TopOnScreen > 2 * FScroll.ClientHeight) then
+        begin
+          if InView and not FLoadedPages[I] and
+            (CachedCount < FPageCacheLimit) and
+            (CacheBytes + Int64(Img.Width) * Img.Height * 4 <=
+              CacheLimit) then FRenderPending := True;
+          Continue;
+        end;
+      end;
+      if VisiblePage or InView then
       begin
         if not FLoadedPages[I] then
         begin
+          if not VisiblePage and
+            ((CachedCount >= FPageCacheLimit) or
+             (CacheBytes + Int64(Img.Width) * Img.Height * 4 >
+               CacheLimit)) then Continue;
           Distance := Abs((TopOnScreen + Img.Height div 2) -
             FScroll.ClientHeight div 2);
-          // Erst sichtbare Seiten, danach Seiten im Vorladebereich.
-          // Das verhindert, dass das Vorladen die Anzeige ausbremst.
-          if (BottomOnScreen < 0) or
-             (TopOnScreen > FScroll.ClientHeight) then
-            Inc(Distance, 2 * FScroll.ClientHeight);
-          // Beim ersten Anzeigen zuerst die gewaehlte Seite zeichnen.
-          if I = FPage then Distance := -1;
+          if not VisiblePage then
+          begin
+            Inc(Distance, 8 * FScroll.ClientHeight);
+            if not Ahead then Inc(Distance, 4 * FScroll.ClientHeight);
+          end;
+          if VisiblePage and (I = FPage) then Distance := -1;
           if Distance < BestDistance then
           begin
             BestDistance := Distance;
@@ -10996,10 +12864,14 @@ begin
     // bei jedem Timer-Tick vermeiden (besonders bei langen PDFs).
     if BestIndex >= 0 then
     begin
-      CachedCount := 0;
-      for I := 0 to High(FLoadedPages) do
-        if FLoadedPages[I] then Inc(CachedCount);
-      while CachedCount > FPageCacheLimit do
+      Inc(CachedCount);
+      Img := PageImage(BestIndex);
+      Inc(CacheBytes, Int64(Img.Picture.Bitmap.Width) *
+        Img.Picture.Bitmap.Height * 4);
+      // Pro Ansicht maximal 256 MiB fuer nicht sichtbare Cache-Seiten.
+      // Sichtbare Seiten bleiben auch bei sehr grossem Zoom erhalten.
+      while (CachedCount > FPageCacheLimit) or
+        (CacheBytes > CacheLimit) do
       begin
       EvictIndex := -1;
       EvictDistance := -1;
@@ -11014,8 +12886,7 @@ begin
           Distance := Abs(I - FPage);
           if Distance > EvictDistance then
           begin
-            P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
-            TopOnScreen := P.Y;
+            TopOnScreen := Img.Top;
             BottomOnScreen := TopOnScreen + Img.Height;
             // Aktuell sichtbare Seiten im Rendercache behalten.
             if Img.Visible and (BottomOnScreen >= 0) and
@@ -11028,7 +12899,11 @@ begin
           end;
         end;
       if EvictIndex < 0 then Break;
-      PageImage(EvictIndex).Picture.Assign(nil);
+      Img := PageImage(EvictIndex);
+      RemovedBytes := Int64(Img.Picture.Bitmap.Width) *
+        Img.Picture.Bitmap.Height * 4;
+      Img.Picture.Assign(nil);
+      Dec(CacheBytes, RemovedBytes);
         FLoadedPages[EvictIndex] := False;
         Dec(CachedCount);
       end;
@@ -11038,7 +12913,7 @@ begin
   end;
 end;
 
-procedure TFreePDF64PDFiumView.LayoutAllPages;
+procedure TFreePDF64PDFiumView.LayoutAllPages(APreservePage: Boolean);
 var
   I, W, H, TopY, MaxW, LeftX, PairWidth, PairHeight, GapPages, RowStart, RowEnd, K: Integer;
   PW, PH: Single;
@@ -11047,7 +12922,12 @@ var
   PairPW, PairPH, MaxPairWidth, MaxPairHeight, QW, QH: Single;
   PreviousScrollY, PreviousScrollX: Integer;
   LayoutWidth: Integer;
+  SafeZoom, AnchorRatio: Double;
+  AnchorPage, AnchorTop, AnchorOffset, OldHeight: Integer;
+  AnchorValid: Boolean;
 begin
+  StopWheelScroll;
+
   if FRendering or (FCore.PageCount = 0) then Exit;
   if FLayoutPageLimit <= 0 then FLayoutPageLimit := FCore.PageCount;
   FRendering := True;
@@ -11065,6 +12945,22 @@ begin
   // andernfalls wandert die erste Seite immer weiter nach unten.
   PreviousScrollY := FScroll.VertScrollBar.Position;
   PreviousScrollX := FScroll.HorzScrollBar.Position;
+  AnchorPage := FPage;
+  AnchorValid := False;
+  AnchorRatio := 0;
+  AnchorOffset := 12;
+  if APreservePage and FContinuous then
+  begin
+    Img := PageImage(AnchorPage);
+    if (Img <> nil) and Img.Visible and (Img.Height > 1) then
+    begin
+      AnchorTop := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0))).Y;
+      OldHeight := Max(1, FLayoutViewportHeight);
+      AnchorOffset := EnsureRange(AnchorTop, 0, OldHeight - 1);
+      AnchorRatio := EnsureRange((AnchorOffset - AnchorTop) / Img.Height, 0.0, 1.0);
+      AnchorValid := True;
+    end;
+  end;
   // Das kurzzeitige Zuruecksetzen der Scrollposition darf nicht auf dem
   // Bildschirm erscheinen. Sonst flackert die Hauptansicht beim Batch-Layout.
   SendMessage(FScroll.Handle, WM_SETREDRAW, 0, 0);
@@ -11098,7 +12994,7 @@ begin
         begin
           PairPW := 0;
           PairPH := 0;
-          for K := I to Min(I + 1, FCore.PageCount - 1) do
+          for K := I to Min(I + Ord(not (FFirstPageRight and (I = 0))), FCore.PageCount - 1) do
             if CachedPageSize(K, QW, QH) then
             begin
               PairPW := PairPW + QW;
@@ -11107,7 +13003,7 @@ begin
           MaxPairWidth := Max(MaxPairWidth, PairPW);
           if (FPage >= I) and (FPage <= I + 1) then
             MaxPairHeight := Max(1, PairPH);
-          Inc(I, 2);
+          if FFirstPageRight and (I = 0) then Inc(I) else Inc(I, 2);
         end;
         // Zwischen den beiden Seiten liegt ebenfalls ein Abstand.
         S := (LayoutWidth - 56 - 12) / MaxPairWidth;
@@ -11115,7 +13011,9 @@ begin
         // Breite als auch in der Hoehe in den sichtbaren Bereich passen.
         // Vorher wurde die Hoehenbegrenzung bei FTwoPage ausgeschlossen.
         if FViewMode = 1 then
-          S := Min(S, (FScroll.ClientHeight - 32) / MaxPairHeight);
+          S := Min(S, (FScroll.ClientHeight - 32) / MaxPairHeight)
+        else if FViewMode = 4 then
+          S := (FScroll.ClientHeight - 32) / MaxPairHeight;
       end
       else
         S := (LayoutWidth - 36) / MaxW;
@@ -11128,8 +13026,22 @@ begin
           S := Min((LayoutWidth - 36) / PW,
                    (FScroll.ClientHeight - 32) / PH);
       end;
+      if (FViewMode = 4) and not FTwoPage then
+        if CachedPageSize(FPage, PW, PH) and (PH > 0) then
+          S := (FScroll.ClientHeight - 32) / PH;
       FZoom := Max(0.1, Min(5.0, S));
     end;
+    // Nur bereits aufgebaute Seiten prüfen; keine zusätzlichen PDF-Seiten laden.
+    // Die Bitmap-Grenze gilt für physische Pixel, auch bei hoher DPI.
+    SafeZoom := FZoom;
+    for I := 0 to Min(FCore.PageCount, Max(1, FLayoutPageLimit)) - 1 do
+    begin
+      if not CachedPageSize(I, PW, PH) then
+      begin PW := 595; PH := 842; end;
+      if Max(PW, PH) > 0 then
+        SafeZoom := Min(SafeZoom, 12000.0 / Max(PW, PH));
+    end;
+    FZoom := SafeZoom;
     // Zoom auch beim ersten Laden und nach Arbeitsbereich-Wiederherstellung anzeigen.
     FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
     SetLength(FLoadedPages, FCore.PageCount);
@@ -11146,8 +13058,8 @@ begin
       end;
       W := Max(1, Round(PW * FZoom));
       H := Max(1, Round(PH * FZoom));
-      if (W > 12000) or (H > 12000) then
-        raise EPDFiumViewer.Create('Die gewählte Vergrößerung ist zu groß.');
+      W := Min(12000, W);
+      H := Min(12000, H);
       if I = 0 then Img := FImage
       else if I < FPages.Count then
         Img := TPDFiumImage(FPages[I])
@@ -11187,8 +13099,11 @@ begin
         // Seitenweise: nur die aktuelle Seite bzw. das aktuelle Paar zeigen.
         RowStart := FPage;
         if FTwoPage then RowStart := (FPage div 2) * 2;
+        if FTwoPage and FFirstPageRight then
+          RowStart := Max(0, ((FPage + 1) div 2) * 2 - 1);
         RowEnd := RowStart;
         if FTwoPage then RowEnd := Min(RowStart + 1, FCore.PageCount - 1);
+        if FTwoPage and FFirstPageRight and (RowStart = 0) then RowEnd := 0;
         Img.Visible := (I >= RowStart) and (I <= RowEnd);
         if Img.Visible then
         begin
@@ -11216,11 +13131,11 @@ begin
       begin
         Img.Visible := True;
         // Jede Zeile besteht aus zwei nebeneinander angeordneten PDF-Seiten.
-        if (I mod 2) = 0 then
+        if (I = 0) or (((I + Ord(FFirstPageRight)) mod 2) = 0) then
         begin
           PairWidth := W;
           PairHeight := H;
-          if I + 1 < FCore.PageCount then
+          if (I + 1 < FCore.PageCount) and not (FFirstPageRight and (I = 0)) then
           begin
             if CachedPageSize(I + 1, QW, QH) then
             begin
@@ -11230,10 +13145,10 @@ begin
           end;
         end;
         LeftX := Max(12, (LayoutWidth - PairWidth) div 2);
-        if (I mod 2) = 1 then
+        if (I > 0) and (((I + Ord(FFirstPageRight)) mod 2) = 1) then
           LeftX := LeftX + PairWidth - W;
         Img.SetBounds(LeftX, TopY, W, H);
-        if (I mod 2 = 1) or (I = FCore.PageCount - 1) then
+        if (((I + Ord(FFirstPageRight)) mod 2) = 1) or (I = FCore.PageCount - 1) then
           TopY := TopY + PairHeight + 16;
       end
       else
@@ -11248,7 +13163,18 @@ begin
     try
       FScroll.EnableAlign;
       // Position vor dem Wiederfreigeben der Darstellung wiederherstellen.
-      if FContinuous and (PreviousScrollY > 0) then
+      if AnchorValid then
+      begin
+        Img := PageImage(AnchorPage);
+        if (Img <> nil) and Img.Visible then
+          FScroll.VertScrollBar.Position := EnsureRange(
+            FScroll.VertScrollBar.Position +
+            FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0))).Y +
+            Round(AnchorRatio * Img.Height) -
+            Min(AnchorOffset, Max(0, FScroll.ClientHeight - 1)),
+            0, Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight));
+      end
+      else if FContinuous and (PreviousScrollY > 0) then
         FScroll.VertScrollBar.Position := PreviousScrollY;
       if not (FFitMode and (FViewMode = 1) and not FTwoPage) then
         FScroll.HorzScrollBar.Position := PreviousScrollX;
@@ -11269,7 +13195,7 @@ begin
   // eventuell noch unvollstaendigen Seitenliste neu ermitteln.
   FPageTotal.Caption := Format('/ %d', [FCore.PageCount]);
   UpdateThumbnailSelection;
-  // 3b.63: Auch Fit, Fenster-Resize und Ansichtswechsel aktualisieren
+  // Auch Fit, Fenster-Resize und Ansichtswechsel aktualisieren
   // die Pixelkoordinaten des sichtbaren PDF-Formularfokus.
   UpdateFormFocusFrame;
 end;
@@ -11281,7 +13207,7 @@ begin
     FLoadedPages[FPage];
 end;
 
-procedure TFreePDF64PDFiumView.PaintPage;
+procedure TFreePDF64PDFiumView.PaintPage(APreservePage: Boolean);
 var
   Pass, CW, CH: Integer;
 begin
@@ -11292,7 +13218,7 @@ begin
   begin
     CW := FScroll.ClientWidth;
     CH := FScroll.ClientHeight;
-    LayoutAllPages;
+    LayoutAllPages(APreservePage);
     if (CW = FScroll.ClientWidth) and (CH = FScroll.ClientHeight) then Break;
   end;
 
@@ -11820,93 +13746,12 @@ var
   Img: TPDFiumImage;
 begin
   Result := False;
-  // Hover-Hints must also work while the edit toolbar remains active.
-  // Keep the original restrictions for opening/clicking hyperlinks.
+  // QuickInfos müssen auch bei aktiver Bearbeitungssymbolleiste funktionieren.
+  // Bestehende Einschränkungen beim Öffnen und Anklicken von Hyperlinks beibehalten.
   if ((FMarkMode and not AForHint) or FSelecting or
       (FCurrentStroke <> nil) or not (Sender is TPDFiumImage)) then Exit;
   Img := TPDFiumImage(Sender);
   Result := FCore.LinkAtPoint(Img.Tag, Img.Width, Img.Height, X, Y, ATarget);
-end;
-
-function EditPDFFormTextDialog(const ACaption: string;
-  var AValue: string; AMultiline: Boolean): Boolean;
-var
-  Dialog: TForm;
-  Editor: TMemo;
-  SingleEditor: TEdit;
-  OKButton, CancelButton: TButton;
-  OptionWidth, I: Integer;
-begin
-  Result := False;
-  Dialog := TForm.Create(nil);
-  try
-    Dialog.Caption := ACaption;
-    Dialog.Position := poScreenCenter;
-    Dialog.BorderStyle := bsDialog;
-    Dialog.ClientWidth := 480;
-    Dialog.ClientHeight := 270;
-    Dialog.Font.Name := 'Segoe UI';
-    Dialog.Font.Size := 9;
-
-    Editor := nil;
-    SingleEditor := nil;
-    if AMultiline then
-    begin
-      Editor := TMemo.Create(Dialog);
-      Editor.Parent := Dialog;
-      Editor.SetBounds(12, 12, Dialog.ClientWidth - 24,
-        Dialog.ClientHeight - 64);
-      Editor.Anchors := [akLeft, akTop, akRight, akBottom];
-      Editor.ScrollBars := ssVertical;
-      Editor.WordWrap := True;
-      Editor.Text := AValue;
-      Editor.TabOrder := 0;
-    end
-    else
-    begin
-      Dialog.ClientHeight := 104;
-      SingleEditor := TEdit.Create(Dialog);
-      SingleEditor.Parent := Dialog;
-      SingleEditor.SetBounds(12, 12, Dialog.ClientWidth - 24, 26);
-      SingleEditor.Anchors := [akLeft, akTop, akRight];
-      SingleEditor.Text := StringReplace(StringReplace(AValue,
-        #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
-      SingleEditor.TabOrder := 0;
-    end;
-
-    OKButton := TButton.Create(Dialog);
-    OKButton.Parent := Dialog;
-    OKButton.Caption := 'OK';
-    OKButton.ModalResult := mrOk;
-    OKButton.Default := True;
-    OKButton.SetBounds(Dialog.ClientWidth - 184,
-      Dialog.ClientHeight - 42, 80, 28);
-    OKButton.Anchors := [akRight, akBottom];
-
-    CancelButton := TButton.Create(Dialog);
-    CancelButton.Parent := Dialog;
-    CancelButton.Caption := 'Abbrechen';
-    CancelButton.ModalResult := mrCancel;
-    CancelButton.Cancel := True;
-    CancelButton.SetBounds(Dialog.ClientWidth - 96,
-      Dialog.ClientHeight - 42, 84, 28);
-    CancelButton.Anchors := [akRight, akBottom];
-
-    if AMultiline then
-      Dialog.ActiveControl := Editor
-    else
-      Dialog.ActiveControl := SingleEditor;
-    Result := Dialog.ShowModal = mrOk;
-    if Result then
-    begin
-      if AMultiline then
-        AValue := Editor.Text
-      else
-        AValue := SingleEditor.Text;
-    end;
-  finally
-    Dialog.Free;
-  end;
 end;
 
 // Doppelklick uebernimmt den markierten Dropdown-Eintrag.
@@ -11923,36 +13768,130 @@ end;
 procedure TFreePDF64PDFiumView.UpdateTextEditorHeight;
 var
   Measure: TBitmap;
-  NeededHeight: Integer;
+  NeededHeight, NeededWidth, SelPos, SelCount, ExtraWidth: Integer;
+  Margins: LRESULT;
 begin
   if FTextEditor = nil then Exit;
+  Margins := SendMessage(FTextEditor.Handle, EM_GETMARGINS, 0, 0);
+  ExtraWidth := FTextEditor.Width - FTextEditor.ClientWidth +
+    LoWord(Margins) + HiWord(Margins) + Max(2, MulDiv(2, CurrentPPI, 96));
   Measure := TBitmap.Create;
   try
     Measure.Canvas.Font.Assign(FTextEditor.Font);
-    // Zeichenhoehe plus DPI-abhaengiger Innenabstand des Eingabefeldes.
-    NeededHeight := Measure.Canvas.TextHeight('HgÄÜ') +
-      MulDiv(12, CurrentPPI, 96);
+    NeededHeight := Measure.Canvas.TextHeight('HgÄÜ') + MulDiv(3, CurrentPPI, 96);
+    NeededWidth := Max(MulDiv(16, CurrentPPI, 96),
+      Measure.Canvas.TextWidth(FTextEditor.Text) + ExtraWidth);
   finally
     Measure.Free;
   end;
-  if FTextEditor.Height < NeededHeight then
+  if (FTextEditor.Width <> NeededWidth) or (FTextEditor.Height <> NeededHeight) then
   begin
-    FTextEditor.Height := NeededHeight;
+    SelPos := FTextEditor.SelStart;
+    SelCount := FTextEditor.SelLength;
+    FTextEditor.SetBounds(FTextEditor.Left, FTextEditor.Top, NeededWidth, NeededHeight);
+    SendMessage(FTextEditor.Handle, EM_SETSEL, 0, 0);
+    SendMessage(FTextEditor.Handle, EM_SCROLLCARET, 0, 0);
+    SendMessage(FTextEditor.Handle, EM_SETSEL, SelPos, SelPos + SelCount);
+    SendMessage(FTextEditor.Handle, EM_SCROLLCARET, 0, 0);
     PositionTextResizeGrip;
   end;
+end;
+
+procedure TFreePDF64PDFiumView.TextEditorChange(Sender: TObject);
+begin
+  if FTextEditor <> nil then
+    PostMessage(Handle, WM_PDF_RESIZE_TEXT, WPARAM(FTextEditor.Handle), 0);
+end;
+
+procedure TFreePDF64PDFiumView.WMResizeTextEditor(var Message: TMessage);
+begin
+  if (FTextEditor <> nil) and FTextEditor.Enabled and
+     (WPARAM(FTextEditor.Handle) = Message.WParam) then
+    UpdateTextEditorHeight;
+end;
+
+procedure TFreePDF64PDFiumView.MoveTextEditor(ALeft, ATop: Integer);
+var
+  D: HDWP;
+  DX, DY: Integer;
+  R: TRect;
+  P: TWinControl;
+  procedure IncludeControl(C: TWinControl);
+  begin
+    if C <> nil then UnionRect(R, R, C.BoundsRect);
+  end;
+  procedure AddControl(C: TWinControl);
+  begin
+    if (C <> nil) and (D <> 0) then
+      D := DeferWindowPos(D, C.Handle, 0, C.Left + DX, C.Top + DY, 0, 0,
+        SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_NOREDRAW);
+  end;
+begin
+  if FTextEditor = nil then Exit;
+  DX := ALeft - FTextEditor.Left;
+  DY := ATop - FTextEditor.Top;
+  if (DX = 0) and (DY = 0) then Exit;
+  P := FTextEditor.Parent;
+  R := FTextEditor.BoundsRect;
+  IncludeControl(FTextMoveGrip);
+  IncludeControl(FTextResizeGrip);
+  IncludeControl(FTextOKButton);
+  if DX < 0 then Inc(R.Left, DX) else Inc(R.Right, DX);
+  if DY < 0 then Inc(R.Top, DY) else Inc(R.Bottom, DY);
+  D := BeginDeferWindowPos(4);
+  AddControl(FTextEditor);
+  AddControl(FTextMoveGrip);
+  AddControl(FTextResizeGrip);
+  AddControl(FTextOKButton);
+  if D <> 0 then
+  begin
+    if EndDeferWindowPos(D) then
+    begin
+      RedrawWindow(P.Handle, @R, 0, RDW_INVALIDATE or RDW_ALLCHILDREN or RDW_ERASE or RDW_UPDATENOW);
+      Exit;
+    end;
+  end;
+  FTextEditor.SetBounds(ALeft, ATop, FTextEditor.Width, FTextEditor.Height);
+  PositionTextResizeGrip;
+end;
+
+function TFreePDF64PDFiumView.RibbonFontStyle: TFontStyles;
+begin
+  if FLinkPlacement then Result := FLinkFontStyle
+  else Result := FTextInsertStyle;
 end;
 
 procedure TFreePDF64PDFiumView.TextStyleChange(Sender: TObject);
 var
   N: Integer;
+  LinkImg: TPDFiumImage;
+  PW, PH: Single;
 begin
   if TryStrToInt(Trim(FTextSizeSelect.Text), N) and (N >= 1) and (N <= 200) then
     FTextInsertSize := N;
+  if FLinkPlacement then
+  begin
+    FLinkFontName := FTextFontSelect.Text;
+    FLinkFontSize := FTextInsertSize;
+    LinkImg := PageImage(FLinkPlacementPage);
+    if LinkImg <> nil then
+    begin
+      SyncLinkPlacement(LinkImg);
+      FitLinkPlacement(LinkImg);
+      LinkImg.Invalidate;
+    end;
+  end;
   if FTextEditor <> nil then
   begin
     FTextEditor.Font.Name := FTextFontSelect.Text;
-    FTextEditor.Font.Size := FTextInsertSize;
+    if (FTextEditorImage <> nil) and (FCore <> nil) and
+       FCore.PageSize(FTextEditorPage, PW, PH) and (PW > 0) then
+      FTextEditor.Font.Height := -Max(1, Round(FTextInsertSize *
+        FTextEditorImage.Width / Double(PW)))
+    else
+      FTextEditor.Font.Size := FTextInsertSize;
     FTextEditor.Font.Color := FTextInsertColor;
+    FTextEditor.Font.Style := FTextInsertStyle;
     UpdateTextEditorHeight;
   end;
 end;
@@ -11961,6 +13900,7 @@ procedure TFreePDF64PDFiumView.TextColorClick(Sender: TObject);
 var
   Dialog: TColorDialog;
 begin
+  if FLinkMode or FLinkPlacement then Exit;
   Dialog := TColorDialog.Create(Self);
   try
     Dialog.Color := FTextInsertColor;
@@ -12021,12 +13961,16 @@ end;
 
 function TFreePDF64PDFiumView.CanRibbonUndo: Boolean;
 begin
+  if FInsertImageMode and (Length(FImageHistory) > 0) then
+    Exit(FImageHistoryIndex >= 0);
   // Gleiche Verfuegbarkeit wie die vorhandene Werkzeugleiste.
   Result := (FTextUndoButton <> nil) and FTextUndoButton.Enabled;
 end;
 
 function TFreePDF64PDFiumView.CanRibbonRedo: Boolean;
 begin
+  if FInsertImageMode and (Length(FImageHistory) > 0) then
+    Exit(FImageHistoryIndex + 1 < Length(FImageHistory));
   Result := (FTextRedoButton <> nil) and FTextRedoButton.Enabled;
 end;
 
@@ -12044,6 +13988,11 @@ begin
     FTextUndoButton.Enabled := ((FShapeSelect <> nil) and (FShapeSelect.ItemIndex = 6) and (FRedactionPreviews.Count > 0)) or (FMeasureMode and (FMeasureUndo.Count > 0)) or (FCore.Strokes.Count > 0) or FCore.CanUndoInsertedText or FCore.CanUndoNote or (FObjectEditMode and FCore.CanUndoObjectTransform);
   if FTextRedoButton <> nil then
     FTextRedoButton.Enabled := ((FShapeSelect <> nil) and (FShapeSelect.ItemIndex = 6) and (FRedactionRedo.Count > 0)) or (FMeasureMode and (FMeasureRedo.Count > 0)) or (FStrokeRedo.Count > 0) or FCore.CanRedoInsertedText or FCore.CanRedoNote or (FObjectEditMode and FCore.CanRedoObjectTransform);
+  if FInsertImageMode and (Length(FImageHistory) > 0) then
+  begin
+    if FTextUndoButton <> nil then FTextUndoButton.Enabled := FImageHistoryIndex >= 0;
+    if FTextRedoButton <> nil then FTextRedoButton.Enabled := FImageHistoryIndex + 1 < Length(FImageHistory);
+  end;
   if FRedactionFinalizeButton <> nil then
   begin
     // Den Orange-Zustand immer aus dem tatsaechlich aktiven Werkzeugmodus
@@ -12071,9 +14020,9 @@ begin
       PageImage(APageIndex).Width, PageImage(APageIndex).Height);
     DrawPageStrokes(APageIndex);
     PageImage(APageIndex).Invalidate;
-    // A synchronous repaint is required after the bitmap has been replaced:
-    // otherwise the object selection overlay can disappear until the next
-    // unrelated WM_PAINT message (e.g. moving the mouse or scrolling).
+    // Nach Austausch der Bitmap ist synchrones Neuzeichnen erforderlich:
+    // Sonst kann die Objektauswahl bis zur nächsten
+    // unabhängigen WM_PAINT-Nachricht verschwinden (z. B. bei Mausbewegung oder Scrollen).
     if FObjectEditMode and (FObjectSelectedPage = APageIndex) and
        (FObjectSelectedIndex >= 0) then
       PageImage(APageIndex).Repaint;
@@ -12114,6 +14063,15 @@ var
   Pg, Index: Integer;
   Action: TPDFMeasureAction;
 begin
+  if FInsertImageMode and (Length(FImageHistory) > 0) then
+  begin
+    if FImageHistoryIndex >= 0 then
+    begin
+      Dec(FImageHistoryIndex);
+      RestoreImagePlacement;
+    end;
+    Exit;
+  end;
   if FObjectEditMode and FCore.CanUndoObjectTransform then
   begin
     if FCore.UndoObjectTransform(Pg) then RefreshTextPage(Pg);
@@ -12148,7 +14106,7 @@ begin
     Exit;
   end;
 
-  if FTextEditor <> nil then FinishTextEditor(True);
+  if FTextEditor <> nil then FinishTextEditor(False);
   try
     if FCore.CanUndoNote then
     begin
@@ -12182,6 +14140,15 @@ var
   Pg, Index: Integer;
   Action: TPDFMeasureAction;
 begin
+  if FInsertImageMode and (Length(FImageHistory) > 0) then
+  begin
+    if FImageHistoryIndex + 1 < Length(FImageHistory) then
+    begin
+      Inc(FImageHistoryIndex);
+      RestoreImagePlacement;
+    end;
+    Exit;
+  end;
   if FObjectEditMode and FCore.CanRedoObjectTransform then
   begin
     if FCore.RedoObjectTransform(Pg) then RefreshTextPage(Pg);
@@ -12219,7 +14186,7 @@ begin
     Exit;
   end;
 
-  if FTextEditor <> nil then FinishTextEditor(True);
+  if FTextEditor <> nil then FinishTextEditor(False);
   try
     if FCore.CanRedoNote then
     begin
@@ -12261,7 +14228,7 @@ end;
 
 procedure TFreePDF64PDFiumView.HighlightClick(Sender: TObject);
 begin
-  if FTextEditor <> nil then FinishTextEditor(True);
+  if FTextEditor <> nil then FinishTextEditor(False);
   FHighlightMode := not FHighlightMode;
   Screen.Cursor := crDefault;
   if FHighlightMode then
@@ -12373,7 +14340,7 @@ end;
 
 procedure TFreePDF64PDFiumView.TextInsertClick(Sender: TObject);
 begin
-  if FTextEditor <> nil then FinishTextEditor(True);
+  if FTextEditor <> nil then FinishTextEditor(False);
   FTextInsertMode := not FTextInsertMode;
   if FTextInsertMode then
   begin
@@ -12404,6 +14371,11 @@ var
   LocalX, LocalY: Integer;
   PX, PY: Double;
   Img: TPDFiumImage;
+  DC: HDC;
+  OldFont: HGDIOBJ;
+  Metrics: TTextMetric;
+  EditRect: TRect;
+  Origin: TPoint;
 begin
   if FTextEditor = nil then Exit;
   // Position aus dem aktuellen Eingabefeld ableiten. Die PDF-Koordinaten
@@ -12412,9 +14384,24 @@ begin
   Img := FTextEditorImage;
   if Img <> nil then
   begin
-    LocalX := FTextEditor.Left - Img.Left + 3;
-    LocalY := FTextEditor.Top - Img.Top + 3 +
-      MulDiv(FTextInsertSize, Screen.PixelsPerInch, 72);
+    EditRect := FTextEditor.ClientRect;
+    SendMessage(FTextEditor.Handle, EM_GETRECT, 0, LPARAM(@EditRect));
+    Origin := FTextEditor.ClientToScreen(EditRect.TopLeft);
+    Origin := Img.ScreenToClient(Origin);
+    LocalX := Origin.X;
+    LocalY := Origin.Y;
+    DC := GetDC(FTextEditor.Handle);
+    if DC <> 0 then
+    try
+      OldFont := SelectObject(DC, FTextEditor.Font.Handle);
+      try
+        if GetTextMetrics(DC, Metrics) then Inc(LocalY, Metrics.tmAscent);
+      finally
+        SelectObject(DC, OldFont);
+      end;
+    finally
+      ReleaseDC(FTextEditor.Handle, DC);
+    end;
     if FCore.DevicePointToPage(FTextEditorPage, Img.Width, Img.Height,
       LocalX, LocalY, PX, PY) then
     begin
@@ -12424,8 +14411,11 @@ begin
   end;
   FTextDragging := False;
   FTextResizing := False;
+  FreeAndNil(FTextMoveGrip);
+  FreeAndNil(FTextOKButton);
   FreeAndNil(FTextResizeGrip);
   S := FTextEditor.Text;
+  FTextEditor.OnChange := nil;
   FTextEditor.OnKeyDown := nil;
   FreeAndNil(FTextEditor);
   FTextEditorImage := nil;
@@ -12433,7 +14423,7 @@ begin
   begin
     try
       FCore.InsertText(FTextEditorPage, FTextEditorX, FTextEditorY,
-        S, FTextInsertSize, FTextInsertColor, FTextFontSelect.Text);
+        S, FTextInsertSize, FTextInsertColor, FTextFontSelect.Text, 255, 0, FTextInsertStyle);
       // PaintPage fuehrt nur LayoutAllPages aus und zeichnet eine bereits
       // geladene Bitmap nicht zwingend neu. Die betroffene Seite direkt rendern.
       if (FTextEditorPage >= 0) and (FTextEditorPage < Length(FLoadedPages)) and
@@ -12482,27 +14472,32 @@ procedure TFreePDF64PDFiumView.TextEditorMouseDown(Sender: TObject;
   Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   // Strg + linke Maustaste: Eingabefeld verschieben; ohne Strg Text markieren.
-  if (Button = mbLeft) and (ssCtrl in Shift) and (FTextEditor <> nil) then
+  if (Button = mbLeft) and ((Sender = FTextMoveGrip) or (ssCtrl in Shift)) and
+    (FTextEditor <> nil) then
   begin
     FTextDragging := True;
     FTextDragStart := Mouse.CursorPos;
     FTextDragLeft := FTextEditor.Left;
     FTextDragTop := FTextEditor.Top;
+    if Sender = FTextMoveGrip then
+      Winapi.Windows.SetCapture(FTextMoveGrip.Handle);
   end;
 end;
 
 procedure TFreePDF64PDFiumView.TextEditorMouseMove(Sender: TObject;
   Shift: TShiftState; X, Y: Integer);
 begin
+  if FTextDragging and not (ssLeft in Shift) then
+    FTextDragging := False;
   if FTextDragging and (FTextEditor <> nil) then
   begin
+    if (FTextEditor.Left = FTextDragLeft + Mouse.CursorPos.X - FTextDragStart.X) and
+       (FTextEditor.Top = FTextDragTop + Mouse.CursorPos.Y - FTextDragStart.Y) then Exit;
     // Bildschirmkoordinaten bleiben beim Verschieben des Controls stabil.
     // X/Y aus OnMouseMove sind dagegen relativ zum sich bewegenden Edit.
-    FTextEditor.SetBounds(
+    MoveTextEditor(
       FTextDragLeft + Mouse.CursorPos.X - FTextDragStart.X,
-      FTextDragTop + Mouse.CursorPos.Y - FTextDragStart.Y,
-      FTextEditor.Width, FTextEditor.Height);
-    PositionTextResizeGrip;
+      FTextDragTop + Mouse.CursorPos.Y - FTextDragStart.Y);
   end;
 end;
 
@@ -12512,7 +14507,18 @@ begin
   if Button = mbLeft then
   begin
     FTextDragging := False;
+    if (FTextMoveGrip <> nil) and (Winapi.Windows.GetCapture = FTextMoveGrip.Handle) then
+      Winapi.Windows.ReleaseCapture;
+    if (Sender = FTextMoveGrip) and (FTextEditor <> nil) and FTextEditor.CanFocus then
+      FTextEditor.SetFocus;
   end;
+end;
+
+procedure TFreePDF64PDFiumView.TextOKClick(Sender: TObject);
+begin
+  if (FTextEditor = nil) or not FTextEditor.Enabled then Exit;
+  FTextEditor.Enabled := False;
+  PostMessage(Handle, WM_PDF_FINISH_TEXT, 1, 0);
 end;
 
 procedure TFreePDF64PDFiumView.PositionTextResizeGrip;
@@ -12521,6 +14527,13 @@ begin
   FTextResizeGrip.SetBounds(FTextEditor.Left + FTextEditor.Width - FTextResizeGrip.Width,
     FTextEditor.Top + FTextEditor.Height - FTextResizeGrip.Height,
     FTextResizeGrip.Width, FTextResizeGrip.Height);
+  if FTextMoveGrip <> nil then
+    FTextMoveGrip.SetBounds(FTextEditor.Left, FTextEditor.Top - FTextMoveGrip.Height,
+      FTextEditor.Width, FTextMoveGrip.Height);
+  if FTextOKButton <> nil then
+    FTextOKButton.SetBounds(FTextEditor.Left + FTextEditor.Width - FTextOKButton.Width,
+      FTextEditor.Top + FTextEditor.Height + MulDiv(2, CurrentPPI, 96),
+      FTextOKButton.Width, FTextOKButton.Height);
 end;
 
 procedure TFreePDF64PDFiumView.TextResizeMouseDown(Sender: TObject;
@@ -12539,8 +14552,8 @@ procedure TFreePDF64PDFiumView.TextResizeMouseMove(Sender: TObject;
 begin
   if not FTextResizing or (FTextEditor = nil) then Exit;
   FTextEditor.SetBounds(FTextEditor.Left, FTextEditor.Top,
-    Max(100, FTextResizeWidth + Mouse.CursorPos.X - FTextResizeStart.X),
-    Max(28, FTextResizeHeight + Mouse.CursorPos.Y - FTextResizeStart.Y));
+    Max(MulDiv(16, CurrentPPI, 96), FTextResizeWidth + Mouse.CursorPos.X - FTextResizeStart.X),
+    Max(MulDiv(12, CurrentPPI, 96), FTextResizeHeight + Mouse.CursorPos.Y - FTextResizeStart.Y));
   PositionTextResizeGrip;
 end;
 
@@ -12747,7 +14760,7 @@ end;
 procedure TFreePDF64PDFiumView.MeasureClick(Sender: TObject);
 begin
   // Einen noch offenen Texteingabe-Editor vor dem Moduswechsel schliessen.
-  if FTextEditor <> nil then FinishTextEditor(True);
+  if FTextEditor <> nil then FinishTextEditor(False);
   FMeasureMode := not FMeasureMode;
   CancelMeasurement;
   if FMeasureMode then
@@ -13017,6 +15030,44 @@ var
   ObjRect: TRect;
   NoteItem: TMenuItem;
 begin
+  if FLinkPlacement and (Sender is TPDFiumImage) and (Button<>mbMiddle) then
+  begin
+    Img := TPDFiumImage(Sender);
+    if Button=mbRight then CancelLinkPlacement
+    else if (Button=mbLeft) and (Img.Tag=FLinkPlacementPage) then
+    begin
+      SyncLinkPlacement(Img);
+      if PtInRect(LinkPlacementOK(Img),Point(X,Y)) then CommitLinkPlacement
+      else if PtInRect(FLinkPlacementRect,Point(X,Y)) then
+      begin
+        FLinkPlacementDragging := True;
+        FLinkPlacementOrigin := Point(X-FLinkPlacementRect.Left,Y-FLinkPlacementRect.Top);
+        Img.MouseCapture := True;
+        Img.Cursor := crSizeAll;
+        if FScroll.CanFocus then FScroll.SetFocus;
+      end;
+    end;
+    Exit;
+  end;
+
+  // Verschieben mit mittlerer Maustaste hat Vorrang vor dem ausgewählten Werkzeug.
+  if FDraggingPage then Exit;
+  if Button = mbMiddle then
+  begin
+    if not (Sender is TPDFiumImage) or (FCore = nil) then Exit;
+    if (ssLeft in Shift) or (ssRight in Shift) then Exit;
+    if (FScroll.HorzScrollBar.Range <= FScroll.ClientWidth) and
+       (FScroll.VertScrollBar.Range <= FScroll.ClientHeight) then Exit;
+    FDraggingPage := True;
+    FDragPageButton := mbMiddle;
+    FDragStartScreen := Mouse.CursorPos;
+    FDragStartHorz := FScroll.HorzScrollBar.Position;
+    FDragStartVert := FScroll.VertScrollBar.Position;
+    TPDFiumImage(Sender).MouseCapture := True;
+    TPDFiumImage(Sender).Cursor := PDFPanCursor(True);
+    Screen.Cursor := PDFPanCursor(True);
+    Exit;
+  end;
   if FObjectEditMode and (Sender is TPDFiumImage) then
   begin
     Img := TPDFiumImage(Sender);
@@ -13095,9 +15146,16 @@ begin
     end;
     if Button = mbLeft then
     begin
+      if FInsertImageMode and (Length(FImageHistory) > 0) and not FSignaturePlaced then Exit;
       if FSignaturePlaced then
       begin
         if Img.Tag <> FSignaturePreviewPage then Exit;
+        SyncImagePlacementSize;
+        if FInsertImageMode and PtInRect(PlacementOKRect(Img), Point(X,Y)) then
+        begin
+          CommitSignature;
+          Exit;
+        end;
         // Die Eckgriffe liegen teilweise AUSSERHALB des Rechtecks.
         // Daher immer zuerst die vier Griffe prüfen, erst danach den Innenbereich.
         FSignatureResizeCorner := 0;
@@ -13114,8 +15172,7 @@ begin
           FSignatureDragOrigin := Point(X,Y);
           FSignatureRectOrigin := FSignatureRect;
           FSignatureResizing := FSignatureResizeCorner <> 0;
-          FSignatureDragging := not FSignatureResizing and
-            (not FInsertImageMode or (ssCtrl in Shift));
+          FSignatureDragging := not FSignatureResizing;
           if FSignatureResizing then
           begin
             if FSignatureResizeCorner in [1, 4] then
@@ -13148,6 +15205,9 @@ begin
         FSignaturePreviewPage := Img.Tag;
         FSignaturePreviewVisible := True;
         FSignaturePlaced := True;
+        FSignaturePageWidth := Img.Width;
+        FSignaturePageHeight := Img.Height;
+        if FInsertImageMode then RecordImagePlacement;
         Img.Invalidate;
       end;
     end;
@@ -13398,12 +15458,16 @@ begin
       NoteItem.Caption := '-';
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := Tr('PDF davor einfügen ...');
+      NoteItem.Caption := ToolbarHint('Seite extrahieren...', 'Extract page...');
+      NoteItem.OnClick := ExtractSelectedThumbs;
+      FPageContextMenu.Items.Add(NoteItem);
+      NoteItem := TMenuItem.Create(FPageContextMenu);
+      NoteItem.Caption := Tr('PDF davor einfügen...');
       NoteItem.Tag := 0;
       NoteItem.OnClick := InsertPDFAtThumbnail;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := Tr('PDF danach einfügen ...');
+      NoteItem.Caption := Tr('PDF danach einfügen...');
       NoteItem.Tag := 1;
       NoteItem.OnClick := InsertPDFAtThumbnail;
       FPageContextMenu.Items.Add(NoteItem);
@@ -13411,19 +15475,31 @@ begin
       NoteItem.Caption := '-';
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Text einfügen ...', 'Insert text ...');
+      NoteItem.Caption := ToolbarHint('Persönliches Lesezeichen hinzufügen…', 'Add personal bookmark…');
+      NoteItem.Tag := Img.Tag;
+      NoteItem.OnClick := ContextBookmarkAdd;
+      FPageContextMenu.Items.Add(NoteItem);
+      NoteItem := TMenuItem.Create(FPageContextMenu);
+      NoteItem.Caption := ToolbarHint('Persönliche Lesezeichen anzeigen', 'Show personal bookmarks');
+      NoteItem.OnClick := ShowOwnBookmarks;
+      FPageContextMenu.Items.Add(NoteItem);
+      NoteItem := TMenuItem.Create(FPageContextMenu);
+      NoteItem.Caption := '-';
+      FPageContextMenu.Items.Add(NoteItem);
+      NoteItem := TMenuItem.Create(FPageContextMenu);
+      NoteItem.Caption := ToolbarHint('Text einfügen...', 'Insert text...');
       NoteItem.Checked := FTextInsertMode;
       NoteItem.Tag := 1;
       NoteItem.OnClick := PageContextToolClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Text hervorheben ...', 'Highlight text ...');
+      NoteItem.Caption := ToolbarHint('Text hervorheben...', 'Highlight text...');
       NoteItem.Checked := FHighlightMode;
       NoteItem.Tag := 2;
       NoteItem.OnClick := PageContextToolClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Kommentar hinzufügen ...', 'Add comment ...');
+      NoteItem.Caption := ToolbarHint('Kommentar hinzufügen...', 'Add comment...');
       NoteItem.Checked := FNoteMode;
       NoteItem.Enabled := CanModifyComments(False);
       NoteItem.Tag := 3;
@@ -13433,34 +15509,34 @@ begin
       NoteItem.Caption := '-';
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Hyperlink hinzufügen ...', 'Add hyperlink ...');
+      NoteItem.Caption := ToolbarHint('Hyperlink hinzufügen...', 'Add hyperlink...');
       NoteItem.OnClick := LinkMenuClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Unterschrift hinzufügen ...', 'Add signature ...');
+      NoteItem.Caption := ToolbarHint('Unterschrift hinzufügen...', 'Add signature...');
       NoteItem.OnClick := SignatureClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Bild einfügen ...', 'Insert image ...');
+      NoteItem.Caption := ToolbarHint('Bild einfügen...', 'Insert image...');
       NoteItem.OnClick := InsertImageClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := Tr('Bildwasserzeichen hinzufügen ...');
-      NoteItem.OnClick := ImageWatermarkClick;
+      NoteItem.Caption := Tr('Textwasserzeichen hinzufügen...');
+      NoteItem.OnClick := TextWatermarkClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := Tr('Textwasserzeichen hinzufügen ...');
-      NoteItem.OnClick := TextWatermarkClick;
+      NoteItem.Caption := Tr('Bildwasserzeichen hinzufügen...');
+      NoteItem.OnClick := ImageWatermarkClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
       NoteItem.Caption := '-';
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Hyperlinks verwalten ...', 'Manage hyperlinks ...');
+      NoteItem.Caption := ToolbarHint('Hyperlinks verwalten...', 'Manage hyperlinks...');
       NoteItem.OnClick := ManageLinksClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
-      NoteItem.Caption := ToolbarHint('Kommentare verwalten ...', 'Manage comments ...');
+      NoteItem.Caption := ToolbarHint('Kommentare verwalten...', 'Manage comments...');
       NoteItem.OnClick := ShowCommentOverviewMenuClick;
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
@@ -13492,8 +15568,12 @@ begin
   if (Button = mbLeft) and FTextInsertMode and (Sender is TPDFiumImage) and
      (FCore <> nil) and (FCore.PageCount > 0) then
   begin
-    // Direkt auf der PDF-Seite schreiben, ohne vorgeschalteten Dialog.
-    if FTextEditor <> nil then FinishTextEditor(True);
+    // Editor bis zur ausdrücklichen Bestätigung geöffnet halten.
+    if FTextEditor <> nil then
+    begin
+      if FTextEditor.CanFocus then FTextEditor.SetFocus;
+      Exit;
+    end;
     Img := TPDFiumImage(Sender);
     if not FCore.DevicePointToPage(Img.Tag, Img.Width, Img.Height, X, Y, PX, PY) then Exit;
     FTextEditorImage := Img;
@@ -13507,20 +15587,22 @@ begin
     FTextEditor.Font.Name := FTextFontSelect.Text;
     FTextEditor.Font.Size := FTextInsertSize;
     FTextEditor.Font.Color := FTextInsertColor;
+    FTextEditor.Font.Style := FTextInsertStyle;
     FTextEditor.SetBounds(Img.Left + X, Img.Top + Y - FTextEditor.Height + 4,
       Max(180, Min(400, Img.Width - X)), Max(28, FTextEditor.Height));
-    UpdateTextEditorHeight;
+    TextStyleChange(nil);
+    FTextEditor.OnChange := TextEditorChange;
     FTextEditor.OnKeyDown := TextEditorKeyDown;
     FTextEditor.OnMouseDown := TextEditorMouseDown;
     FTextEditor.OnMouseMove := TextEditorMouseMove;
     FTextEditor.OnMouseUp := TextEditorMouseUp;
-    FTextEditor.Hint := ToolbarHint('Enter: Text einfügen. Mit Strg+Klick an Position verschieben',
-      'Enter: Insert text. Move to position with Ctrl+click');
+    FTextEditor.Hint := ToolbarHint('OK oder Enter: Text übernehmen. ESC: Abbrechen. Oberen Rahmen ziehen: Verschieben',
+      'OK or Enter: Confirm text. Esc: Cancel. Drag top border to move');
     FTextEditor.ShowHint := True;
     FTextResizeGrip := TPanel.Create(Self);
     FTextResizeGrip.Parent := Img.Parent;
-    FTextResizeGrip.Width := 14;
-    FTextResizeGrip.Height := 14;
+    FTextResizeGrip.Width := Max(5, MulDiv(4, CurrentPPI, 96));
+    FTextResizeGrip.Height := FTextResizeGrip.Width;
     FTextResizeGrip.Caption := '◢';
     FTextResizeGrip.BevelOuter := bvNone;
     FTextResizeGrip.Cursor := crSizeNWSE;
@@ -13530,9 +15612,29 @@ begin
     FTextResizeGrip.OnMouseDown := TextResizeMouseDown;
     FTextResizeGrip.OnMouseMove := TextResizeMouseMove;
     FTextResizeGrip.OnMouseUp := TextResizeMouseUp;
+    FTextMoveGrip := TPanel.Create(Self);
+    FTextMoveGrip.Parent := Img.Parent;
+    FTextMoveGrip.Height := Max(3, MulDiv(3, CurrentPPI, 96));
+    FTextMoveGrip.BevelOuter := bvRaised;
+    FTextMoveGrip.Cursor := crSizeAll;
+    FTextMoveGrip.TabStop := False;
+    FTextMoveGrip.Hint := ToolbarHint('Ziehen: Text verschieben', 'Drag: move text');
+    FTextMoveGrip.ShowHint := True;
+    FTextMoveGrip.OnMouseDown := TextEditorMouseDown;
+    FTextMoveGrip.OnMouseMove := TextEditorMouseMove;
+    FTextMoveGrip.OnMouseUp := TextEditorMouseUp;
+    FTextOKButton := TButton.Create(Self);
+    FTextOKButton.Parent := Img.Parent;
+    FTextOKButton.Caption := 'OK';
+    FTextOKButton.Width := MulDiv(44, CurrentPPI, 96);
+    FTextOKButton.Height := MulDiv(24, CurrentPPI, 96);
+    FTextOKButton.TabStop := False;
+    FTextOKButton.OnClick := TextOKClick;
     PositionTextResizeGrip;
+    FTextOKButton.BringToFront;
     FTextEditor.BringToFront;
     FTextResizeGrip.BringToFront;
+    FTextMoveGrip.BringToFront;
     FTextEditor.SetFocus;
     Exit;
   end;
@@ -13565,7 +15667,7 @@ begin
   end;
   // Doppelklick direkt beim zweiten MouseDown behandeln. Bei TImage
   // wird OnDblClick nicht in allen Konstellationen ausgeloest.
-  if (ssDouble in Shift) and not FMarkMode and (Sender is TPDFiumImage) then
+  if (ssDouble in Shift) and not FHandToolActive and not FMarkMode and (Sender is TPDFiumImage) then
   begin
     ImageDblClick(Sender);
     Exit;
@@ -13591,7 +15693,7 @@ begin
       if FCore.FormWidgetRequired(Img.Tag, WidgetIndex) then
         Img.Hint := Img.Hint + ' ' + Tr('(Pflichtfeld)');
       Img.ShowHint := True;
-      // 3b.52: PDF-internen Schreibschutz respektieren. Ein gesperrtes
+      // PDF-internen Schreibschutz respektieren. Ein gesperrtes
       // Feld darf weder per Mausklick noch per Dialog veraendert werden.
       if FCore.FormWidgetReadOnly(Img.Tag, WidgetIndex) then
       begin
@@ -13599,7 +15701,7 @@ begin
           mtInformation, [mbOK], 0);
         Exit;
       end;
-      // Patch 3b.6: Keine Optionsabfrage mit nil-Formhandle.
+      // Keine Optionsabfrage mit nil-Formhandle.
       // Diese lieferte fuer die verwendete PDFium-Version keine
       // verlaessliche Dropdown-Typunterscheidung und fuehrte zu
       // fehlenden Werten. Bis zur echten FormFill-Integration wird
@@ -13630,7 +15732,7 @@ begin
               Format(' (%d)', [Options.Count]);
             OptionDlg.Position := poScreenCenter;
             OptionDlg.BorderStyle := bsDialog;
-            // Patch 25m: Alle Dialogabmessungen einheitlich anhand der
+            // Alle Dialogabmessungen einheitlich anhand der
             // aktuellen Monitor-DPI berechnen. Keine gemischten 96-DPI-
             // Pixelwerte mehr (4K/250 %: Buttons und Status ueberlappten).
             OptionDlg.Scaled := False;
@@ -13668,7 +15770,7 @@ begin
             SearchEdit.Parent := OptionDlg;
             SearchEdit.Font.Assign(OptionDlg.Font);
             SearchEdit.SetBounds(Margin, Margin, ContentWidth, SearchHeight);
-            SearchEdit.TextHint := Tr('Eintrag suchen ...');
+            SearchEdit.TextHint := Tr('Eintrag suchen...');
             OptionList.SetBounds(Margin, Margin + SearchHeight + Gap,
               ContentWidth, ListHeight);
             OptionList.Items.Assign(Options);
@@ -13786,12 +15888,13 @@ begin
     if (FScroll.HorzScrollBar.Range <= FScroll.ClientWidth) and
        (FScroll.VertScrollBar.Range <= FScroll.ClientHeight) then Exit;
     FDraggingPage := True;
+    FDragPageButton := mbLeft;
     FDragStartScreen := Mouse.CursorPos;
     FDragStartHorz := FScroll.HorzScrollBar.Position;
     FDragStartVert := FScroll.VertScrollBar.Position;
     TPDFiumImage(Sender).MouseCapture := True;
-    TPDFiumImage(Sender).Cursor := crSizeAll;
-    Screen.Cursor := crSizeAll;
+    TPDFiumImage(Sender).Cursor := PDFPanCursor(True);
+    Screen.Cursor := PDFPanCursor(True);
     Exit;
   end;
   // Ein einfacher Klick ausserhalb der bestehenden Textauswahl hebt sie auf.
@@ -13824,11 +15927,12 @@ begin
       (FScroll.VertScrollBar.Range > FScroll.ClientHeight)) then
   begin
     FDraggingPage := True;
+    FDragPageButton := mbLeft;
     FDragStartScreen := Mouse.CursorPos;
     FDragStartHorz := FScroll.HorzScrollBar.Position;
     FDragStartVert := FScroll.VertScrollBar.Position;
     TPDFiumImage(Sender).MouseCapture := True;
-    TPDFiumImage(Sender).Cursor := crHandPoint;
+    TPDFiumImage(Sender).Cursor := PDFPanCursor(True);
     Exit;
   end;
   if not FMarkMode then
@@ -13964,7 +16068,61 @@ var
   PageX, PageY: Double;
   NewCursor: TCursor;
   GripTolerance: Integer;
+  OldHorz, OldVert: Integer;
 begin
+  if FLinkPlacement and not FDraggingPage and (Sender is TPDFiumImage) then
+  begin
+    ObjImg := TPDFiumImage(Sender);
+    if ObjImg.Tag=FLinkPlacementPage then
+    begin
+      SyncLinkPlacement(ObjImg);
+      if FLinkPlacementDragging then
+      begin
+        var NX := EnsureRange(X-FLinkPlacementOrigin.X,0,Max(0,ObjImg.Width-FLinkPlacementRect.Width));
+        var NY := EnsureRange(Y-FLinkPlacementOrigin.Y,0,Max(0,ObjImg.Height-FLinkPlacementRect.Height));
+        if (NX<>FLinkPlacementRect.Left) or (NY<>FLinkPlacementRect.Top) then
+        begin
+          OffsetRect(FLinkPlacementRect,NX-FLinkPlacementRect.Left,NY-FLinkPlacementRect.Top);
+          ObjImg.Invalidate;
+        end;
+      end;
+      if FLinkPlacementDragging or PtInRect(FLinkPlacementRect,Point(X,Y)) then ObjImg.Cursor := crSizeAll
+      else if PtInRect(LinkPlacementOK(ObjImg),Point(X,Y)) then ObjImg.Cursor := crHandPoint
+      else ObjImg.Cursor := crDefault;
+    end;
+    Exit;
+  end;
+  if FDraggingPage then
+  begin
+    if ((FDragPageButton = mbLeft) and not (ssLeft in Shift)) or
+       ((FDragPageButton = mbMiddle) and not (ssMiddle in Shift)) then
+    begin
+      FDraggingPage := False;
+      TPDFiumImage(Sender).MouseCapture := False;
+      if FHandToolActive then TPDFiumImage(Sender).Cursor := PDFPanCursor(False)
+      else TPDFiumImage(Sender).Cursor := crDefault;
+      Screen.Cursor := crDefault;
+      Exit;
+    end;
+    CurrentScreen := Mouse.CursorPos;
+    OldHorz := FScroll.HorzScrollBar.Position;
+    OldVert := FScroll.VertScrollBar.Position;
+    FScroll.HorzScrollBar.Position := Max(0,
+      FDragStartHorz - (CurrentScreen.X - FDragStartScreen.X));
+    FScroll.VertScrollBar.Position := Max(0,
+      FDragStartVert - (CurrentScreen.Y - FDragStartScreen.Y));
+    if (OldHorz <> FScroll.HorzScrollBar.Position) or
+       (OldVert <> FScroll.VertScrollBar.Position) then
+      // Scrollkopien nicht stehen lassen; gepuffert neu zeichnen.
+      RedrawWindow(FScroll.Handle, nil, 0,
+        RDW_INVALIDATE or RDW_ERASE or RDW_ALLCHILDREN);
+    FLastScrollTick := GetTickCount64;
+    FScrollRenderPending := True;
+    FRenderPending := True;
+    TPDFiumImage(Sender).Cursor := PDFPanCursor(True);
+    Screen.Cursor := PDFPanCursor(True);
+    Exit;
+  end;
   if FObjectEditMode and (Sender is TPDFiumImage) then
   begin
     ObjImg := TPDFiumImage(Sender);
@@ -14016,12 +16174,16 @@ begin
   end;
   if FSignatureMode then
   begin
+    if FInsertImageMode and (Length(FImageHistory) > 0) and not FSignaturePlaced then Exit;
     if Sender is TPDFiumImage then
     begin
       var SigImg := TPDFiumImage(Sender);
+      var OldRect := FSignatureRect;
+      var WasPlaced := FSignaturePlaced;
       if FSignaturePlaced then
       begin
         if SigImg.Tag <> FSignaturePreviewPage then Exit;
+        SyncImagePlacementSize;
         // Cursor bereits beim Ueberfahren der vier Skalierungsgriffe anzeigen.
         // Waehrend des Ziehens bleibt die Richtung des aktiven Griffs erhalten.
         if FSignatureResizing then
@@ -14108,7 +16270,8 @@ begin
       // gesetzt. Ohne diese Aktualisierung verdeckt der globale
       // Mauszeiger die lokalen Resize-/Move-Cursor des PDF-Bildes.
       Screen.Cursor := SigImg.Cursor;
-      SigImg.Invalidate;
+      if not WasPlaced or not EqualRect(OldRect, FSignatureRect) then
+        SigImg.Invalidate;
     end;
     Exit;
   end;
@@ -14141,8 +16304,8 @@ begin
   if FHandToolActive and (Sender is TPDFiumImage) and
      not FDraggingPage then
   begin
-    TPDFiumImage(Sender).Cursor := crHandPoint;
-    Screen.Cursor := crHandPoint;
+    TPDFiumImage(Sender).Cursor := PDFPanCursor(False);
+    Screen.Cursor := crDefault;
     Exit;
   end;
   if FLinkMovePending and (Sender is TPDFiumImage) then
@@ -14174,20 +16337,7 @@ begin
     // MouseMove loeschen: sonst wird der Hint bei stillstehender Maus
     // nie lange genug angezeigt.
   end;
-  if FDraggingPage then
-  begin
-    if not (ssLeft in Shift) then Exit;
-    CurrentScreen := Mouse.CursorPos;
-    FScroll.HorzScrollBar.Position := Max(0,
-      FDragStartHorz - (CurrentScreen.X - FDragStartScreen.X));
-    FScroll.VertScrollBar.Position := Max(0,
-      FDragStartVert - (CurrentScreen.Y - FDragStartScreen.Y));
-    FLastScrollPosition := FScroll.VertScrollBar.Position;
-    FScrollRenderPending := True;
-    TPDFiumImage(Sender).Cursor := crSizeAll;
-    Screen.Cursor := crSizeAll;
-    Exit;
-  end;
+
   if FHighlightAreaDragging then
   begin
     if (Sender is TPDFiumImage) and
@@ -14290,6 +16440,27 @@ var
   TextX, TextY, TextWidth: Double;
   LinkTextBounds: TPDFInkRect;
 begin
+  if FLinkPlacement and not FDraggingPage and (Sender is TPDFiumImage) then
+  begin
+    if Button=mbLeft then
+    begin
+      FLinkPlacementDragging := False;
+      TPDFiumImage(Sender).MouseCapture := False;
+    end;
+    Exit;
+  end;
+  if FDraggingPage then
+  begin
+    if Button <> FDragPageButton then Exit;
+    FDraggingPage := False;
+    TPDFiumImage(Sender).MouseCapture := False;
+    if FHandToolActive then
+      TPDFiumImage(Sender).Cursor := PDFPanCursor(False)
+    else
+      TPDFiumImage(Sender).Cursor := crDefault;
+    Screen.Cursor := crDefault;
+    Exit;
+  end;
   if FObjectEditMode and (Sender is TPDFiumImage) then
   begin
     if (Button = mbLeft) and (FObjectDragging or FObjectScaling or FObjectRotating) then
@@ -14304,14 +16475,16 @@ begin
       TPDFiumImage(Sender).MouseCapture := False;
       TPDFiumImage(Sender).Cursor := crDefault;
       Screen.Cursor := crDefault;
-      // Keep the selected object highlighted after mouse release.
-      // RefreshTextPage may have replaced the underlying page bitmap.
+      // Ausgewähltes Objekt nach Loslassen der Maus weiterhin markieren.
+      // RefreshTextPage kann die zugrunde liegende Seitenbitmap ersetzt haben.
       ObjectSelectionRedraw;
     end;
     Exit;
   end;
   if FSignatureMode and (Sender is TPDFiumImage) then
   begin
+    if FInsertImageMode and (FSignatureDragging or FSignatureResizing) then
+      RecordImagePlacement;
     FSignatureDragging := False;
     FSignatureResizing := False;
     FSignatureResizeCorner := 0;
@@ -14414,17 +16587,7 @@ begin
     end;
     Exit;
   end;
-  if FDraggingPage then
-  begin
-    FDraggingPage := False;
-    TPDFiumImage(Sender).MouseCapture := False;
-    if FHandToolActive then
-      TPDFiumImage(Sender).Cursor := crHandPoint
-    else
-      TPDFiumImage(Sender).Cursor := crDefault;
-    Screen.Cursor := TPDFiumImage(Sender).Cursor;
-    Exit;
-  end;
+
   // Die Schwärzungswerkzeuge nutzen den flüssigen Auswahlrahmen nur
   // während des Ziehens. Die eigentliche Schwärzung erfolgt weiter unten.
   if FHighlightAreaDragging and (FCurrentStroke <> nil) and
@@ -14457,7 +16620,8 @@ begin
             LinkCaption := '';
             LinkURL := 'https://';
             if AskHyperlinkDetails(Self, PDFLanguage = 'en',
-              LinkCaption, LinkURL) then
+              LinkCaption, LinkURL, FLinkFontName, FLinkFontSize,
+              FLinkFontColor, FLinkFontStyle, FTextFontSelect, FTextSizeSelect) then
             begin
               if (Pos('@', LinkURL) > 0) and (Pos(':', LinkURL) = 0) then
                 LinkURL := 'mailto:' + LinkURL;
@@ -14465,36 +16629,25 @@ begin
                  (Pos('http://', LowerCase(LinkURL)) = 1) or
                  (Pos('mailto:', LowerCase(LinkURL)) = 1) then
               begin
-                TextX := Min(AX1, AX2) + 2;
-                TextY := Min(AY1, AY2) + 4;
-                TextWidth := Max(2, Abs(AX2 - AX1) - 4);
-                // Linkbereich an den tatsächlichen PDFium-Textgrenzen ausrichten,
-                // nicht an der mit der Maus aufgezogenen Auswahl.
-                if FCore.InsertVisibleLinkText(Pg, TextX, TextY, TextWidth,
-                     LinkCaption, LinkTextBounds) and
-                   FCore.AddURILink(Pg, LinkTextBounds.Left - 1,
-                     LinkTextBounds.Bottom - 2, LinkTextBounds.Right + 1,
-                     LinkTextBounds.Top + 2, LinkURL) then
-                  begin
-                    RefreshTextPage(Pg);
-                    // Der neue Link ist bereits in der PDFium-Sitzung vorhanden.
-                    // Beim naechsten MouseMove muss sein Hint ohne Speichern
-                    // oder erneutes Oeffnen sofort erscheinen.
-                    if Sender is TPDFiumImage then
-                    begin
-                      Application.CancelHint;
-                      TPDFiumImage(Sender).Hint := '';
-                      TPDFiumImage(Sender).ShowHint := False;
-                    end;
-                    if not FEditVisible then
-                    begin
-                      ToggleEditBar(nil);
-                      FMarkMode := False;
-                    end;
-                  end
-                else
-                  PDFModernMessageDlg(ToolbarHint('Hyperlink konnte nicht eingefügt werden.',
-                    'Could not insert hyperlink.'), mtError, [mbOK], 0);
+                FLinkPlacementPage := Pg;
+                FLinkPlacementRect := Rect(Min(FHighlightAreaStartX,X),Min(FHighlightAreaStartY,Y),
+                  Max(FHighlightAreaStartX,X),Max(FHighlightAreaStartY,Y));
+                FLinkPlacementSize := Point(TPDFiumImage(Sender).Width,TPDFiumImage(Sender).Height);
+                FLinkPlacementCaption := LinkCaption;
+                FLinkFontStyle := FTextInsertStyle + [fsUnderline];
+                FLinkPlacementURL := LinkURL;
+                FitLinkPlacement(TPDFiumImage(Sender));
+                if not FEditVisible then ToggleEditBar(nil);
+                FMarkMode := False;
+                FTextFontSelect.ItemIndex := FTextFontSelect.Items.IndexOf(FLinkFontName);
+                FTextSizeSelect.Text := IntToStr(FLinkFontSize);
+                FLinkPlacement := True;
+                FLinkFontColor := clBlue;
+                FTextColorSwatch.Color := clBlue;
+                FTextColorButton.Enabled := False;
+                FTextColorSwatch.Enabled := False;
+                TPDFiumImage(Sender).Invalidate;
+                if FScroll.CanFocus then FScroll.SetFocus;
               end
               else
                 PDFModernMessageDlg(ToolbarHint('Bitte http://, https:// oder eine E-Mail-Adresse eingeben.',
@@ -14685,16 +16838,52 @@ var
   Box: TPDFInkRect;
   M: TPDFTextMatch;
   X1, Y1, X2, Y2, W, H: Integer;
-  R: TRect;
+  R, Part: TRect;
+  HasRect: Boolean;
+  Padding, FrameWidth: Integer;
   Overlay: TBitmap;
   Blend: TBlendFunction;
   IsCurrent: Boolean;
+  procedure PaintMatchRect(const ARect: TRect);
+  var
+    Bounds: TRect;
+    TextHeight, Margin: Integer;
+  begin
+    Bounds := ARect;
+    TextHeight := Max(1, ARect.Bottom - ARect.Top);
+    Margin := Max(Padding, Max(FrameWidth + 1, TextHeight div 12));
+    InflateRect(Bounds, Margin, Margin);
+    // Optischer Ausgleich des unteren Schriftmetrikbereichs.
+    Dec(Bounds.Top, TextHeight div 12);
+    OffsetRect(Bounds, 0, -Max(1, TextHeight div 24));
+    Bounds.Left := Max(0, Bounds.Left);
+    Bounds.Top := Max(0, Bounds.Top);
+    Bounds.Right := Min(Img.Width, Bounds.Right);
+    Bounds.Bottom := Min(Img.Height, Bounds.Bottom);
+    if (Bounds.Right <= Bounds.Left) or (Bounds.Bottom <= Bounds.Top) then Exit;
+    Winapi.Windows.AlphaBlend(Img.Picture.Bitmap.Canvas.Handle,
+      Bounds.Left, Bounds.Top, Bounds.Right - Bounds.Left,
+      Bounds.Bottom - Bounds.Top, Overlay.Canvas.Handle, 0, 0, 1, 1, Blend);
+    // Füllung und Außenrahmen verwenden exakt dieselben Grenzen.
+    Img.Picture.Bitmap.Canvas.Brush.Style := bsClear;
+    Img.Picture.Bitmap.Canvas.Pen.Style := psSolid;
+    if IsCurrent then
+      Img.Picture.Bitmap.Canvas.Pen.Color := RGB(170, 80, 0)
+    else
+      Img.Picture.Bitmap.Canvas.Pen.Color := RGB(150, 125, 0);
+    Img.Picture.Bitmap.Canvas.Pen.Width := FrameWidth;
+    Img.Picture.Bitmap.Canvas.Rectangle(Bounds);
+    Img.Picture.Bitmap.Canvas.Pen.Width := 1;
+    Img.Picture.Bitmap.Canvas.Brush.Style := bsSolid;
+  end;
 begin
   if (FFindTerm = '') or (APage < 0) then Exit;
   Img := PageImage(APage);
   if (Img = nil) or Img.Picture.Bitmap.Empty then Exit;
   Matches := FSearchMatches;
   if Length(Matches) = 0 then Exit;
+  Padding := Max(1, MulDiv(1, CurrentPPI, 96));
+  FrameWidth := Max(1, MulDiv(1, CurrentPPI, 96));
   Overlay := TBitmap.Create;
   try
     Overlay.PixelFormat := pf24bit;
@@ -14711,7 +16900,7 @@ begin
       if IsCurrent then
       begin
         Overlay.Canvas.Pixels[0, 0] := RGB(255, 150, 35);
-        Blend.SourceConstantAlpha := 145;
+        Blend.SourceConstantAlpha := 105;
       end
       else
       begin
@@ -14719,33 +16908,35 @@ begin
         Blend.SourceConstantAlpha := 110;
       end;
       Boxes := FCore.MatchCharRects(APage, M.CharIndex, M.CharCount);
+      HasRect := False;
       for Box in Boxes do
       begin
         if not FCore.PagePointToDevice(APage, Img.Width, Img.Height,
           Box.Left, Box.Top, X1, Y1) then Continue;
         if not FCore.PagePointToDevice(APage, Img.Width, Img.Height,
           Box.Right, Box.Bottom, X2, Y2) then Continue;
-        R := Rect(Min(X1, X2), Min(Y1, Y2), Max(X1, X2), Max(Y1, Y2));
-        W := R.Right - R.Left;
-        H := R.Bottom - R.Top;
+        Part := Rect(Min(X1, X2), Min(Y1, Y2), Max(X1, X2), Max(Y1, Y2));
+        W := Part.Right - Part.Left;
+        H := Part.Bottom - Part.Top;
         if (W <= 0) or (H <= 0) then Continue;
-        Winapi.Windows.AlphaBlend(Img.Picture.Bitmap.Canvas.Handle,
-          R.Left, R.Top, W, H, Overlay.Canvas.Handle,
-          0, 0, 1, 1, Blend);
-        // Alle Fundstellen erhalten einen gut sichtbaren Rahmen mit Abstand.
-        // Der aktuelle Treffer bleibt orange, alle weiteren gelb umrandet.
-        Img.Picture.Bitmap.Canvas.Brush.Style := bsClear;
-        Img.Picture.Bitmap.Canvas.Pen.Style := psSolid;
-        if IsCurrent then
-          Img.Picture.Bitmap.Canvas.Pen.Color := RGB(210, 95, 0)
+        if not HasRect then
+        begin
+          R := Part;
+          HasRect := True;
+        end
+        // Benachbarte Teilrechtecke derselben Textzeile zusammenfassen.
+        else if (Min(R.Bottom, Part.Bottom) - Max(R.Top, Part.Top) >=
+                 Max(1, Min(R.Bottom - R.Top, H) * 2 div 3)) and
+                (Max(R.Left, Part.Left) - Min(R.Right, Part.Right) <=
+                 Max(Padding, Min(R.Bottom - R.Top, H) div 3)) then
+          UnionRect(R, R, Part)
         else
-          Img.Picture.Bitmap.Canvas.Pen.Color := RGB(180, 140, 0);
-        Img.Picture.Bitmap.Canvas.Pen.Width := 2;
-        Img.Picture.Bitmap.Canvas.Rectangle(
-          Max(0, R.Left - 3), Max(0, R.Top - 3),
-          Min(Img.Width, R.Right + 3), Min(Img.Height, R.Bottom + 3));
-        Img.Picture.Bitmap.Canvas.Brush.Style := bsSolid;
+        begin
+          PaintMatchRect(R);
+          R := Part;
+        end;
       end;
+      if HasRect then PaintMatchRect(R);
     end;
   finally
     Overlay.Free;
@@ -15247,7 +17438,7 @@ begin
     BtnExport := TPDFDesignButton.Create(D);
     BtnExport.Parent := BottomPanel;
     D.ExportButton := BtnExport;
-    BtnExport.Caption := ToolbarHint('Exportieren ...', 'Export ...');
+    BtnExport.Caption := ToolbarHint('Exportieren...', 'Export...');
     BtnExport.OnClick := D.ExportSelectedClick;
     BtnClose := TPDFDesignButton.Create(D);
     BtnClose.Parent := BottomPanel;
@@ -15605,10 +17796,11 @@ begin
   finally
     Missing.Free;
   end;
-  // Save into the same directory so the final replacement stays on one volume.
+  // Im selben Verzeichnis speichern, damit der abschließende Austausch auf demselben Laufwerk erfolgt.
   TempFile := ChangeFileExt(SourceFile, '.freepdf64-saving-' +
     IntToHex(GetTickCount, 8) + '.tmp');
   try
+    CommitPendingImageForSave;
     if FMeasureRects.Count > 0 then
     begin
       SetLength(Measurements, FMeasureRects.Count);
@@ -15632,7 +17824,7 @@ begin
     if not FileExists(TempFile) then
       raise EPDFiumViewer.Create('Temporäre PDF-Datei ist leer.');
     TargetPage := FPage;
-    // PDFium holds the source open. Release it before the atomic rename.
+    // PDFium hält die Quelle geöffnet. Vor dem atomaren Umbenennen freigeben.
     FCore.CloseFile;
     if not MoveFileEx(PChar(TempFile), PChar(SourceFile),
       MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
@@ -15664,7 +17856,7 @@ begin
       PDFModernMessageDlg(Tr('Speichern fehlgeschlagen: ') + E.Message,
         mtError, [mbOK], 0);
   end;
-  // Never delete a recovery copy when replacing the original failed.
+  // Wiederherstellungskopie bei fehlgeschlagenem Austausch des Originals nicht löschen.
 end;
 
 procedure TFreePDF64PDFiumView.SaveClick(Sender: TObject);
@@ -15680,7 +17872,7 @@ begin
   FinishInlineFormEdit(True);
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
 
-  // 3b.63: Pflichtfelder bei JEDEM Speichern pruefen, auch wenn
+  // Pflichtfelder bei JEDEM Speichern pruefen, auch wenn
   // das geoeffnete Dokument noch nicht bearbeitet wurde.
   // F7 verwendet dieselbe ListEmptyRequiredFields-Pruefung.
   // FCore.Modified ist nur fuer die Entscheidung SaveAs/CopyFile relevant.
@@ -15732,6 +17924,7 @@ begin
       try
         if SameText(ExpandFileName(D.FileName), ExpandFileName(FCore.FileName)) then
           raise EPDFiumViewer.Create('Bitte einen anderen Dateinamen wählen.');
+        CommitPendingImageForSave;
         if FMeasureRects.Count > 0 then
         begin
           SetLength(Measurements, FMeasureRects.Count);
@@ -15766,24 +17959,31 @@ end;
 function TFreePDF64PDFiumView.HasUnsavedChanges: Boolean;
 begin
   Result := (FCore <> nil) and (FCore.Modified or FMeasureDirty or
+    (FInsertImageMode and FSignaturePlaced) or
     ((FMeasureRects <> nil) and (FMeasureRects.Count > 0)));
 end;
 
 function TFreePDF64PDFiumView.ActiveRibbonToolCommand: Integer;
 begin
   Result := 0;
-  // A single active tool owns the orange state. The next tool activation
-  // replaces the previous command instead of accumulating highlighted buttons.
+  // Nur ein aktives Werkzeug ist orange markiert. Das nächste Werkzeug
+  // ersetzt den bisherigen Befehl, statt weitere Schaltflächen zu markieren.
   if FObjectEditMode then Result := 229
   else if FMeasureMode then Result := 145
   else if FHighlightMode then Result := 124
   else if FTextInsertMode then Result := 123
   else if FNoteMode then Result := 126
-  else if FSignatureMode then Result := 134
-  else if FEditVisible and (FShapeSelect <> nil) then
+  else if FSignatureMode then
+  begin
+    if FInsertImageMode then Result := 133 else Result := 134;
+  end
+  else if FLinkMode or FLinkPlacement then Result := 135
+  else if FEditVisible and FMarkMode and (FShapeSelect <> nil) then
   begin
     if FShapeSelect.ItemIndex = 5 then Result := 184
-    else if FShapeSelect.ItemIndex = 6 then Result := 146;
+    else if FShapeSelect.ItemIndex = 6 then Result := 146
+    else if FMarkMode and (FShapeSelect.ItemIndex in [0..3]) then
+      Result := 168 + FShapeSelect.ItemIndex;
   end;
 end;
 
@@ -15875,15 +18075,15 @@ end;
 
 procedure TFreePDF64PDFiumView.ApplySavedThumbnailsAfterLoad;
 begin
-  // The PDF is loaded asynchronously, especially when started by FreePDF64.
-  // Reapply the shared preference only in normal mode; never override
-  // independently controlled thumbnail panels in split view.
+  // Die PDF wird asynchron geladen, insbesondere beim Start über FreePDF64.
+  // Die gemeinsame Einstellung nur im Normalmodus erneut anwenden;
+  // die getrennt gesteuerten Miniaturleisten der Zweifensteransicht nicht überschreiben.
   LoadGlobalThumbnails;
   if GThumbnailSplitMode then
   begin
-    // Loading/restoring a PDF may reopen its sidebar after split mode
-    // has already hidden it. Never import the global thumbnail preference
-    // into either split pane during the asynchronous first load.
+    // Beim Laden oder Wiederherstellen einer PDF kann die Seitenleiste erneut erscheinen,
+    // obwohl sie in der Zweifensteransicht bereits ausgeblendet wurde.
+    // Beim asynchronen Erstladen dort keine globale Miniatureinstellung übernehmen.
     SetPageThumbnailsVisible(False);
   end
   else

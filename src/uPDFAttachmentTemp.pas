@@ -24,7 +24,7 @@ var
 begin
   I := TempFiles.IndexOf(AFileName);
   if I < 0 then Exit;
-  // Nur Dateien loeschen, die dieser Prozess selbst extrahiert hat.
+  // Nur eigene temporäre Extraktionsdateien löschen.
   if not FileExists(AFileName) or SysUtils.DeleteFile(AFileName) then
     TempFiles.Delete(I);
 end;

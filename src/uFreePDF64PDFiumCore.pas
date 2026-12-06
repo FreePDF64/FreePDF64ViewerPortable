@@ -76,6 +76,9 @@ type
     PixelWidth: Cardinal;
     PixelHeight: Cardinal;
     OriginalJPEG: Boolean;
+    InspectorDpiX, InspectorDpiY: Single;
+    InspectorColorSpace: Integer;
+    InspectorObjectPath: string;
   end;
   TPDFMeasureAnnotation = record
     PageIndex: Integer;
@@ -88,6 +91,8 @@ type
   TPDFObjectEditSummary = record
     TextCount, PathCount, ImageCount, OtherCount: Int64;
     EditableCount, UncertainCount: Int64;
+    NestedTextCount, NestedPathCount, NestedImageCount: Int64;
+    NestedIncomplete: Boolean;
     ScannedPages: Integer;
     Complete: Boolean;
   end;
@@ -264,11 +269,12 @@ type
     function HighlightArea(APageIndex: Integer; AX1, AY1, AX2, AY2: Double; AColor: TColor): Boolean;
     procedure InsertText(APageIndex: Integer; AX, AY: Double;
       const AText: string; AFontSize: Double; AColor: TColor; const AFontName: string = 'Arial';
-      AAlpha: Byte = 255; AAngleDegrees: Double = 0);
+      AAlpha: Byte = 255; AAngleDegrees: Double = 0; AStyle: TFontStyles = []);
     procedure AddTextWatermark(const AText: string; AAllPages: Boolean;
       ACurrentPage: Integer; AFontSize: Double; AAlpha: Byte; AAngleDegrees: Double);
     function InsertVisibleLinkText(APageIndex: Integer; AX, AY, AWidth: Double;
-      const AText: string; out ATextBounds: TPDFInkRect): Boolean;
+      const AText: string; out ATextBounds: TPDFInkRect;
+      const AFontName: string; AFontSize: Integer; AColor: TColor; AStyle: TFontStyles): Boolean;
     function AddURILink(APageIndex: Integer; AX1, AY1, AX2, AY2: Double;
       const AURI: string): Boolean;
     function GetManagedLinks: TArray<TPDFManagedLink>;
@@ -310,7 +316,7 @@ type
     function RedoNote(out APageIndex: Integer): Boolean;
     function CanUndoNote: Boolean;
     function CanRedoNote: Boolean;
-    // Meilenstein: vorhandene PDF-Objekte erkennen, bewegen, skalieren.
+    // Vorhandene PDF-Objekte erkennen, bewegen, skalieren.
     function FindEditableObject(APageIndex: Integer; AX, AY: Double;
       out AObject: TPDFEditableObject): Boolean;
     function FindUnsupportedObject(APageIndex: Integer; AX, AY: Double): Boolean;
@@ -331,17 +337,19 @@ type
     function CanUndoObjectTransform: Boolean;
     function CanRedoObjectTransform: Boolean;
     procedure SaveAs(const AFileName: string);
+    class procedure ExportInspectorPDF(const AFileName: string; ALines: TStrings); static;
     function GetMeasurementComments(APageIndex: Integer): TArray<string>;
     procedure SaveAsWithMeasurements(const AFileName: string;
       const AMeasurements: TArray<TPDFMeasureAnnotation>);
-    // Phase 3.2.4-01: Nur lesender Zugriff, keine PDF-Aenderungen.
-    function GetEmbeddedImages(APageIndex: Integer): TArray<TPDFEmbeddedImageInfo>;
+    // Nur lesender Zugriff, keine PDF-Änderungen.
+    function GetEmbeddedImages(APageIndex: Integer; AIncludeNested: Boolean = False): TArray<TPDFEmbeddedImageInfo>;
     function GetEmbeddedImagePreview(APageIndex, AObjectIndex: Integer;
       ABitmap: TBitmap): Boolean;
     function ExportEmbeddedJPEG(APageIndex, AObjectIndex: Integer;
       const ATargetFile: string): Boolean;
     procedure ExportPages(const AVisiblePages: TArray<Integer>; const ATargetFile: string);
     procedure DeletePages(const APageIndices: TArray<Integer>);
+    procedure CopyPagesFrom(ASource: TFreePDF64PDFiumCore; const APages: TArray<Integer>);
     procedure ImportPDFPages(const AFileName: string; AVisibleIndex: Integer);
     procedure MovePage(AIndex, ANewIndex: Integer);
     function SourcePageIndex(AIndex: Integer): Integer;
@@ -369,8 +377,11 @@ type
     function MetaText(const AKey: AnsiString): string;
     procedure ReadBookmarks(AItems: TObjectList<TPDFBookmarkItem>);
     function FormType: Integer;
+    function CatalogPageLayout: Integer;
     function HasDocumentJavaScript: Boolean;
     function DocumentFontSummary: TStringList;
+    function InspectorFontEmbedding(AEnglish: Boolean): TStringList;
+    function InspectorPageRotation(APageIndex: Integer): Integer;
     function FormWidgetCount: Integer;
     function SignatureWidgetCount: Integer;
     function FindAdjacentFormWidget(AFromPage, AFromIndex, ADirection: Integer;
@@ -643,7 +654,7 @@ function FPDF_PageToDevice(Page: Pointer; StartX, StartY, SizeX, SizeY,
   Rotate: Integer; PageX, PageY: Double; var DeviceX, DeviceY: Integer): Integer;
   stdcall; external 'pdfium.dll';
 function FPDFPage_CreateAnnot(Page: Pointer; Subtype: Integer): Pointer; stdcall; external 'pdfium.dll';
-// PDFium public/fpdf_annot.h: appearance stream for stamp annotations.
+// PDFium public/fpdf_annot.h: Darstellungsstream für Stempelannotationen.
 function FPDFAnnot_AppendObject(Annot, Obj: Pointer): Integer; stdcall; external 'pdfium.dll';
 
 procedure FPDFPage_CloseAnnot(Annot: Pointer); stdcall; external 'pdfium.dll';
@@ -700,7 +711,8 @@ type
   TPixelRow = array[0..65535] of Cardinal;
 
 var
-  LibraryUsers: Integer = 0;
+  LibraryInitialized: Boolean = False;
+  LibraryInitLock: TCriticalSection;
 
 function TFreePDF64PDFiumCore.MetaText(const AKey: AnsiString): string;
 var
@@ -724,13 +736,36 @@ begin
 end;
 
 function TFreePDF64PDFiumCore.ObjectEditSummary: TPDFObjectEditSummary;
+type
+  TFormCount = function(Obj: Pointer): Integer; stdcall;
+  TFormObject = function(Obj: Pointer; Index: Cardinal): Pointer; stdcall;
 var
+  FormCount: TFormCount;
+  FormObject: TFormObject;
   I, J, Count, Kind: Integer;
   Page, Obj: Pointer;
   L, B, R, T: Single;
+  procedure ScanNested(AObj: Pointer; Depth: Integer);
+  var K, N: Integer;
+  begin
+    if (AObj = nil) or (Depth > 64) then begin Result.NestedIncomplete := True; Exit; end;
+    case FPDFPageObj_GetType(AObj) of
+      1: Inc(Result.NestedTextCount);
+      2: Inc(Result.NestedPathCount);
+      3: Inc(Result.NestedImageCount);
+      5: begin
+        if not Assigned(FormCount) or not Assigned(FormObject) then begin Result.NestedIncomplete := True; Exit; end;
+        N := FormCount(AObj);
+        if N < 0 then Result.NestedIncomplete := True;
+        for K := 0 to N - 1 do ScanNested(FormObject(AObj, Cardinal(K)), Depth + 1);
+      end;
+    end;
+  end;
 begin
   FillChar(Result, SizeOf(Result), 0);
   if FDocument = nil then Exit;
+  FormCount := TFormCount(GetProcAddress(GetModuleHandle('pdfium.dll'), 'FPDFFormObj_CountObjects'));
+  FormObject := TFormObject(GetProcAddress(GetModuleHandle('pdfium.dll'), 'FPDFFormObj_GetObject'));
   // Keine persistenten Objektzeiger: jede Seite nach der Analyse schliessen.
   for I := 0 to FPageCount - 1 do
   begin
@@ -748,6 +783,7 @@ begin
           Continue;
         end;
         Kind := FPDFPageObj_GetType(Obj);
+        if Kind = 5 then ScanNested(Obj, 0);
         case Kind of
           1: Inc(Result.TextCount);
           2: Inc(Result.PathCount);
@@ -789,11 +825,40 @@ begin
     Result := FPDF_GetFormType(FDocument);
 end;
 
+function TFreePDF64PDFiumCore.CatalogPageLayout: Integer;
+type
+  TGetPageLayout = function(Doc: Pointer): Integer; stdcall;
+var
+  Lib: HMODULE;
+  GetLayout: TGetPageLayout;
+begin
+  Result := 0;
+  if FDocument = nil then Exit;
+  Lib := GetModuleHandle('pdfium.dll');
+  if Lib = 0 then Exit;
+  GetLayout := TGetPageLayout(GetProcAddress(Lib, 'FPDFCatalog_GetPageLayout'));
+  if Assigned(GetLayout) then Result := GetLayout(FDocument);
+end;
+
 function TFreePDF64PDFiumCore.HasDocumentJavaScript: Boolean;
 begin
   // Nur dokumentweite JavaScript-Aktionen; keine vollstaendige Acrobat-API-Pruefung.
   Result := (FDocument <> nil) and
     (FPDFDoc_GetJavaScriptActionCount(FDocument) > 0);
+end;
+
+function TFreePDF64PDFiumCore.InspectorPageRotation(APageIndex: Integer): Integer;
+var Page: Pointer;
+begin
+  Result := -1;
+  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
+  Page := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
+  if Page = nil then Exit;
+  try
+    Result := FPDFPage_GetRotation(Page) * 90;
+  finally
+    FPDF_ClosePage(Page);
+  end;
 end;
 
 function TFreePDF64PDFiumCore.DocumentFontSummary: TStringList;
@@ -803,44 +868,182 @@ var
   NameBuf: array[0..511] of AnsiChar;
   NameLen: Cardinal;
   FontName: string;
-  Seen: TStringList;
+  Seen, PageFonts: TStringList;
+  K, J: Integer;
 begin
   Result := TStringList.Create;
-  Seen := TStringList.Create;
   try
-    Seen.Sorted := True;
-    Seen.Duplicates := dupIgnore;
-    if FDocument = nil then Exit;
-    // Only on explicit document-properties request, never during rendering.
-    for PageIndex := 0 to FPageCount - 1 do
-    begin
-      Page := FPDF_LoadPage(FDocument, PhysicalPage(PageIndex));
-      if Page = nil then Continue;
-      try
-        TextPage := FPDFText_LoadPage(Page);
-        if TextPage = nil then Continue;
+    Seen := TStringList.Create;
+    PageFonts := nil;
+    try
+      PageFonts := TStringList.Create;
+      PageFonts.Sorted := True;
+      PageFonts.Duplicates := dupIgnore;
+      Seen.Sorted := True;
+      Seen.Duplicates := dupIgnore;
+      if FDocument = nil then Exit;
+      // Nur beim ausdrücklichen Aufruf der Dokumenteigenschaften, nie beim Rendering.
+      for PageIndex := 0 to FPageCount - 1 do
+      begin
+        PageFonts.Clear;
+        Page := FPDF_LoadPage(FDocument, PhysicalPage(PageIndex));
+        if Page = nil then Continue;
         try
-          CharCount := FPDFText_CountChars(TextPage);
-          for CharIndex := 0 to CharCount - 1 do
-          begin
-            FillChar(NameBuf, SizeOf(NameBuf), 0);
-            Flags := 0;
-            NameLen := FPDFText_GetFontInfo(TextPage, CharIndex,
-              @NameBuf[0], SizeOf(NameBuf), @Flags);
-            if (NameLen = 0) or (NameLen > SizeOf(NameBuf)) then Continue;
-            FontName := Trim(string(AnsiString(PAnsiChar(@NameBuf[0]))));
-            if FontName <> '' then Seen.Add(FontName);
+          TextPage := FPDFText_LoadPage(Page);
+          if TextPage = nil then Continue;
+          try
+            CharCount := FPDFText_CountChars(TextPage);
+            for CharIndex := 0 to CharCount - 1 do
+            begin
+              FillChar(NameBuf, SizeOf(NameBuf), 0);
+              Flags := 0;
+              NameLen := FPDFText_GetFontInfo(TextPage, CharIndex,
+                @NameBuf[0], SizeOf(NameBuf), @Flags);
+              if (NameLen = 0) or (NameLen > SizeOf(NameBuf)) then Continue;
+              FontName := Trim(string(AnsiString(PAnsiChar(@NameBuf[0]))));
+              if FontName <> '' then PageFonts.Add(FontName);
+            end;
+            for J := 0 to PageFonts.Count - 1 do
+            begin
+              K := Seen.IndexOf(PageFonts[J]);
+              if K < 0 then K := Seen.Add(PageFonts[J]);
+              if Seen.Objects[K] = nil then Seen.Objects[K] := TStringList.Create;
+              TStringList(Seen.Objects[K]).Add(IntToStr(PageIndex + 1));
+            end;
+          finally
+            FPDFText_ClosePage(TextPage);
           end;
         finally
-          FPDFText_ClosePage(TextPage);
+          FPDF_ClosePage(Page);
         end;
+      end;
+      for K := 0 to Seen.Count - 1 do
+        Result.Add(Seen[K] + ' | ' + TStringList(Seen.Objects[K]).CommaText);
+    finally
+      PageFonts.Free;
+      for K := 0 to Seen.Count - 1 do Seen.Objects[K].Free;
+      Seen.Free;
+    end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function TFreePDF64PDFiumCore.InspectorFontEmbedding(AEnglish: Boolean): TStringList;
+type
+  TGetFont = function(Obj: Pointer): Pointer; stdcall;
+  TGetName = function(Font: Pointer; Buffer: PAnsiChar; Len: NativeUInt): NativeUInt; stdcall;
+  TGetEmbedded = function(Font: Pointer): Integer; stdcall;
+  TGetData = function(Font: Pointer; Buffer: Pointer; BufLen: NativeUInt; var OutLen: NativeUInt): Integer; stdcall;
+  TFormCount = function(Obj: Pointer): Integer; stdcall;
+  TFormObject = function(Obj: Pointer; Index: Cardinal): Pointer; stdcall;
+var
+  Lib: HMODULE;
+  GetFont: TGetFont;
+  GetName: TGetName;
+  GetEmbedded: TGetEmbedded;
+  GetData: TGetData;
+  FormCount: TFormCount;
+  FormObject: TFormObject;
+  Page: Pointer;
+  I, J: Integer;
+  Partial: Boolean;
+  function Local(const DE, EN: string): string;
+  begin
+    if AEnglish then Result := EN else Result := DE;
+  end;
+  procedure Scan(Obj: Pointer; Depth: Integer);
+  var
+    Font: Pointer;
+    N: NativeUInt;
+    Buf: TBytes;
+    Name, Status, FontKind: string;
+    Data: TBytes;
+    DataLen: NativeUInt;
+    K, C: Integer;
+  begin
+    if (Obj = nil) or (Depth > 64) then
+    begin
+      Partial := True;
+      Exit;
+    end;
+    case FPDFPageObj_GetType(Obj) of
+      1: begin
+        Font := GetFont(Obj);
+        if Font = nil then begin Partial := True; Exit; end;
+        N := GetName(Font, nil, 0);
+        if (N = 0) or (N > 65536) then begin Partial := True; Exit; end;
+        SetLength(Buf, Integer(N) + 1);
+        if GetName(Font, PAnsiChar(@Buf[0]), N) <> N then
+        begin Partial := True; Exit; end;
+        Name := string(UTF8String(PAnsiChar(@Buf[0])));
+        case GetEmbedded(Font) of
+          0: Status := Local('Nicht eingebettet', 'Not embedded');
+          1: Status := Local('Eingebettet', 'Embedded');
+        else
+          Status := Local('Nicht verfügbar', 'Not available');
+        end;
+        FontKind := Local('Nicht verfügbar', 'Not available');
+        DataLen := 0;
+        if Assigned(GetData) and (GetEmbedded(Font) = 1) then
+          if (GetData(Font, nil, 0, DataLen) <> 0) and (DataLen >= 4) and (DataLen <= 32 * 1024 * 1024) then
+          begin
+            SetLength(Data, Integer(DataLen));
+            if GetData(Font, @Data[0], DataLen, DataLen) <> 0 then
+              if DataLen >= 4 then
+              begin
+                if (Data[0] = 0) and (Data[1] = 1) and (Data[2] = 0) and (Data[3] = 0) then FontKind := 'TrueType'
+                else if (Data[0] = 79) and (Data[1] = 84) and (Data[2] = 84) and (Data[3] = 79) then FontKind := 'OpenType (CFF)'
+                else if (Data[0] = 37) and (Data[1] = 33) then FontKind := 'PostScript'
+                else if (Data[0] = 128) and (Data[1] = 1) then FontKind := 'Type 1 (PFB)';
+              end;
+          end;
+        Result.Add(Name + ' | ' + Status + ' | ' + FontKind);
+      end;
+      5: begin
+        if not Assigned(FormCount) or not Assigned(FormObject) then
+        begin Partial := True; Exit; end;
+        C := FormCount(Obj);
+        if C < 0 then Partial := True;
+        for K := 0 to C - 1 do Scan(FormObject(Obj, Cardinal(K)), Depth + 1);
+      end;
+    end;
+  end;
+begin
+  Result := TStringList.Create;
+  try
+    Result.Sorted := True;
+    Result.Duplicates := dupIgnore;
+    if FDocument = nil then Exit;
+    Lib := GetModuleHandle('pdfium.dll');
+    GetFont := TGetFont(GetProcAddress(Lib, 'FPDFTextObj_GetFont'));
+    GetName := TGetName(GetProcAddress(Lib, 'FPDFFont_GetBaseFontName'));
+    GetEmbedded := TGetEmbedded(GetProcAddress(Lib, 'FPDFFont_GetIsEmbedded'));
+    GetData := TGetData(GetProcAddress(Lib, 'FPDFFont_GetFontData'));
+    FormCount := TFormCount(GetProcAddress(Lib, 'FPDFFormObj_CountObjects'));
+    FormObject := TFormObject(GetProcAddress(Lib, 'FPDFFormObj_GetObject'));
+    if not Assigned(GetFont) or not Assigned(GetName) or not Assigned(GetEmbedded) then
+    begin
+      Result.Add(Local('Nicht verfügbar (PDFium-Schnittstelle)', 'Not available (PDFium API)'));
+      Exit;
+    end;
+    Partial := False;
+    for I := 0 to FPageCount - 1 do
+    begin
+      Page := FPDF_LoadPage(FDocument, PhysicalPage(I));
+      if Page = nil then begin Partial := True; Continue; end;
+      try
+        for J := 0 to FPDFPage_CountObjects(Page) - 1 do
+          Scan(FPDFPage_GetObject(Page, J), 0);
       finally
         FPDF_ClosePage(Page);
       end;
     end;
-    Result.Assign(Seen);
-  finally
-    Seen.Free;
+    if Partial then Result.Add(Local('Analyse teilweise unvollständig', 'Analysis partially incomplete'));
+  except
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -1248,9 +1451,11 @@ begin
   if ADetails <> nil then ADetails.Clear;
   if FDocument = nil then Exit;
   SeenGroups := TStringList.Create;
-  CheckedGroups := TStringList.Create;
-  RadioDescriptions := TStringList.Create;
+  CheckedGroups := nil;
+  RadioDescriptions := nil;
   try
+    CheckedGroups := TStringList.Create;
+    RadioDescriptions := TStringList.Create;
     SeenGroups.CaseSensitive := True;
     CheckedGroups.CaseSensitive := True;
     // Radio-Gruppen muessen erst komplett untersucht werden:
@@ -1512,7 +1717,7 @@ begin
   end;
 end;
 
-// Patch 24m: Eng begrenzter Funktionstest fuer Test-PDF 24.
+// Eng begrenzter Funktionstest fuer Test-PDF 24.
 // Kein allgemeiner JavaScript-Interpreter: ermittelt die Werte direkt aus
 // den zwei Testeingaben und aktualisiert die drei schreibgeschuetzten
 // Ergebnisfelder ueber PDFiums Formularengine. Keine persistente Umgebung.
@@ -2007,7 +2212,7 @@ begin
     Exit;
   end;
   try
-    // Patch 18: Dokument-JavaScript auch fuer Checkbox-/Radioaktionen
+    // Dokument-JavaScript auch fuer Checkbox-/Radioaktionen
     // registrieren. Viele Formulare definieren die von MouseUp verwendeten
     // Funktionen (z.B. MultiCB_01) als Dokument-JavaScript.
     // DocumentOpen wird absichtlich NICHT erneut ausgefuehrt.
@@ -2024,7 +2229,7 @@ begin
       // wieder auf den Adobe-Hinweiszustand setzen. Die V8-Plattform
       // bleibt fuer die eigentliche Formularinteraktion aktiv.
       FORM_OnAfterLoadPage(Page, FormHandle);
-      // Patch 20: Widgets weiterer Seiten vor dem Checkbox-/Radio-Klick
+      // Widgets weiterer Seiten vor dem Checkbox-/Radio-Klick
       // in derselben V8-Formularumgebung registrieren. Dies entspricht
       // dem bestehenden Textfeld-Pfad und ermoeglicht seitenuebergreifende
       // MouseUp-/Calculate-Aktionen ohne erneutes DocumentOpen.
@@ -2070,7 +2275,7 @@ begin
         finally
           FPDFPage_CloseAnnot(Annot);
         end;
-        // 3b.50: PDFium-FormFill fuehrt den Klick aus. Es schreibt
+        // PDFium-FormFill fuehrt den Klick aus. Es schreibt
         // /AS als PDF-Namen, synchronisiert das uebergeordnete /V
         // und pflegt die Widget-Appearance. Die bisherige direkte
         // SetStringValue('AS')-Methode erzeugte ungueltige PDF-Strings.
@@ -2108,7 +2313,7 @@ begin
         end;
         Result := (NowChecked <> WasChecked) or
           ((FieldType = 3) and WasChecked and NowChecked);
-        // Patch 25i (eng auf Testformular 20 begrenzt): Die Berechnung
+        // Die Berechnung
         // befindet sich dort in der Blur-Aktion des Feldes "Menge".
         // PDFium verarbeitet MouseUp von Button-Widgets, ohne diese
         // fremde Blur-Aktion automatisch aufzurufen. Deshalb nur bei
@@ -2233,24 +2438,29 @@ procedure TFreePDF64PDFiumCore.ReadBookmarks(AItems: TObjectList<TPDFBookmarkIte
     begin
       Inc(Count);
       Item := TPDFBookmarkItem.Create;
-      N := FPDFBookmark_GetTitle(B, nil, 0);
-      if (N >= 2) and (N <= 65536) then
-      begin
-        SetLength(Buf, N div 2 + 1);
-        if FPDFBookmark_GetTitle(B, @Buf[0], N) > 0 then
-          Item.Title := string(PWideChar(@Buf[0]));
+      try
+        N := FPDFBookmark_GetTitle(B, nil, 0);
+        if (N >= 2) and (N <= 65536) then
+        begin
+          SetLength(Buf, N div 2 + 1);
+          if FPDFBookmark_GetTitle(B, @Buf[0], N) > 0 then
+            Item.Title := string(PWideChar(@Buf[0]));
+        end;
+        if Item.Title = '' then Item.Title := '(Ohne Titel)';
+        D := FPDFBookmark_GetDest(FDocument, B);
+        if D = nil then
+        begin
+          Act := FPDFBookmark_GetAction(B);
+          if (Act <> nil) and (FPDFAction_GetType(Act) = 1) then
+            D := FPDFAction_GetDest(FDocument, Act);
+        end;
+        if D <> nil then
+          Item.PageIndex := VisiblePage(FPDFDest_GetDestPageIndex(FDocument, D));
+        AList.Add(Item);
+      except
+        Item.Free;
+        raise;
       end;
-      if Item.Title = '' then Item.Title := '(Ohne Titel)';
-      D := FPDFBookmark_GetDest(FDocument, B);
-      if D = nil then
-      begin
-        Act := FPDFBookmark_GetAction(B);
-        if (Act <> nil) and (FPDFAction_GetType(Act) = 1) then
-          D := FPDFAction_GetDest(FDocument, Act);
-      end;
-      if D <> nil then
-        Item.PageIndex := VisiblePage(FPDFDest_GetDestPageIndex(FDocument, D));
-      AList.Add(Item);
       AddLevel(B, Item.Children, ADepth + 1);
       B := FPDFBookmark_GetNextSibling(FDocument, B);
     end;
@@ -2268,8 +2478,16 @@ begin
   FTextActions := TList<TPDFInsertedTextAction>.Create;
   FNoteActions := TList<TPDFNoteAction>.Create;
   FObjectActions := TList<TPDFObjectTransformAction>.Create;
-  if TInterlocked.Increment(LibraryUsers) = 1 then
-    FPDF_InitLibrary;
+  LibraryInitLock.Acquire;
+  try
+    if not LibraryInitialized then
+    begin
+      FPDF_InitLibrary;
+      LibraryInitialized := True;
+    end;
+  finally
+    LibraryInitLock.Release;
+  end;
 end;
 
 destructor TFreePDF64PDFiumCore.Destroy;
@@ -2280,7 +2498,6 @@ begin
   FTextActions.Free;
   FStrokePages.Free;
   FStrokes.Free;
-  TInterlocked.Decrement(LibraryUsers);
   // PDFium bleibt bis zum Prozessende initialisiert, um konkurrierende
   // Create/Destroy-Rennen zwischen Tabs und Lade-Threads zu vermeiden.
   inherited Destroy;
@@ -2554,8 +2771,8 @@ begin
     begin
       if A.IsVisibleLink then
       begin
-        // A hyperlink is one undo step: remove URI annotation and underline
-        // before removing the associated text object.
+        // Ein Hyperlink entspricht einem Rückgängig-Schritt: URI-Annotation und Unterstreichung
+        // vor dem zugehörigen Textobjekt entfernen.
         if A.LinkURI <> '' then
         begin
           if (A.LinkAnnotIndex < 0) or
@@ -2563,13 +2780,16 @@ begin
              (FPDFPage_RemoveAnnot(P, A.LinkAnnotIndex) = 0) then
             raise EPDFiumViewer.Create('Hyperlink-Annotation konnte nicht entfernt werden.');
         end;
-        if (A.LinkLineIndex < 0) or
+        if A.LinkLineIndex >= 0 then
+        begin
+        if
            (A.LinkLineIndex >= FPDFPage_CountObjects(P)) then
           raise EPDFiumViewer.Create('Hyperlink-Unterstreichung wurde nicht gefunden.');
         LinkObj := FPDFPage_GetObject(P, A.LinkLineIndex);
         if (LinkObj = nil) or (FPDFPage_RemoveObject(P, LinkObj) = 0) then
           raise EPDFiumViewer.Create('Hyperlink-Unterstreichung konnte nicht entfernt werden.');
         A.LinkLineObj := LinkObj;
+        end;
       end;
       // Seiten werden bei jedem Aufruf neu geladen. Der urspruengliche
       // Objektzeiger ist dann nicht mehr der Zeiger dieser Seiteninstanz.
@@ -2590,11 +2810,12 @@ begin
       A.Inserted := True;
       if A.IsVisibleLink then
       begin
-        A.LinkLineIndex := FPDFPage_CountObjects(P);
-        if A.LinkLineObj = nil then
-          raise EPDFiumViewer.Create('Hyperlink-Unterstreichung kann nicht wiederhergestellt werden.');
-        FPDFPage_InsertObject(P, A.LinkLineObj);
-        A.LinkLineObj := nil;
+        if A.LinkLineObj <> nil then
+        begin
+          A.LinkLineIndex := FPDFPage_CountObjects(P);
+          FPDFPage_InsertObject(P, A.LinkLineObj);
+          A.LinkLineObj := nil;
+        end;
         if A.LinkURI <> '' then
         begin
           H := GetModuleHandle('pdfium.dll');
@@ -2680,10 +2901,10 @@ end;
 
 procedure TFreePDF64PDFiumCore.CloseFile;
 begin
-  FObjectActions.Clear;
+  if FObjectActions <> nil then FObjectActions.Clear;
   FObjectActionPos := 0;
-  ClearTextActions;
-  FNoteActions.Clear;
+  if FTextActions <> nil then ClearTextActions;
+  if FNoteActions <> nil then FNoteActions.Clear;
   FNoteActionPos := 0;
   InvalidateSearchCache;
   if FDocument <> nil then
@@ -2695,8 +2916,8 @@ begin
   FPageCount := 0;
   SetLength(FPageOrder, 0);
   FOrderChanged := False;
-  FStrokes.Clear;
-  FStrokePages.Clear;
+  if FStrokes <> nil then FStrokes.Clear;
+  if FStrokePages <> nil then FStrokePages.Clear;
   FModified := False;
 end;
 
@@ -3182,7 +3403,8 @@ type
 
 function TFreePDF64PDFiumCore.InsertVisibleLinkText(APageIndex: Integer;
   AX, AY, AWidth: Double; const AText: string;
-  out ATextBounds: TPDFInkRect): Boolean;
+  out ATextBounds: TPDFInkRect; const AFontName: string;
+  AFontSize: Integer; AColor: TColor; AStyle: TFontStyles): Boolean;
 var
   Page, TextObj, LineObj: Pointer;
   L, B, R, T: Single;
@@ -3191,7 +3413,7 @@ begin
   ATextBounds := Default(TPDFInkRect);
   if Trim(AText) = '' then Exit;
   // Der Text wird mit der bestehenden Unicode-/TrueType-Funktion eingefügt.
-  InsertText(APageIndex, AX, AY, AText, 12, clBlue, 'Arial', 255, 0);
+  InsertText(APageIndex, AX, AY, AText, AFontSize, AColor, AFontName, 255, 0, AStyle - [fsUnderline]);
   Page := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if Page = nil then Exit;
   try
@@ -3206,15 +3428,19 @@ begin
     ATextBounds.Right := R;
     ATextBounds.Bottom := B;
     ATextBounds.Top := T;
-    LineObj := FPDFPageObj_CreateNewPath(L, AY - 2);
+    LineObj := FPDFPageObj_CreateNewPath(L, AY - AFontSize / 6);
     if LineObj = nil then Exit;
     try
-      if (FPDFPath_LineTo(LineObj, R, AY - 2) = 0) or
-         (FPDFPageObj_SetStrokeColor(LineObj, 0, 0, 255, 255) = 0) or
-         (FPDFPageObj_SetStrokeWidth(LineObj, 0.7) = 0) or
+      if (FPDFPath_LineTo(LineObj, R, AY - AFontSize / 6) = 0) or
+         (FPDFPageObj_SetStrokeColor(LineObj, GetRValue(ColorToRGB(AColor)),
+           GetGValue(ColorToRGB(AColor)), GetBValue(ColorToRGB(AColor)), 255) = 0) or
+         (FPDFPageObj_SetStrokeWidth(LineObj, AFontSize * 0.0583) = 0) or
          (FPDFPath_SetDrawMode(LineObj, 0, 1) = 0) then Exit;
-      FPDFPage_InsertObject(Page, LineObj);
-      LineObj := nil;
+      if fsUnderline in AStyle then
+      begin
+        FPDFPage_InsertObject(Page, LineObj);
+        LineObj := nil;
+      end;
       if FPDFPage_GenerateContent(Page) = 0 then Exit;
       if (FTextActionPos > 0) and (FTextActionPos = FTextActions.Count) then
       begin
@@ -3222,7 +3448,9 @@ begin
         if (Action.PageIndex = PhysicalPage(APageIndex)) and Action.Inserted then
         begin
           Action.IsVisibleLink := True;
-          Action.LinkLineIndex := FPDFPage_CountObjects(Page) - 1;
+          Action.LinkLineIndex := -1;
+          if fsUnderline in AStyle then
+            Action.LinkLineIndex := FPDFPage_CountObjects(Page) - 1;
           Action.LinkLineObj := nil;
           Action.LinkAnnotIndex := -1;
           FTextActions[FTextActionPos - 1] := Action;
@@ -3496,7 +3724,7 @@ begin
   P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if P = nil then Exit;
   try
-    // Only move an actual link annotation. Never move ordinary PDF text.
+    // Nur tatsächliche Linkannotationen verschieben, keinen gewöhnlichen PDF-Text.
     for I := FPDFPage_GetAnnotCount(P) - 1 downto 0 do
     begin
       A := FPDFPage_GetAnnot(P, I);
@@ -3506,9 +3734,9 @@ begin
            (FPDFAnnot_GetRect(A, R) = 0) or
            (AX < R.Left) or (AX > R.Right) or
            (AY < R.Bottom) or (AY > R.Top) then Continue;
-        // Locate the visible text and its underline inside this annotation.
-        // Reject links without a matching text object (including ordinary
-        // pre-existing invisible PDF links).
+        // Sichtbaren Text und Unterstreichung innerhalb dieser Annotation suchen.
+        // Links ohne zugehöriges Textobjekt ablehnen (auch gewöhnliche
+        // bereits vorhandene unsichtbare PDF-Links).
         TextObj := nil;
         UnderlineObj := nil;
         BestDistance := 1.0E20;
@@ -4441,6 +4669,74 @@ begin
   end;
 end;
 
+procedure TFreePDF64PDFiumCore.CopyPagesFrom(ASource: TFreePDF64PDFiumCore;
+  const APages: TArray<Integer>);
+var
+  OldCount, I, J: Integer;
+  NewOrder: TArray<Integer>;
+  Range: UTF8String;
+  Stroke: TPDFInkStroke;
+  Copies: TObjectList<TPDFInkStroke>;
+  CopyPages: TList<Integer>;
+begin
+  if (ASource = nil) or (ASource = Self) or (FDocument = nil) or
+     (ASource.FDocument = nil) or (Length(APages) = 0) then
+    raise EPDFiumViewer.Create('Invalid page transfer.');
+  OldCount := FPageCount;
+  NewOrder := Copy(FPageOrder, 0, OldCount);
+  SetLength(NewOrder, OldCount + Length(APages));
+  Copies := TObjectList<TPDFInkStroke>.Create(True);
+  CopyPages := TList<Integer>.Create;
+  try
+    for I := 0 to High(APages) do
+    begin
+      if (APages[I] < 0) or (APages[I] >= ASource.PageCount) then
+        raise EPDFiumViewer.Create('Invalid source page.');
+      NewOrder[OldCount + I] := OldCount + I;
+      for J := 0 to ASource.FStrokePages.Count - 1 do
+        if ASource.FStrokePages[J] = ASource.PhysicalPage(APages[I]) then
+        begin
+          Stroke := TPDFInkStroke.Create;
+          Copies.Add(Stroke);
+          Stroke.AddRange(ASource.FStrokes[J].ToArray);
+          Stroke.LineWidth := ASource.FStrokes[J].LineWidth;
+          Stroke.StrokeColor := ASource.FStrokes[J].StrokeColor;
+          Stroke.IsCover := ASource.FStrokes[J].IsCover;
+          CopyPages.Add(OldCount + I);
+        end;
+    end;
+    FStrokes.Capacity := FStrokes.Count + Copies.Count;
+    FStrokePages.Capacity := FStrokePages.Count + Copies.Count;
+    try
+      for I := 0 to High(APages) do
+      begin
+        Range := UTF8String(IntToStr(ASource.PhysicalPage(APages[I]) + 1));
+        if FPDF_ImportPages(FDocument, ASource.FDocument, PAnsiChar(Range), OldCount + I) = 0 then
+          raise EPDFiumViewer.Create('PDF page import failed.');
+        if FPDF_GetPageCount(FDocument) <> OldCount + I + 1 then
+          raise EPDFiumViewer.Create('Unexpected destination page count.');
+      end;
+    except
+      for I := FPDF_GetPageCount(FDocument) - 1 downto OldCount do
+        FPDFPage_Delete(FDocument, I);
+      raise;
+    end;
+    for I := 0 to CopyPages.Count - 1 do
+    begin
+      FStrokes.Add(Copies.Extract(Copies[0]));
+      FStrokePages.Add(CopyPages[I]);
+    end;
+    FPageOrder := NewOrder;
+    FPageCount := OldCount + Length(APages);
+    FOrderChanged := True;
+    FModified := True;
+    InvalidateSearchCache;
+  finally
+    CopyPages.Free;
+    Copies.Free;
+  end;
+end;
+
 procedure TFreePDF64PDFiumCore.MovePage(AIndex, ANewIndex: Integer);
 var I, Saved: Integer;
 begin
@@ -4507,6 +4803,10 @@ begin
       NewOrder[K] := FPageOrder[I] - CountDeleted;
       Inc(K);
     end;
+  FNoteActions.Clear;
+  FNoteActionPos := 0;
+  FObjectActions.Clear;
+  FObjectActionPos := 0;
   for I := OldCount - 1 downto 0 do
     if Selected[I] then FPDFPage_Delete(FDocument, I);
   FPageCount := FPDF_GetPageCount(FDocument);
@@ -4571,9 +4871,11 @@ end;
 
 procedure TFreePDF64PDFiumCore.InsertText(APageIndex: Integer;
   AX, AY: Double; const AText: string; AFontSize: Double; AColor: TColor; const AFontName: string;
-  AAlpha: Byte; AAngleDegrees: Double);
+  AAlpha: Byte; AAngleDegrees: Double; AStyle: TFontStyles);
 var
-  Page, Font, Obj: Pointer;
+  Page, Font, Obj, LineObj: Pointer;
+  L, B, R, T: Single;
+  TextIndex, LineIndex: Integer;
   C: Cardinal;
   A: TPDFInsertedTextAction;
   I: Integer;
@@ -4601,7 +4903,7 @@ begin
     if DC = 0 then raise EPDFiumViewer.Create('Schrift konnte nicht geladen werden.');
     try
       HFont := CreateFontW(-MulDiv(12, GetDeviceCaps(DC, LOGPIXELSY), 72),
-        0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS,
+        0, 0, 0, IfThen(fsBold in AStyle, FW_BOLD, FW_NORMAL), Ord(fsItalic in AStyle), 0, 0, DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS,
         CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH or FF_DONTCARE,
         PWideChar(AFontName));
       if HFont = 0 then raise EPDFiumViewer.Create('Schrift konnte nicht erzeugt werden.');
@@ -4645,11 +4947,36 @@ begin
       AngleRad := DegToRad(AAngleDegrees);
       FPDFPageObj_Transform(Obj, Cos(AngleRad), Sin(AngleRad),
         -Sin(AngleRad), Cos(AngleRad), AX, AY);
-      FPDFPage_InsertObject(Page, Obj);
+      TextIndex := FPDFPage_CountObjects(Page);
+      LineIndex := -1;
+      if fsUnderline in AStyle then
+      begin
+        if FPDFPageObj_GetBounds(Obj, L, B, R, T) = 0 then
+          raise EPDFiumViewer.Create('Textgrenzen konnten nicht ermittelt werden.');
+        LineObj := FPDFPageObj_CreateNewPath(0, -AFontSize / 6);
+        if LineObj = nil then raise EPDFiumViewer.Create('Unterstreichung konnte nicht erzeugt werden.');
+        try
+          if (FPDFPath_LineTo(LineObj, R - L, -AFontSize / 6) = 0) or
+             (FPDFPageObj_SetStrokeColor(LineObj, GetRValue(C), GetGValue(C), GetBValue(C), AAlpha) = 0) or
+             (FPDFPageObj_SetStrokeWidth(LineObj, AFontSize * 0.0583) = 0) or
+             (FPDFPath_SetDrawMode(LineObj, 0, 1) = 0) then
+            raise EPDFiumViewer.Create('Unterstreichung konnte nicht formatiert werden.');
+          FPDFPageObj_Transform(LineObj, Cos(AngleRad), Sin(AngleRad),
+            -Sin(AngleRad), Cos(AngleRad), L, AY);
+          FPDFPage_InsertObject(Page, Obj);
+          Obj := nil;
+          LineIndex := FPDFPage_CountObjects(Page);
+          FPDFPage_InsertObject(Page, LineObj);
+          LineObj := nil;
+        finally
+          if LineObj <> nil then FPDFPageObj_Destroy(LineObj);
+        end;
+      end
+      else FPDFPage_InsertObject(Page, Obj);
       Obj := nil; // Eigentum geht an die PDF-Seite ueber.
       if FPDFPage_GenerateContent(Page) = 0 then
         raise EPDFiumViewer.Create('PDFium konnte den Seiteninhalt nicht aktualisieren.');
-      // A new edit invalidates the redo branch. Only detached objects are ours.
+      // Eine neue Bearbeitung verwirft den Wiederholen-Zweig. Nur abgetrennte Objekte gehören uns.
       for I := FTextActions.Count - 1 downto FTextActionPos do
       begin
         A := FTextActions[I];
@@ -4661,7 +4988,13 @@ begin
       A := Default(TPDFInsertedTextAction);
       A.PageIndex := PhysicalPage(APageIndex);
       A.Obj := nil; // Seitenobjekte nie ueber Seiten-Reloads hinweg dereferenzieren.
-      A.ObjectIndex := FPDFPage_CountObjects(Page) - 1;
+      A.ObjectIndex := TextIndex;
+      if LineIndex >= 0 then
+      begin
+        A.IsVisibleLink := True; // paired text/path history, without URI
+        A.LinkLineIndex := LineIndex;
+        A.LinkAnnotIndex := -1;
+      end;
       A.Inserted := True;
       FTextActions.Add(A);
       FTextActionPos := FTextActions.Count;
@@ -5204,9 +5537,10 @@ begin
      (AX + AWidth > PageW + 0.1) or (AY + AHeight > PageH + 0.1) then
     raise EPDFiumViewer.Create('Die Unterschrift liegt außerhalb der PDF-Seite.');
   Pic := TPicture.Create;
-  Bmp := TBitmap.Create;
+  Bmp := nil;
   PdfBmp := nil;
   try
+    Bmp := TBitmap.Create;
     Pic.LoadFromFile(AFileName);
     if (Pic.Width < 1) or (Pic.Height < 1) then
       raise EPDFiumViewer.Create('Ungültige Unterschriftgrafik.');
@@ -5316,9 +5650,10 @@ begin
      (AX + AWidth > PageW + 0.1) or (AY + AHeight > PageH + 0.1) then
     raise EPDFiumViewer.Create('Die Unterschrift liegt außerhalb der PDF-Seite.');
   Pic := TPicture.Create;
-  Bmp := TBitmap.Create;
+  Bmp := nil;
   PdfBmp := nil;
   try
+    Bmp := TBitmap.Create;
     Pic.LoadFromFile(AFileName);
     if (Pic.Width < 1) or (Pic.Height < 1) then
       raise EPDFiumViewer.Create('Ungültige Unterschriftgrafik.');
@@ -5427,9 +5762,10 @@ begin
   if not FileExists(AFileName) then
     raise EPDFiumViewer.Create('Bilddatei nicht gefunden.');
   Picture := TPicture.Create;
-  Bmp := TBitmap.Create;
+  Bmp := nil;
   PdfBmp := nil;
   try
+    Bmp := TBitmap.Create;
     Picture.LoadFromFile(AFileName);
     if (Picture.Width < 1) or (Picture.Height < 1) then
       raise EPDFiumViewer.Create('Die Bilddatei enthält keine gültigen Bilddaten.');
@@ -5486,7 +5822,7 @@ begin
       end;
       PX := (PageW - TargetW * Cos(AngleRad) + TargetH * Sin(AngleRad)) / 2;
       PY := (PageH - TargetW * Sin(AngleRad) - TargetH * Cos(AngleRad)) / 2;
-      // Separate image insertion: percentages refer to top-left visible page.
+      // Separates Einfügen von Bildern: Prozentwerte beziehen sich auf die linke obere sichtbare Seitenecke.
       // Watermarks retain their existing centered placement.
       if (AXPercent >= 0) and (AYPercent >= 0) then
       begin
@@ -5510,7 +5846,7 @@ begin
           Obj := nil;
           if FPDFPage_GenerateContent(Page) = 0 then
             raise EPDFiumViewer.Create('PDFium konnte den Seiteninhalt nicht aktualisieren.');
-          // Register the inserted image as a page object in the existing undo history.
+          // Eingefügtes Bild als Seitenobjekt in der vorhandenen Rückgängig-Historie registrieren.
           for J := FTextActions.Count - 1 downto FTextActionPos do
           begin
             OldAction := FTextActions[J];
@@ -5727,6 +6063,182 @@ begin
   end;
 end;
 
+class procedure TFreePDF64PDFiumCore.ExportInspectorPDF(const AFileName: string;
+  ALines: TStrings);
+var
+  Doc, Page, Font: Pointer;
+  DC: HDC;
+  HF, Old: HGDIOBJ;
+  N: DWORD;
+  Data: TBytes;
+  W: TOutputWriter;
+  I, Count, Sep, RowPage: Integer;
+  Y: Single;
+  S, Field, Kind: string;
+  X, MaxWidth, FontSize, StartY, FieldY: Single;
+  procedure PutText(const AText: string; AX, AY, ASize: Single);
+  var O: Pointer;
+  begin
+    if AText = '' then Exit;
+    O := FPDFPageObj_CreateTextObj(Doc, Font, ASize);
+    if O = nil then raise EPDFiumViewer.Create('PDF text creation failed');
+    try
+      if FPDFText_SetText(O, PWideChar(AText)) = 0 then
+        raise EPDFiumViewer.Create('PDF text encoding failed');
+      FPDFPageObj_Transform(O, 1, 0, 0, 1, AX, AY);
+      FPDFPage_InsertObject(Page, O);
+      O := nil;
+    finally
+      if O <> nil then FPDFPageObj_Destroy(O);
+    end;
+  end;
+  procedure FinishPage;
+  begin
+    if Page = nil then Exit;
+    PutText('FreePDF64-Viewer Portable', 45, 25, 8);
+    PutText(IntToStr(Count), 535, 25, 8);
+    if FPDFPage_GenerateContent(Page) = 0 then
+      raise EPDFiumViewer.Create('PDF page generation failed');
+    FPDF_ClosePage(Page);
+    Page := nil;
+  end;
+  procedure NewPage;
+  begin
+    FinishPage;
+    Page := FPDFPage_New(Doc, Count, 595, 842);
+    if Page = nil then raise EPDFiumViewer.Create('PDF page creation failed');
+    Inc(Count);
+    Y := 790;
+  end;
+  procedure WriteWrapped(const AText: string; AX, AWidth, ASize: Single);
+  var
+    Rest, Piece: string;
+    N, C, BreakAt: Integer;
+    O: Pointer;
+    LL, BB, RR, TT: Single;
+  begin
+    Rest := StringReplace(AText, #13#10, #10, [rfReplaceAll]);
+    Rest := StringReplace(Rest, #13, #10, [rfReplaceAll]);
+    Rest := StringReplace(Rest, #9, '    ', [rfReplaceAll]);
+    repeat
+      if Y < 45 then NewPage;
+      N := Min(Length(Rest), 120);
+      BreakAt := Pos(#10, Rest);
+      if BreakAt > 0 then N := Min(N, BreakAt - 1);
+      if N > 0 then
+      begin
+        O := FPDFPageObj_CreateTextObj(Doc, Font, ASize);
+        if O = nil then raise EPDFiumViewer.Create('PDF text creation failed');
+        try
+          repeat
+            Piece := Copy(Rest, 1, N);
+            if FPDFText_SetText(O, PWideChar(Piece)) = 0 then
+              raise EPDFiumViewer.Create('PDF text encoding failed');
+            if FPDFPageObj_GetBounds(O, LL, BB, RR, TT) = 0 then
+              raise EPDFiumViewer.Create('PDF text measurement failed');
+            if (RR - LL <= AWidth) or (N = 1) then Break;
+            Dec(N);
+          until False;
+          if (N < Length(Rest)) and (Rest[N+1] <> #10) then
+          begin
+            C := N;
+            while (C > 0) and (Rest[C] <> ' ') do Dec(C);
+            if C > 0 then N := C;
+          end;
+        finally
+          FPDFPageObj_Destroy(O);
+        end;
+        PutText(Copy(Rest, 1, N), AX, Y, ASize);
+      end;
+      Delete(Rest, 1, N);
+      if (Rest <> '') and (Rest[1] = #10) then Delete(Rest, 1, 1);
+      Y := Y - Max(15, ASize + 5);
+    until Rest = '';
+  end;
+
+begin
+  DC := CreateCompatibleDC(0);
+  if DC = 0 then RaiseLastOSError;
+  try
+    HF := CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+      OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+      DEFAULT_PITCH or FF_DONTCARE, 'Arial');
+    if HF = 0 then RaiseLastOSError;
+    try
+      Old := SelectObject(DC, HF);
+      try
+        N := GetFontData(DC, 0, 0, nil, 0);
+        if (N < 12) or (N > 32 * 1024 * 1024) then
+          raise EPDFiumViewer.Create('TrueType font unavailable');
+        SetLength(Data, N);
+        if GetFontData(DC, 0, 0, @Data[0], N) <> N then RaiseLastOSError;
+      finally
+        SelectObject(DC, Old);
+      end;
+    finally
+      DeleteObject(HF);
+    end;
+  finally
+    DeleteDC(DC);
+  end;
+  Doc := FPDF_CreateNewDocument;
+  if Doc = nil then raise EPDFiumViewer.Create('PDF creation failed');
+  Page := nil;
+  Count := 0;
+  try
+    Font := FPDFText_LoadFont(Doc, @Data[0], Length(Data), 2, 1);
+    if Font = nil then raise EPDFiumViewer.Create('PDF font loading failed');
+    NewPage;
+    for I := 0 to ALines.Count - 1 do
+    begin
+      S := ALines[I];
+      if S = '' then begin Y := Y - 8; Continue; end;
+      Kind := Copy(S, 1, 1);
+      Delete(S, 1, 2);
+      X := 45; MaxWidth := 505; FontSize := 10;
+      if Kind = 'H' then
+      begin
+        if Y < 100 then NewPage;
+        Y := Y - 10; FontSize := 15;
+      end else if Kind = 'S' then
+      begin
+        if Y < 85 then NewPage;
+        Y := Y - 5; FontSize := 12;
+      end else if Kind = 'R' then
+      begin
+        Sep := Pos(#9, S);
+        Field := Copy(S, 1, Sep - 1);
+        Delete(S, 1, Sep);
+        if Y < 120 then NewPage;
+        StartY := Y;
+        RowPage := Count;
+        WriteWrapped(Field, 45, 190, 10);
+        FieldY := Y;
+        Y := StartY;
+        WriteWrapped(S, 250, 300, 10);
+        if Count = RowPage then Y := Min(Y, FieldY);
+        Continue;
+      end;
+      WriteWrapped(S, X, MaxWidth, FontSize);
+      if Kind = 'H' then Y := Y - 5;
+    end;
+    FinishPage;
+    FillChar(W, SizeOf(W), 0);
+    W.Base.Version := 1;
+    W.Base.WriteBlock := PDFWriteBlock;
+    W.Stream := TFileStream.Create(AFileName, fmCreate);
+    try
+      if FPDF_SaveAsCopy(Doc, @W.Base, 0) = 0 then
+        raise EPDFiumViewer.Create('PDF export failed');
+    finally
+      W.Stream.Free;
+    end;
+  finally
+    if Page <> nil then FPDF_ClosePage(Page);
+    FPDF_CloseDocument(Doc);
+  end;
+end;
+
 procedure TFreePDF64PDFiumCore.SaveAs(const AFileName: string);
 var
   Destination, Temporary: string;
@@ -5736,7 +6248,7 @@ begin
   Destination := ExpandFileName(AFileName);
   if SameText(Destination, FFileName) then
     raise EPDFiumViewer.Create('Bitte unter einem neuen Dateinamen speichern.');
-  // Sicherheitsmeilenstein 2: Nie direkt in die Zieldatei schreiben.
+  // Nie direkt in die Zieldatei schreiben.
   // Die vorhandenen umfangreichen PDF-/Formularpruefungen laufen auf der
   // Zwischenkopie. Erst danach wird die Zieldatei ersetzt.
   Temporary := '';
@@ -5808,7 +6320,7 @@ var
       raise EPDFiumViewer.Create('PDFium konnte den Formularwert nicht vollstaendig lesen.');
     Result := string(PWideChar(@Data[0]));
   end;
-  // M2.9-M2.12: PDFium liefert Namen und Optionsbeschriftungen
+  // PDFium liefert Namen und Optionsbeschriftungen
   // einschließlich vererbter AcroForm-Eigenschaften direkt.
   function NativeFieldName(AForm, An: Pointer): UnicodeString;
   var
@@ -5871,7 +6383,7 @@ begin
     if P = nil then raise EPDFiumViewer.Create('Markierungsseite konnte nicht geladen werden.');
     try
       if S.IsCover then
-        A := FPDFPage_CreateAnnot(P, 5) // PDF_ANNOT_SQUARE (PDFium: 5; 4 is LINE)
+        A := FPDFPage_CreateAnnot(P, 5) // PDF_ANNOT_SQUARE (PDFium: 5; 4 entspricht LINE)
       else
         A := FPDFPage_CreateAnnot(P, 15); // PDF_ANNOT_INK
       if A = nil then raise EPDFiumViewer.Create('PDF-Markierung konnte nicht erzeugt werden.');
@@ -5933,7 +6445,7 @@ begin
       if FileExists(Stage) then DeleteFile(Stage);
     end;
   end;
-  // Patch 25: XFA-Datasets nach dem PDFium-Speichern mit den
+  // XFA-Datasets nach dem PDFium-Speichern mit den
   // tatsaechlichen AcroForm-Werten synchronisieren. Normale PDFs
   // bleiben unveraendert; unbekannte XFA-Strukturen werden abgewiesen.
   if FPDF_GetFormType(FDocument) in [2, 3] then
@@ -6056,7 +6568,7 @@ begin
   try
     if FPDF_GetPageCount(CheckDoc) <> FPageCount then
       raise EPDFiumViewer.Create('Die gespeicherte PDF enthaelt eine unerwartete Seitenzahl.');
-    // Patch 3b.23: Alle Widget-Annotationen nach dem Speichern
+    // Alle Widget-Annotationen nach dem Speichern
     // erneut zaehlen. So wird ein Verlust von Formularfeldern erkannt.
     SavedWidgetCount := 0;
     for CheckPageIndex := 0 to FPDF_GetPageCount(CheckDoc) - 1 do
@@ -6084,7 +6596,7 @@ begin
       raise EPDFiumViewer.Create(Format(
         'Die gespeicherte PDF hat eine abweichende Formularfeldanzahl (%d statt %d).',
         [SavedWidgetCount, OriginalWidgetCount]));
-    // Patch 3b.31: Auch die Verteilung der Formular-Widgets auf
+    // Auch die Verteilung der Formular-Widgets auf
     // die einzelnen Seiten muss beim Speichern erhalten bleiben.
     // Die Gesamtzahl allein erkennt Verschiebungen zwischen Seiten nicht.
     for CheckPageIndex := 0 to FPDF_GetPageCount(CheckDoc) - 1 do
@@ -6132,7 +6644,7 @@ begin
         FPDF_ClosePage(CheckPage);
       end;
     end;
-    // Patch 3b.24: Widget-Zustaende der gespeicherten PDF mit dem
+    // Widget-Zustaende der gespeicherten PDF mit dem
     // aktuellen PDFium-Dokument vergleichen (Werte /V und Status /AS).
     // Der Vergleich erfolgt seitenweise in der Annotationsreihenfolge.
     for CheckPageIndex := 0 to FPDF_GetPageCount(CheckDoc) - 1 do
@@ -6160,7 +6672,7 @@ begin
               raise EPDFiumViewer.Create('Formularvergleich: Annotationsreihenfolge weicht ab.');
             if FPDFAnnot_GetSubtype(SourceAnnot) = 20 then
             begin
-              // 3b.26: Position und Abmessungen der Widgets pruefen.
+              // Position und Abmessungen der Widgets pruefen.
               // PDFium liefert die Rechtecke in PDF-Punkten. Kleine
               // Rundungsabweichungen bis 0,05 pt werden toleriert.
               if (FPDFAnnot_GetRect(SourceAnnot, SourceWidgetRect) = 0) or
@@ -6175,7 +6687,7 @@ begin
                 raise EPDFiumViewer.Create(Format(
                   'Formularfeld-Position nach dem Speichern abweichend (Seite %d, Widget %d).',
                   [CheckPageIndex + 1, SourceIndex + 1]));
-              // 3b.28: Annotations-Flags (/F) vergleichen. Dazu gehoeren
+              // Annotations-Flags (/F) vergleichen. Dazu gehoeren
               // z.B. Sichtbarkeit, Druckbarkeit und Sperrung eines Widgets.
               // Anders als Stringwerte werden diese Flags direkt von
               // PDFium als Bitmaske ausgelesen.
@@ -6183,7 +6695,7 @@ begin
                 raise EPDFiumViewer.Create(Format(
                   'Formularfeld-Flags nach dem Speichern abweichend (Seite %d, Widget %d).',
                   [CheckPageIndex + 1, SourceIndex + 1]));
-              // 3b.25: Widget-Identitaet vor dem Wertvergleich pruefen.
+              // Widget-Identitaet vor dem Wertvergleich pruefen.
               // /T und /FT sind bei Radio-Kindern oft nicht direkt
               // vorhanden; auch leere Werte werden deshalb verglichen.
               if (ReadWidgetValue(SourceAnnot, 'T') <>
@@ -6193,7 +6705,7 @@ begin
                 raise EPDFiumViewer.Create(Format(
                   'Formularfeld-Zuordnung nach dem Speichern abweichend (Seite %d, Widget %d).',
                   [CheckPageIndex + 1, SourceIndex + 1]));
-              // 3b.27: Auch alternative Feldbezeichnungen vergleichen.
+              // Auch alternative Feldbezeichnungen vergleichen.
               // /TU = Benutzerbeschriftung (Tooltip), /TM = Mapping-Name.
               // Beide Angaben sind optional und koennen von Formularen
               // fuer die barrierefreie Bedienung bzw. den Datenexport
@@ -6205,7 +6717,7 @@ begin
                 raise EPDFiumViewer.Create(Format(
                   'Formularfeld-Metadaten nach dem Speichern abweichend (Seite %d, Widget %d).',
                   [CheckPageIndex + 1, SourceIndex + 1]));
-              // 3b.33: Standardwerte und Rich-Text-Inhalte duerfen
+              // Standardwerte und Rich-Text-Inhalte duerfen
               // beim Speichern nicht verloren gehen. Die Pruefung
               // erfasst die direkt am Widget hinterlegten Strings;
               // vererbte AcroForm-Werte werden weiterhin nicht gelesen.
@@ -6218,7 +6730,7 @@ begin
                 raise EPDFiumViewer.Create(Format(
                   'Formular-Standardwert oder Rich-Text nach dem Speichern abweichend (Seite %d, Widget %d).',
                   [CheckPageIndex + 1, SourceIndex + 1]));
-              // 3b.29: Direkt am Widget hinterlegte Darstellungs- und
+              // Direkt am Widget hinterlegte Darstellungs- und
               // Eingabevorgaben duerfen beim Speichern nicht verloren gehen.
               // /DA = Standard-Darstellungsanweisung (Schrift/Farbe),
               // /Q = Textausrichtung, /MaxLen = maximale Zeichenanzahl.
@@ -6256,7 +6768,7 @@ begin
         FPDF_ClosePage(CheckPage);
       end;
     end;
-    // M2.3: Zusaetzlich die effektiven Feldwerte ueber die native
+    // Zusaetzlich die effektiven Feldwerte ueber die native
     // PDFium-Formular-API vergleichen. /V am Widget allein reicht bei
     // vererbten AcroForm-Werten nicht aus. Nur fuer AcroForms aktiv.
     if (FormType = 1) and (OriginalWidgetCount > 0) then
@@ -6302,20 +6814,20 @@ begin
                         raise EPDFiumViewer.CreateFmt(
                           'Formulartyp nach Speichern abweichend (Seite %d, Feld %d).',
                           [CheckPageIndex + 1, CheckAnnotIndex + 1]);
-                      // M2.9: Native Feldflags (Pflichtfeld, Schreibschutz,
+                      // Native Feldflags (Pflichtfeld, Schreibschutz,
                       // Mehrzeiligkeit usw.) müssen erhalten bleiben.
                       if FPDFAnnot_GetFormFieldFlags(NativeSourceForm, SourceAnnot) <>
                          FPDFAnnot_GetFormFieldFlags(NativeSavedForm, CheckAnnot) then
                         raise EPDFiumViewer.CreateFmt(
                           'Formular-Feldflags nach Speichern abweichend (Seite %d, Feld %d).',
                           [CheckPageIndex + 1, CheckAnnotIndex + 1]);
-                      // M2.10: Effektiven, auch geerbten Feldnamen prüfen.
+                      // Effektiven, auch geerbten Feldnamen prüfen.
                       if NativeFieldName(NativeSourceForm, SourceAnnot) <>
                          NativeFieldName(NativeSavedForm, CheckAnnot) then
                         raise EPDFiumViewer.CreateFmt(
                           'Formular-Feldname nach Speichern abweichend (Seite %d, Feld %d).',
                           [CheckPageIndex + 1, CheckAnnotIndex + 1]);
-                      // M2.11: Auswahloptionen vollständig mit PDFium prüfen.
+                      // Auswahloptionen vollständig mit PDFium prüfen.
                       if NativeSourceType in [5, 6] then
                       begin
                         NativeOptionCount := FPDFAnnot_GetOptionCount(
@@ -6332,7 +6844,7 @@ begin
                               'Formular-Option nach Speichern abweichend (Seite %d, Feld %d, Option %d).',
                               [CheckPageIndex + 1, CheckAnnotIndex + 1, NativeOptionIndex + 1]);
                       end;
-                      // M2.12: Alle Feldwerte einschließlich Listenfeldern
+                      // Alle Feldwerte einschließlich Listenfeldern
                       // über die native PDFium-API vergleichen.
                       if NativeSourceType in [4, 5, 6] then
                       begin
@@ -6384,27 +6896,56 @@ function FPDFImageObj_GetImageFilterCount(ImageObject: Pointer): Integer; stdcal
 function FPDFImageObj_GetImageFilter(ImageObject: Pointer; Index: Integer; Buffer: PAnsiChar; BufLen: Cardinal): Cardinal; stdcall; external 'pdfium.dll';
 
 function TFreePDF64PDFiumCore.GetEmbeddedImages(
-  APageIndex: Integer): TArray<TPDFEmbeddedImageInfo>;
+  APageIndex: Integer; AIncludeNested: Boolean): TArray<TPDFEmbeddedImageInfo>;
+type
+  TImageMetadata = record
+    Width, Height: Cardinal;
+    HorizontalDpi, VerticalDpi: Single;
+    BitsPerPixel: Cardinal;
+    ColorSpace: Integer;
+    MarkedContentID: Integer;
+  end;
+  TGetMetadata = function(ImageObject, Page: Pointer; var Metadata: TImageMetadata): Integer; stdcall;
+  TFormCount = function(Obj: Pointer): Integer; stdcall;
+  TFormObject = function(Obj: Pointer; Index: Cardinal): Pointer; stdcall;
 var
+  FormCount: TFormCount;
+  FormObject: TFormObject;
+  GetMetadata: TGetMetadata;
+  Metadata: TImageMetadata;
   Page, Obj: Pointer;
   I, N, Count: Integer;
   Info: TPDFEmbeddedImageInfo;
-begin
-  SetLength(Result, 0);
-  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
-  Page := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
-  if Page = nil then Exit;
-  try
-    N := FPDFPage_CountObjects(Page);
-    Count := 0;
-    for I := 0 to N - 1 do
+  procedure Scan(Obj: Pointer; AIndex: Integer; const APath: string; Depth: Integer);
+  var K, C: Integer;
+  begin
+    if (Obj = nil) or (Depth > 64) then Exit;
+    if FPDFPageObj_GetType(Obj) = 5 then
     begin
-      Obj := FPDFPage_GetObject(Page, I);
-      if (Obj = nil) or (FPDFPageObj_GetType(Obj) <> 3) then Continue;
+      if AIncludeNested and Assigned(FormCount) and Assigned(FormObject) then
+      begin
+        C := FormCount(Obj);
+        for K := 0 to C - 1 do
+          Scan(FormObject(Obj, Cardinal(K)), -1, APath + '.' + IntToStr(K + 1), Depth + 1);
+      end;
+      Exit;
+    end;
+    if FPDFPageObj_GetType(Obj) <> 3 then Exit;
       Info := Default(TPDFEmbeddedImageInfo);
       Info.PageIndex := APageIndex;
-      Info.ObjectIndex := I;
+      Info.ObjectIndex := AIndex;
+      Info.InspectorObjectPath := APath;
       FPDFImageObj_GetImagePixelSize(Obj, Info.PixelWidth, Info.PixelHeight);
+      if Assigned(GetMetadata) then
+      begin
+        FillChar(Metadata, SizeOf(Metadata), 0);
+        if GetMetadata(Obj, Page, Metadata) <> 0 then
+        begin
+          Info.InspectorDpiX := Metadata.HorizontalDpi;
+          Info.InspectorDpiY := Metadata.VerticalDpi;
+          Info.InspectorColorSpace := Metadata.ColorSpace;
+        end;
+      end;
       // Original-JPEG nur bei explizitem DCTDecode-Filter anbieten.
       // Die rohe Bilddaten-API liefert nicht fuer jede PDF-Kodierung
       // einen direkt speicherbaren JPEG-Datenstrom.
@@ -6420,6 +6961,22 @@ begin
       SetLength(Result, Count + 1);
       Result[Count] := Info;
       Inc(Count);
+  end;
+begin
+  SetLength(Result, 0);
+  FormCount := TFormCount(GetProcAddress(GetModuleHandle('pdfium.dll'), 'FPDFFormObj_CountObjects'));
+  FormObject := TFormObject(GetProcAddress(GetModuleHandle('pdfium.dll'), 'FPDFFormObj_GetObject'));
+  GetMetadata := TGetMetadata(GetProcAddress(GetModuleHandle('pdfium.dll'), 'FPDFImageObj_GetImageMetadata'));
+  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
+  Page := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
+  if Page = nil then Exit;
+  try
+    N := FPDFPage_CountObjects(Page);
+    Count := 0;
+    for I := 0 to N - 1 do
+    begin
+      Obj := FPDFPage_GetObject(Page, I);
+      Scan(Obj, I, IntToStr(I + 1), 0);
     end;
   finally
     FPDF_ClosePage(Page);
@@ -6858,7 +7415,7 @@ begin
     ABitmap.Canvas.Brush.Style := bsClear;
     ABitmap.Canvas.Font.Name := 'Arial';
     ABitmap.Canvas.Font.Color := clBlack;
-    // Zoom- und DPI-abhaengige Textdarstellung aus Patch 3b.7.
+    // Zoom- und DPI-abhaengige Textdarstellung.
     if FPDF_GetPageHeightF(Page) > 0 then
       ABitmap.Canvas.Font.Height := -Max(8,
         Round(11 * AHeight / FPDF_GetPageHeightF(Page)))
@@ -6886,7 +7443,7 @@ begin
           StateLen := FPDFAnnot_GetStringValue(Annot, 'AS', nil, 0);
         if StateLen > 2 then
         begin
-          // Patch 3b.2: Sichtbare Widget-Vorschau auf der Bitmap.
+          // Sichtbare Widget-Vorschau auf der Bitmap.
           // Es werden KEINE internen Zustandsnamen als Text ausgegeben.
           // Die Darstellung ist nur eine Viewer-Vorschau, kein /AP-Stream.
           if (StateLen > 1024) or
@@ -7076,4 +7633,8 @@ begin
   end;
 end;
 
+initialization
+  LibraryInitLock := TCriticalSection.Create;
+finalization
+  LibraryInitLock.Free;
 end.

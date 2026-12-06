@@ -31,7 +31,6 @@ var
 function LoadPDFSearchFlags(const ASection: string): Cardinal;
 var Ini: TIniFile;
 begin
-  Result := 0;
   Ini := TIniFile.Create(ViewerIniFileName);
   try
     Result := Cardinal(Ini.ReadInteger(ASection, 'Flags', 0)) and 3;
@@ -185,9 +184,9 @@ begin
   if PairsDE <> nil then Exit;
   PairsDE := TStringList.Create;
   PairsEN := TStringList.Create;
-  AddPair('Textwasserzeichen hinzufügen ...', 'Add text watermark...');
+  AddPair('Textwasserzeichen hinzufügen...', 'Add text watermark...');
   AddPair('Textwasserzeichen', 'Text watermark');
-  AddPair('Bildwasserzeichen hinzufügen ...', 'Add image watermark...');
+  AddPair('Bildwasserzeichen hinzufügen...', 'Add image watermark...');
   AddPair('Bildwasserzeichen', 'Image watermark');
   AddPair('Bild für Wasserzeichen auswählen', 'Select watermark image');
   AddPair('Bildbreite (Prozent der Seitenbreite):', 'Image width (percent of page width):');
@@ -217,7 +216,7 @@ begin
   AddPair('Die Pflichtfeldprüfung konnte nicht ausgeführt werden: ', 'Could not check required fields: ');
   AddPair('Alle erkannten Pflichtfelder sind ausgefüllt.', 'All detected required fields are completed.');
   AddPair('Pflichtfeldprüfung fehlgeschlagen: ', 'Required-field check failed: ');
-  AddPair('Pflichtfelder pruefen ...', 'Check required fields...');
+  AddPair('Pflichtfelder pruefen...', 'Check required fields...');
   AddPair('Pflichtfeldpruefung fehlgeschlagen: ', 'Required-field check failed: ');
   AddPair('Pflichtfeldbericht', 'Required Fields Report');
   AddPair('Schliessen', 'Close');
@@ -241,14 +240,14 @@ begin
   AddPair('Dieses Pflichtfeld ist leer. Trotzdem leeren?', 'This required field is empty. Clear it anyway?');
   AddPair('Das Formularfeld konnte nicht geaendert werden.', 'The form field could not be changed.');
   AddPair('PDF-Auswahlliste', 'PDF selection list');
-  AddPair('Eintrag suchen ...', 'Search entries...');
+  AddPair('Eintrag suchen...', 'Search entries...');
   AddPair('Die Dropdown-Auswahl konnte nicht gespeichert werden.', 'The dropdown selection could not be saved.');
   AddPair('PDF-Formularfeld: Text bearbeiten', 'PDF form field: Edit text');
   AddPair('(Pflichtfeld)', '(required field)');
-  AddPair('Pflichtfelder prüfen ...', 'Check required fields...');
+  AddPair('Pflichtfelder prüfen...', 'Check required fields...');
   AddPair('Fehlende Pflichtfelder: ', 'Missing required fields: ');
   AddPair('Datei', 'File');
-  AddPair('PDFs zusammenführen ...', 'Merge PDFs...');
+  AddPair('PDFs zusammenführen...', 'Merge PDFs...');
   AddPair('PDFs auswählen und die Reihenfolge mit den Pfeilen festlegen.', 'Select PDFs and set their order using the arrows.');
   AddPair('Zusammenführen', 'Merge');
   AddPair('Zusammengeführte PDF speichern', 'Save merged PDF');
@@ -268,39 +267,42 @@ begin
   AddPair('Arbeitsbereiche speichern und verwalten', 'Save and manage workspaces');
   AddPair('Optionen', 'Options');
   AddPair('Hilfe', 'Help');
-  AddPair('PDFs und Bilder öffnen ...', 'Open PDFs and images...');
+  AddPair('PDFs und Bilder öffnen...', 'Open PDFs and images...');
   AddPair('PDFs und Bilder öffnen oder hierher ziehen (Strg+O)',
     'Open PDFs and images or drag them here (Ctrl+O)');
   AddPair('Eine oder mehrere PDFs und Bilder öffnen (Strg+O)',
     'Open one or more PDFs and images (Ctrl+O)');
   AddPair('Gespeicherte PDF- und Bild-Sammlungen öffnen und verwalten',
     'Open and manage saved PDF and image collections');
-  AddPair('PDF öffnen ...', 'Open PDF...');
+  AddPair('PDF öffnen...', 'Open PDF...');
   AddPair('PDF neu laden (Änderungen verwerfen)', 'Reload PDF (discard changes)');
   AddPair('FreePDF64 öffnen', 'Open FreePDF64');
   AddPair('Text suchen', 'Find text');
   AddPair('Globale PDF-Suche', 'Search all PDFs');
-  AddPair('Arbeitsbereich speichern ...', 'Save workspace...');
+  AddPair('Arbeitsbereich speichern...', 'Save workspace...');
   AddPair('Arbeitsbereich öffnen', 'Open workspace');
-  AddPair('Arbeitsbereiche verwalten ...', 'Manage workspaces...');
+  AddPair('Arbeitsbereiche verwalten...', 'Manage workspaces...');
   AddPair('Mit Windows starten', 'Start with Windows');
   AddPair('Beim Start minimieren', 'Start minimized');
   AddPair('Beim Schließen in den Infobereich', 'Minimize to notification area on close');
-  AddPair('PDF-Dateien mit dem FreePDF64-Viewer verknüpfen ...', 'Associate PDF files with FreePDF64-Viewer...');
+  AddPair('PDF-Dateien mit dem FreePDF64-Viewer verknüpfen...', 'Associate PDF files with FreePDF64-Viewer...');
   AddPair('Funktionsübersicht', 'Feature overview');
-  AddPair('Über FreePDF64-Viewer ...', 'About FreePDF64-Viewer...');
+  AddPair('Über FreePDF64-Viewer...', 'About FreePDF64-Viewer...');
   AddPair('FreePDF64-Viewer anzeigen', 'Show FreePDF64-Viewer');
   AddPair('FreePDF64-Viewer beenden', 'Exit FreePDF64-Viewer');
   AddPair('Arbeitsbereiche verwalten', 'Manage workspaces');
   AddPair('Meine Arbeitsbereiche', 'My workspaces');
-  AddPair('Arbeitsbereich suchen ...', 'Search workspaces ...');
-  AddPair('Inhalt anzeigen ...', 'Show contents ...');
+  AddPair('Arbeitsbereiche filtern...', 'Filter workspaces...');
+  AddPair('Inhalt anzeigen...', 'Show contents...');
   AddPair('Gespeicherte PDF-Sammlungen öffnen und verwalten', 'Open and manage saved PDF collections');
   AddPair('Name', 'Name');
-  AddPair('Gespeichert am', 'Saved on');
+  AddPair('Speicherdatum', 'Saved date');
   AddPair('PDFs', 'PDFs');
+  AddPair('Enthaltene Dateien', 'Contained files');
+  AddPair('Arbeitsbereich „%s“ gespeichert.', 'Workspace “%s” saved.');
+  AddPair('%d Arbeitsbereiche wirklich löschen?', 'Are you sure you want to delete %d workspaces?');
   AddPair('Öffnen', 'Open');
-  AddPair('Alle schließen + öffnen', 'Close all and open');
+  AddPair('Arbeitsbereich wiederherstellen', 'Restore workspace');
   AddPair('Umbenennen', 'Rename');
   AddPair('Löschen', 'Delete');
   AddPair('Schließen', 'Close');
@@ -310,7 +312,7 @@ begin
   AddPair('Weiter', 'Next');
   AddPair('Zurück', 'Back');
   AddPair('Speichern', 'Save');
-  AddPair('Speichern unter ...', 'Save as...');
+  AddPair('Speichern unter...', 'Save as...');
   AddPair('Seiten', 'Pages');
   AddPair('Inhalte', 'Bookmarks');
   AddPair('Inhaltsverzeichnis', 'Table of contents');
@@ -319,13 +321,13 @@ begin
   AddPair('Ausgewählte Seite(n) 90° gegen den Uhrzeigersinn drehen', 'Rotate selected page(s) 90° counterclockwise');
   AddPair('↑ Seite nach oben', '↑ Move page up');
   AddPair('↓ Seite nach unten', '↓ Move page down');
-  AddPair('Seite(n) extrahieren ...', 'Extract page(s)...');
-  AddPair('Bitte warten ...', 'Please wait...');
+  AddPair('Seite(n) extrahieren...', 'Extract page(s)...');
+  AddPair('Bitte warten...', 'Please wait...');
   AddPair('Diese PDF-Datei ist kennwortgeschützt:', 'This PDF is password protected:');
   AddPair('Bitte geben Sie das Kennwort zum Öffnen ein:', 'Enter the password to open:');
   AddPair('1 Seite', '1 page');
   AddPair('2 Seiten', '2 pages');
-  AddPair('● Speichern unter ...', '● Save as...');
+  AddPair('● Speichern unter...', '● Save as...');
   AddPair('Bearbeiten ▲', 'Edit ▲');
   AddPair('Bearbeiten ▼', 'Edit ▼');
   AddPair('Dokumenteigenschaften', 'Document properties');
@@ -374,7 +376,7 @@ begin
   AddPair('FreePDF64-Viewer Portable - Hilfe', 'FreePDF64-Viewer Portable - Help');
   AddPair('Willkommen beim FreePDF64-Viewer Portable', 'Welcome to FreePDF64-Viewer Portable');
   AddPair('PDF öffnen oder eine PDF-Datei hierher ziehen (Strg+O)', 'Open a PDF or drag a PDF file here (Ctrl+O)');
-  AddPair('Arbeitsbereich öffnen ...', 'Open workspace...');
+  AddPair('Arbeitsbereich öffnen...', 'Open workspace...');
   AddPair('Zuletzt geöffnete PDF-Dateien', 'Recently opened PDF files');
   AddPair('Zuletzt geöffnete Dateien', 'Recently opened files');
   AddPair('Diese Datei ist nicht mehr vorhanden:', 'This file no longer exists:');
@@ -391,7 +393,7 @@ begin
   AddPair('Trefferlimit 3000 erreicht. Suche angehalten.', '3,000-result limit reached. Search stopped.');
   AddPair('Suche angehalten: ', 'Search stopped: ');
   AddPair('Das Dokument wurde inzwischen geschlossen oder gewechselt.', 'The document has been closed or switched.');
-  AddPair('Treffer-PDF wird geladen ...', 'Loading matching PDF...');
+  AddPair('Treffer-PDF wird geladen...', 'Loading matching PDF...');
   AddPair('Eingebettete PDF-Anlagen', 'Embedded PDF attachments');
   AddPair('Diese PDF-Datei enthält keine eingebetteten Anlagen.', 'This PDF contains no embedded attachments.');
   AddPair('Doppelklick: Anlage öffnen.', 'Double-click to open attachment.');
@@ -401,9 +403,9 @@ begin
   AddPair('FreePDF64-Viewer – PDF-Kennwort', 'FreePDF64-Viewer – PDF password');
   AddPair('FreePDF64-Viewer - Hilfe', 'FreePDF64-Viewer - Help');
   AddPair('Datei(en) öffnen', 'Open file(s)');
-  AddPair('Es sind keine PDFs geöffnet.', 'No PDF documents are open.');
+  AddPair('Es sind keine unterstützten Dateien geöffnet.', 'No supported files are open.');
   AddPair('Arbeitsbereich löschen', 'Delete workspace');
-  AddPair('Arbeitsbereich wirklich löschen?', 'Really delete this workspace?');
+  AddPair('Soll der Arbeitsbereich wirklich gelöscht werden?', 'Are you sure you want to delete this workspace?');
   AddPair('nicht verfügbar', 'unavailable');
   AddPair('Projektseite im Webbrowser öffnen', 'Open project page in browser');
   AddPair('Nein für alle', 'No to all');
@@ -422,7 +424,7 @@ begin
   AddPair('Umschalt+F3: vorheriger Treffer', 'Shift+F3: Previous match');
   AddPair('Alle geöffneten PDF-Dokumente durchsuchen (Strg+Umschalt+F)', 'Search all open PDFs (Ctrl+Shift+F)');
   AddPair('Um wieviel Grad man die Seite(n) drehen möchte', 'Angle by which to rotate the page(s)');
-  AddPair('PDF wird geöffnet ...', 'Opening PDF...');
+  AddPair('PDF wird geöffnet...', 'Opening PDF...');
   AddPair('PDFs im neuen Tab, andere mit Windows öffnen.', 'Open PDFs in a new tab and other files with Windows.');
   AddPair('Anlagenfenster schließen', 'Close attachments window');
   AddPair('Diese Anlage kann aus Sicherheitsgründen nicht direkt gestartet werden.', 'This attachment cannot be opened directly for security reasons.');
@@ -448,7 +450,7 @@ begin
   AddPair('Bitte einen anderen Dateinamen wählen.', 'Please choose a different filename.');
   AddPair('Alle nicht gespeicherten Änderungen an dieser PDF verwerfen und ', 'Discard all unsaved changes to this PDF and ');
   AddPair('%d ausgewählte PDF-Seite(n) entfernen?', 'Remove %d selected PDF page(s)?');
-  AddPair('Das Original bleibt unverändert. Dauerhaft wird die Änderung erst mit "Speichern unter ...".', 'The original stays unchanged. Changes become permanent only after Save As.');
+  AddPair('Das Original bleibt unverändert. Dauerhaft wird die Änderung erst mit "Speichern unter...".', 'The original stays unchanged. Changes become permanent only after Save As.');
   AddPair('Verschlüsseltes PDF – Dokumenteigenschaften anzeigen', 'Encrypted PDF – show document properties');
   AddPair('Zurück / Weiter: Zur vorherigen oder nächsten PDF-Seite.', 'Back / Next: Go to previous or next PDF page.');
   AddPair('- / +: Ansicht verkleinern oder vergrößern.', '- / +: Zoom out or in.');
@@ -493,6 +495,15 @@ begin
   AddPair('Alle Tabs schließen', 'Close all tabs');
   AddPair('Neuer Arbeitsbereich', 'New workspace');
   AddPair('Arbeitsbereich speichern', 'Save workspace');
+  AddPair('Immer nachfragen', 'Always ask');
+  AddPair('Sitzungswiederherstellung', 'Session restoration');
+  AddPair('Erneute Nachfrage', 'Ask again');
+  AddPair('Automatisch wiederherstellen', 'Restore automatically');
+  AddPair('Startseite ohne Nachfrage', 'Open home page without asking');
+  AddPair('Letzte Sitzung wiederherstellen?', 'Restore last session?');
+  AddPair('Möchten Sie die zuletzt geöffneten Dokumente wiederherstellen?', 'Would you like to restore the previously opened documents?');
+  AddPair('Die letzte Sitzung konnte nicht gespeichert werden.', 'The last session could not be saved.');
+  AddPair('Fehler beim Laden des Arbeitsbereichs:', 'Error loading workspace:');
   AddPair('Arbeitsbereich aktualisieren', 'Update workspace');
   AddPair('Arbeitsbereich umbenennen', 'Rename workspace');
   AddPair('Speichern unter', 'Save as');
@@ -503,7 +514,7 @@ begin
   AddPair('Keine Treffer', 'No matches');
   AddPair('Vorkommen', 'Occurrences');
   AddPair('Suche abbrechen', 'Cancel search');
-  AddPair('Suche läuft ...', 'Searching...');
+  AddPair('Suche läuft...', 'Searching...');
   AddPair('Fertig', 'Done');
   AddPair('Alle auswählen', 'Select all');
   AddPair('Keine Auswahl', 'No selection');
@@ -530,7 +541,7 @@ begin
   AddPair('PDF-Dateien (*.pdf)', 'PDF files (*.pdf)');
   AddPair('Ausgewählte PDF-Seiten extrahieren', 'Extract selected PDF pages');
   AddPair('Ein "->" bedeutet Anlage(n) vorhanden', 'A "->" indicates attachment(s) are present');
-  AddPair('Farbe ...', 'Color...');
+  AddPair('Farbe...', 'Color...');
   AddPair('Ein "->" bedeutet Anlage(n) vorhanden', 'A "->" indicates attachment(s) are present');
   AddPair('1-3 oder 5-20 oder...', '1-3 or 5-20 or...');
   AddPair('Markierungswerkzeuge ein- oder ausblenden', 'Show or hide annotation tools');
@@ -597,7 +608,7 @@ begin
   AddPair('Text: %d Treffer', 'Text: %d matches');
   AddPair('Alle PDFs: %d Treffer', 'All PDFs: %d matches');
   AddPair('Laufende Suche abbrechen', 'Cancel the current search');
-  AddPair('Suchbegriff eingeben ...', 'Enter search term...');
+  AddPair('Suchbegriff eingeben...', 'Enter search term...');
   AddPair('%d Treffer – %d von %d Seiten durchsucht', '%d matches – %d of %d pages searched');
   AddPair('Fertig / angehalten: %d Treffer in %d durchsuchten Seiten', 'Finished / stopped: %d matches in %d pages searched');
   AddPair('Die Anlage konnte nicht extrahiert werden.', 'The attachment could not be extracted.');
@@ -616,7 +627,7 @@ begin
   AddPair('Geöffnete PDF-Registerkarten suchen (Strg+Umsch+A)', 'Search open PDF tabs (Ctrl+Shift+A)');
   AddPair('Anzahl geöffneter PDF-Registerkarten', 'Number of open PDF tabs');
   AddPair('PDF-Registerkartensuche', 'Search PDF tabs');
-  AddPair('Dateiname eingeben ...', 'Enter file name...');
+  AddPair('Dateiname eingeben...', 'Enter file name...');
   AddPair('Diese PDF-Datei ist nicht mehr vorhanden:', 'This PDF file no longer exists:');
   AddPair('Der Ordner ist nicht mehr vorhanden:', 'The folder no longer exists:');
   AddPair('Möchten Sie den Verlauf der zuletzt geöffneten PDF-Dateien löschen?', 'Clear the recently opened PDF history?');
@@ -808,8 +819,8 @@ begin
   AddPair('Nicht erlaubt', 'Not allowed');
   AddPair('Verschlüsselt', 'Encrypted');
   AddPair('Verschlüsselung', 'Encryption');
-  AddPair('PDF davor einfügen ...', 'Insert PDF before ...');
-  AddPair('PDF danach einfügen ...', 'Insert PDF after ...');
+  AddPair('PDF davor einfügen...', 'Insert PDF before...');
+  AddPair('PDF danach einfügen...', 'Insert PDF after...');
   AddPair('PDF-Datei zum Einfügen auswählen', 'Select PDF to insert');
   AddPair('%d PDF-Seite(n) eingefügt.', '%d PDF page(s) inserted.');
   AddPair('PDF konnte nicht eingefügt werden: ', 'Could not insert PDF: ');

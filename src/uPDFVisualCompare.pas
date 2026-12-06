@@ -3,10 +3,10 @@
 interface
 
 uses
-  Winapi.Windows, System.SysUtils, System.Classes, System.Math, System.Types,
+  Winapi.Windows, System.SysUtils, System.Classes, System.Math, System.Types, System.IniFiles,
   Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Dialogs,
   Vcl.ComCtrls,
-  uFreePDF64PDFiumCore, uPDFLanguage;
+  uFreePDF64PDFiumCore, uPDFLanguage, uPDFPortablePaths;
 
 // Visueller Seitenvergleich. Veraendert die Original-PDFs nicht.
 procedure ShowPDFVisualComparison(AOwner: TComponent;
@@ -31,7 +31,7 @@ type
     FSelectedRegion: Integer;
     FShowMarks: Boolean;
     FBaseLeft, FBaseRight: TBitmap;
-    // Keep the last three page comparisons in memory.
+    // Die letzten drei Seitenvergleiche im Cache halten.
     FCachePages: array[0..2] of Integer;
     FCacheLeft, FCacheRight: array[0..2] of TBitmap;
     FCacheRegions: array[0..2] of TArray<TRect>;
@@ -43,6 +43,8 @@ type
     FProgress: TProgressBar;
     FClosingAfterCancel: Boolean;
     FLeftFile, FRightFile: string;
+    procedure RestoreWindowSize;
+    procedure SaveWindowSize;
     procedure WorkerFinished(Sender: TObject);
     procedure CancelCompare(Sender: TObject);
     procedure CompareCloseQuery(Sender: TObject; var CanClose: Boolean);
@@ -128,8 +130,8 @@ begin
   OnCloseQuery := CompareCloseQuery;
   Caption := 'PDF comparison';
   if not FEnglish then Caption := 'PDF-Vergleich';
-  // Form dimensions are logical 96-DPI values converted to monitor pixels.
-  // Limit the initial window to the available work area on smaller screens.
+  // Logische Fenstermaße bei 96 DPI in Monitorpixel umrechnen.
+  // Anfängliche Fenstergröße auf den Monitorarbeitsbereich begrenzen.
   Width := Min(Winapi.Windows.MulDiv(1200, CurrentPPI, 96),
     Screen.WorkAreaWidth);
   Constraints.MinWidth := Min(Winapi.Windows.MulDiv(640, CurrentPPI, 96),
@@ -142,7 +144,7 @@ begin
     Screen.WorkAreaHeight);
   Position := poScreenCenter;
   BorderStyle := bsSizeable;
-  // Avoid background erasure between scaled TImage repaints on 4K/maximized windows.
+  // Hintergrund zwischen skalierten TImage-Zeichenvorgängen bei 4K oder maximiertem Fenster nicht löschen.
   DoubleBuffered := True;
   TopBar := TPanel.Create(Self);
   TopBar.Parent := Self;
@@ -306,7 +308,7 @@ var
 
   function ButtonWidth(B: TButton; MinimumLogicalWidth: Integer): Integer;
   begin
-    // Use the actual font metrics: translated captions must never be clipped.
+    // Tatsächliche Schriftmetriken verwenden, damit übersetzte Beschriftungen nicht abgeschnitten werden.
     Canvas.Font.Assign(B.Font);
     Result := Max(Winapi.Windows.MulDiv(MinimumLogicalWidth, CurrentPPI, 96),
       Canvas.TextWidth(B.Caption) + Winapi.Windows.MulDiv(24, CurrentPPI, 96));
@@ -341,7 +343,7 @@ begin
     PutButton(FNext, WNext);
     if TotalWidth + 2 * Margin > TopBar.ClientWidth then
     begin
-      // At narrow widths the controls use a second row, without shrinking text.
+      // Bei geringer Breite eine zweite Steuerelementzeile verwenden, ohne die Schrift zu verkleinern.
       RowY := Margin + ButtonH + Gap;
       LeftPos := Margin;
     end;
@@ -467,7 +469,7 @@ procedure TCompareForm.ToggleMarks(Sender: TObject);
 begin
   FShowMarks := not FShowMarks;
   PaintMarks;
-  // Die Bitmaps werden direkt aktualisiert; TImage muss sie neu zeichnen.
+  // Nach direkter Bitmap-Änderung TImage neu zeichnen.
   FLeftImage.Invalidate;
   FRightImage.Invalidate;
 end;
@@ -478,11 +480,11 @@ var
   Box: TRect;
   Pages: Integer;
 begin
-  // Update the existing displayed bitmaps in place: assigning a new Picture
-  // on every difference navigation can briefly clear the TImage controls.
-  // Copy the PDFium BGRA pixels without GDI alpha blending.
-  // Canvas.Draw can treat the alpha byte as transparency and turn a
-  // perfectly valid rendered page white, while the overlays remain visible.
+  // Die angezeigten Bitmaps direkt aktualisieren: Eine neue Picture-Zuweisung
+  // bei jedem Differenzwechsel kann die TImage-Steuerelemente kurzzeitig leeren.
+  // PDFium-BGRA-Pixel ohne GDI-Alpha-Blending kopieren.
+  // Canvas.Draw kann das Alpha-Byte als Transparenz interpretieren und eine
+  // korrekt gerenderte Seite weiß darstellen, während die Überlagerungen sichtbar bleiben.
   FLeftImage.Picture.Bitmap.PixelFormat := pf32bit;
   if (FLeftImage.Picture.Bitmap.Width <> FBaseLeft.Width) or
      (FLeftImage.Picture.Bitmap.Height <> FBaseLeft.Height) then
@@ -574,10 +576,74 @@ begin
   end;
 end;
 
+procedure TCompareForm.RestoreWindowSize;
+var
+  Ini: TIniFile;
+  W, H, P: Integer;
+  Area: TRect;
+begin
+  P := GetDpiForWindow(Handle);
+  if P <= 0 then P := Max(96, CurrentPPI);
+  Area := Monitor.WorkareaRect;
+  try
+    Ini := TIniFile.Create(ViewerIniFileName);
+    try
+      W := EnsureRange(Ini.ReadInteger('PDFVisualCompare', 'Width96', 1200), 640, 32767);
+      H := EnsureRange(Ini.ReadInteger('PDFVisualCompare', 'Height96', 850), 440, 32767);
+    finally
+      Ini.Free;
+    end;
+  except
+    Exit;
+  end;
+  Constraints.MinWidth := Min(MulDiv(640, P, 96), Area.Right - Area.Left);
+  Constraints.MinHeight := Min(MulDiv(440, P, 96), Area.Bottom - Area.Top);
+  W := Min(MulDiv(W, P, 96), Area.Right - Area.Left);
+  H := Min(MulDiv(H, P, 96), Area.Bottom - Area.Top);
+  Position := poDesigned;
+  SetBounds(Area.Left + (Area.Right - Area.Left - W) div 2,
+    Area.Top + (Area.Bottom - Area.Top - H) div 2, W, H);
+end;
+
+procedure TCompareForm.SaveWindowSize;
+var
+  Ini: TIniFile;
+  Placement: TWindowPlacement;
+  W, H, P: Integer;
+begin
+  P := GetDpiForWindow(Handle);
+  if P <= 0 then P := Max(96, CurrentPPI);
+  W := Width;
+  H := Height;
+  if WindowState <> wsNormal then
+  begin
+    FillChar(Placement, SizeOf(Placement), 0);
+    Placement.length := SizeOf(Placement);
+    if GetWindowPlacement(Handle, @Placement) then
+    begin
+      W := Placement.rcNormalPosition.Right - Placement.rcNormalPosition.Left;
+      H := Placement.rcNormalPosition.Bottom - Placement.rcNormalPosition.Top;
+    end;
+  end;
+  try
+    Ini := TIniFile.Create(ViewerIniFileName);
+    try
+      Ini.WriteInteger('PDFVisualCompare', 'Width96', MulDiv(W, 96, P));
+      Ini.WriteInteger('PDFVisualCompare', 'Height96', MulDiv(H, 96, P));
+    finally
+      Ini.Free;
+    end;
+  except
+    // Eine nicht verfügbare INI darf das Schließen des Vergleichs nicht verhindern.
+  end;
+end;
+
 procedure TCompareForm.CompareCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
   CanClose := FWorker = nil;
-  if not CanClose then
+  if CanClose then
+    SaveWindowSize
+  else
   begin
     FClosingAfterCancel := True;
     CancelCompare(nil);
@@ -704,7 +770,7 @@ const
   CellSize = 10;
   GridW = (W + CellSize - 1) div CellSize;
   GridH = (H + CellSize - 1) div CellSize;
-  // Require multiple meaningful pixels in a cell, not a single noisy pixel.
+  // Mehrere relevante Pixel pro Zelle verlangen, nicht nur ein einzelnes Störpixel.
   MinCellPixels = 3;
 var
   X, Y, I, D, Pages, CX, CY, NX, NY, Head, Tail, N, Count: Integer;
@@ -767,8 +833,8 @@ begin
   SetLength(Seen, GridW * GridH);
   SetLength(Queue, GridW * GridH);
 
-  // Detect page aspect-ratio differences as well as image-pixel differences.
-  // Missing pages are already compared against the white background.
+  // Unterschiede im Seitenverhältnis und in den Bildpixeln erkennen.
+  // Fehlende Seiten werden bereits mit weißem Hintergrund verglichen.
   DifferentSize := False;
   if (FPage < LeftCore.PageCount) and (FPage < RightCore.PageCount) and
      LeftCore.PageSize(FPage, LW, LH) and
@@ -796,14 +862,14 @@ begin
       D := Abs(Integer(L[I]) - Integer(R[I])) +
            Abs(Integer(L[I + 1]) - Integer(R[I + 1])) +
            Abs(Integer(L[I + 2]) - Integer(R[I + 2]));
-      // Preserve small, real colour/text edits while ignoring near-identical
-      // pixels produced by different PDF rasterisation and antialiasing.
+      // Kleine tatsächliche Farb- und Textänderungen berücksichtigen, nahezu identische
+      // Pixelabweichungen durch unterschiedliche PDF-Rasterung und Kantenglättung ignorieren.
       if D <= 52 then Continue;
 
-      // A one-pixel displacement of an antialiased edge can cause a large
-      // direct difference. Only for moderate differences, check whether
-      // BOTH pixels match a neighbouring pixel in the opposite image.
-      // Strong differences are kept, so inserted/removed strokes survive.
+      // Eine um ein Pixel verschobene geglättete Kante kann eine große direkte
+      // Differenz verursachen. Nur bei mäßigen Abweichungen prüfen, ob
+      // beide Pixel einem Nachbarpixel im jeweils anderen Bild entsprechen.
+      // Starke Abweichungen beibehalten, damit hinzugefügte oder entfernte Striche sichtbar bleiben.
       if D < 145 then
       begin
         EdgeBestL := D;
@@ -883,7 +949,7 @@ begin
         AddNeighbour(NX, NY - 1);
         AddNeighbour(NX, NY + 1);
       end;
-      // A single cell is accepted only if it contains substantial changes.
+      // Eine einzelne Zelle nur bei erheblichen Änderungen akzeptieren.
       if (Count = 1) and (Hits[Cell] < 9) then Continue;
       Box := Rect(Max(0, MinX * CellSize - 2),
         Max(0, MinY * CellSize - 2),
@@ -897,8 +963,8 @@ begin
 
   if DifferentSize then
   begin
-    // The differing page proportions are a structural change even if
-    // both pages happen to contain only white background.
+    // Abweichende Seitenproportionen sind auch dann eine strukturelle Änderung,
+    // wenn beide Seiten lediglich weißen Hintergrund enthalten.
     SetLength(FRegions, Length(FRegions) + 1);
     FRegions[High(FRegions)] := Rect(1, 1, W - 2, H - 2);
   end;
@@ -920,6 +986,8 @@ var
 begin
   Dialog := TCompareForm.CreateCompare(AOwner, ALeftFile, ARightFile, AEnglish);
   try
+    Dialog.RestoreWindowSize;
+    Dialog.CompareResize(Dialog);
     Dialog.ShowModal;
   finally
     Dialog.Free;

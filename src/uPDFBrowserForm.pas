@@ -1,4 +1,4 @@
-﻿// FreePDF64 - PDFium-only PDF-Anzeige (ohne WebView4Delphi)
+﻿// FreePDF64 - PDF-Anzeige ausschließlich mit PDFium (ohne WebView4Delphi)
 unit uPDFBrowserForm;
 interface
 uses
@@ -41,7 +41,8 @@ type
     procedure CMDialogKey(var Message: TCMDialogKey); message CM_DIALOGKEY;
   private
     FPDFiumView: TFreePDF64PDFiumView;
-    // M81: einfache Bildansicht ohne PDFium oder neue Grafik-Symbolleiste.
+    FOnThumbDrop: TPDFThumbDropEvent;
+    // Einfache Bildansicht ohne PDFium oder neue Grafik-Symbolleiste.
     FImageScroll: TScrollBox;
     FImageDisplay: TImage;
     FImageZoom: Double;
@@ -99,10 +100,12 @@ type
     FSearchTerm: string;
     FStartPage: Integer;
     FWorkspaceZoom: Double;
+    FInitialZoomChoice, FInitialLayoutChoice: Integer;
     FWorkspaceFit: Boolean;
     FWorkspaceX, FWorkspaceY: Integer;
     FWorkspaceRestorePending: Boolean;
     FWorkspaceLayoutPending: Boolean;
+    FWorkspaceSidebarWidth96: Integer;
     FWorkspaceViewMode: Integer;
     FWorkspaceTwoPage, FWorkspaceContinuous, FWorkspaceSidebar: Boolean;
     FTabbedPDFMode: Boolean;
@@ -178,6 +181,8 @@ type
     procedure OpenSavedPDF(const AFileName: string; AHasAttachments: Boolean);
     procedure SetAttachmentIndicator(AHasAttachments: Boolean);
     procedure HideLoadingHintForInactiveTab;
+    property OnThumbDrop: TPDFThumbDropEvent read FOnThumbDrop write FOnThumbDrop;
+    property PDFiumView: TFreePDF64PDFiumView read FPDFiumView;
     procedure RequestPDFLoad;
     procedure RequestPDFLoadFast;
     procedure ShowPDFSearch;
@@ -195,11 +200,15 @@ type
     function WorkspaceContinuous: Boolean;
     function RibbonHandToolActive: Boolean;
     function RibbonActiveToolCommand: Integer;
+    function RibbonFontStyle: TFontStyles;
     function WorkspaceSidebarVisible: Boolean;
+    function WorkspaceSidebarWidth96: Integer;
+    procedure SetWorkspaceSidebarWidth(AWidth96: Integer);
     procedure SetWorkspaceLayout(AViewMode: Integer; ATwoPage, AContinuous, ASidebar: Boolean);
     function WorkspacePage: Integer;
     function WorkspaceMeasureUnit: Integer;
     procedure RibbonShowPage(APage: Integer);
+    function NavigateByKey(AKey: Word): Boolean;
     function WorkspaceZoom: Double;
     function WorkspaceFit: Boolean;
     function WorkspaceScrollX: Integer;
@@ -217,6 +226,8 @@ type
     function SaveUnsavedPDFChanges: Boolean;
     procedure SetFullScreenDisplay(AEnabled: Boolean);
     procedure ZoomPDF(AIncrease: Boolean);
+    property InitialZoomChoice: Integer read FInitialZoomChoice write FInitialZoomChoice;
+    property InitialLayoutChoice: Integer read FInitialLayoutChoice write FInitialLayoutChoice;
     function CurrentPDFZoomPercent: Integer;
     function CurrentPDFZoomMode: Integer;
     procedure SetPDFZoomPercent(APercent: Integer);
@@ -233,9 +244,16 @@ type
     property StartPage: Integer read FStartPage write FStartPage;
     property StandalonePDFMode: Boolean read FStandalonePDFMode write FStandalonePDFMode;
   end;
+// Vorladen nur beim Erststart; Besitzuebergabe an das PDF-Formular.
+procedure StartStartupPDFLoad(const AFileName: string);
+procedure ReleaseStartupPDFLoad;
+
 implementation
 
 uses uPDFPortableAttachments;
+
+var
+  StartupPDFLoad: TPDFBackgroundLoad;
 
 type
   TGDIPlusStartupInput = record
@@ -447,8 +465,9 @@ var
   Img: TImage;
 begin
   Stream := TBytesStream.Create(TNetEncoding.Base64.DecodeStringToBytes('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAeklEQVR4nO2V7QmAIBBA3+9arIRasj1aoC20PQyhQKhMzYMIHwjiB887OA8qCdjC48TlYiZV8EgVyAgUYAAN9BIC4xWRlhDYp0r9fAQKWHdRJyFI4VaQkueD6N80xAgs3mU3HyhAC0yBV7q95o1gjmgs7kw2Nrd7/YcNTKpn6azOZZ0AAAAASUVORK5CYII='));
-  Png := TPngImage.Create;
+  Png := nil;
   try
+    Png := TPngImage.Create;
     Png.LoadFromStream(Stream);
     Img := TImage.Create(AButton);
     Img.Parent := AButton;
@@ -561,6 +580,18 @@ begin
       Job.Free;
       Exit;
     end;
+    if FWorkspaceLayoutPending or FWorkspaceRestorePending then
+    begin
+      FPDFiumView.InitialZoomChoice := 0;
+      FPDFiumView.InitialLayoutChoice := -1;
+    end
+    else
+    begin
+      FPDFiumView.InitialZoomChoice := FInitialZoomChoice;
+      FPDFiumView.InitialLayoutChoice := FInitialLayoutChoice;
+    end;
+    // Breite vor dem ersten PDF-Layout wiederherstellen.
+    FPDFiumView.RestoreWorkspaceSidebarWidth(FWorkspaceSidebarWidth96);
     if Job.PasswordRequired then
     begin
       // Kennwortdialog ausschliesslich im UI-Thread; alter OpenPDF-Pfad.
@@ -595,16 +626,9 @@ begin
       FPDFiumView.SearchText(FSearchTerm);
 
     end;
-    // After the asynchronous PDF initialization, restore the thumbnail
-    // preference for every newly opened PDF (including FreePDF64 launches).
+    // Nach der asynchronen PDF-Initialisierung die Einstellung der Miniaturansicht
+    // für jede neu geöffnete PDF wiederherstellen (auch beim Start aus FreePDF64).
     FPDFiumView.ApplySavedThumbnailsAfterLoad;
-    // Seitenzahl erst nach erfolgreichem PDFium-Laden zwischenspeichern.
-    // Die Startseite liest nur diesen Cache und oeffnet keine PDFs.
-    if (FPDFiumView <> nil) and (FPDFiumView.GlobalPageCount > 0) and
-       FileExists(PDFFileName) then
-    begin
-      SaveRecentPageCount(PDFFileName, FPDFiumView.GlobalPageCount);
-    end;
     FNavigationDone := True;
     FNavigationSucceeded := True;
     FPendingFirstDisplay := True;
@@ -628,6 +652,22 @@ begin
   SetLoadingHint(False);
   FPDFLoadInProgress := False;
   Job.Free;
+  // Erste Darstellung ohne weiteren Lade-Timer, sobald das Tab-Layout steht.
+  if FNavigationSucceeded and FPendingFirstDisplay and Visible and
+     ((not (Parent is TTabSheet)) or
+      (TTabSheet(Parent).PageControl.ActivePage = TTabSheet(Parent))) then
+    RefreshActiveTabPDF;
+  // Erst die sichtbare Seite zeichnen, danach den optionalen Verlaufscache.
+  if FNavigationSucceeded and (FPDFiumView <> nil) then
+  begin
+    if FPDFiumView.FirstPageReady and Visible then
+      FPDFiumView.Update;
+    try
+      SaveRecentPageCount(PDFFileName, FPDFiumView.GlobalPageCount);
+    except
+      // Ein nicht beschreibbarer Verlaufscache darf die PDF nicht blockieren.
+    end;
+  end;
 
 end;
 
@@ -662,6 +702,12 @@ begin
     Result := FPDFiumView.WorkspaceTwoPage;
 end;
 
+function TPDFBrowserForm.RibbonFontStyle: TFontStyles;
+begin
+  Result := [];
+  if FPDFiumView <> nil then Result := FPDFiumView.RibbonFontStyle;
+end;
+
 function TPDFBrowserForm.RibbonActiveToolCommand: Integer;
 begin
   Result := 0;
@@ -693,6 +739,20 @@ begin
     Result := FPDFiumView.WorkspaceSidebarVisible;
 end;
 
+function TPDFBrowserForm.WorkspaceSidebarWidth96: Integer;
+begin
+  Result := FWorkspaceSidebarWidth96;
+  if (FPDFiumView <> nil) and FNavigationSucceeded then
+    Result := FPDFiumView.WorkspaceSidebarWidth96;
+end;
+
+procedure TPDFBrowserForm.SetWorkspaceSidebarWidth(AWidth96: Integer);
+begin
+  FWorkspaceSidebarWidth96 := AWidth96;
+  if (FPDFiumView <> nil) and FNavigationSucceeded then
+    FPDFiumView.RestoreWorkspaceSidebarWidth(AWidth96);
+end;
+
 procedure TPDFBrowserForm.SetWorkspaceLayout(AViewMode: Integer;
   ATwoPage, AContinuous, ASidebar: Boolean);
 begin
@@ -720,6 +780,14 @@ begin
   Result := -1;
   if (FPDFiumView <> nil) and FNavigationSucceeded and not IsBasicImage then
     Result := FPDFiumView.WorkspaceMeasureUnit;
+end;
+
+function TPDFBrowserForm.NavigateByKey(AKey: Word): Boolean;
+begin
+  Result := False;
+  if FClosing or not FNavigationSucceeded or (FPDFiumView = nil) or
+     IsBasicImage then Exit;
+  Result := FPDFiumView.NavigateByKey(AKey);
 end;
 
 procedure TPDFBrowserForm.RibbonShowPage(APage: Integer);
@@ -861,11 +929,11 @@ procedure TPDFBrowserForm.RefreshLanguage;
 begin
   TranslatePDFControls(Self);
   if FOpenPDFButton <> nil then
-    FOpenPDFButton.Hint := ToolbarHintBrowser('PDFs und Bilder öffnen ... (Strg+O)', 'Open PDFs and images... (Ctrl+O)');
+    FOpenPDFButton.Hint := ToolbarHintBrowser('PDFs und Bilder öffnen... (Strg+O)', 'Open PDFs and images... (Ctrl+O)');
   if FWorkspacesButton <> nil then
   begin
     FWorkspacesButton.Caption := '';
-    FWorkspacesButton.Hint := ToolbarHintBrowser('LMB: Arbeitsbereiche verwalten ...' + sLineBreak + 'RMB: Arbeitsbereich speichern ...', 'LMB: Manage workspaces ...' + sLineBreak + 'RMB: Save workspace ...');
+    FWorkspacesButton.Hint := ToolbarHintBrowser('LMB: Arbeitsbereiche verwalten...' + sLineBreak + 'RMB: Arbeitsbereich speichern...', 'LMB: Manage workspaces...' + sLineBreak + 'RMB: Save workspace...');
   end;
   if FFindButton <> nil then
     FFindButton.Hint := ToolbarHintBrowser(
@@ -893,8 +961,8 @@ begin
     FImageButtons[4].Hint := ToolbarHintBrowser('Ganze Bild', 'Fit image');
     FImageButtons[5].Hint := ToolbarHintBrowser('Bildbreite anpassen', 'Fit image width');
     FImageButtons[6].Hint := ToolbarHintBrowser('Originalgröße (100 %)', 'Actual size (100%)');
-    FImageButtons[7].Hint := ToolbarHintBrowser('Bild speichern unter ...', 'Save image as...');
-    FImageButtons[8].Hint := ToolbarHintBrowser('Bild drucken ...', 'Print image...');
+    FImageButtons[7].Hint := ToolbarHintBrowser('Bild speichern unter...', 'Save image as...');
+    FImageButtons[8].Hint := ToolbarHintBrowser('Bild drucken...', 'Print image...');
     if FImageZoomLabel <> nil then
       FImageZoomLabel.Hint := ToolbarHintBrowser('Aktueller Bildzoom', 'Current image zoom');
   end;
@@ -932,9 +1000,9 @@ end;
 
 procedure TPDFBrowserForm.ApplyRibbonNavigationLayout;
 begin
-  // Ribbon-only mode is limited to document tabs. Keep the toolbar controls
-  // allocated: existing actions, attachment state and split view still use
-  // their handlers. Only the obsolete navigation surfaces are hidden.
+  // Der reine Ribbon-Modus gilt nur für Dokumentregister. Die Steuerelemente
+  // der Symbolleiste bleiben erhalten: Aktionen, Anlagenstatus und Zweifensteransicht
+  // nutzen weiterhin deren Ereignisroutinen. Nur die alten Navigationsleisten ausblenden.
   if not FTabbedPDFMode then Exit;
   if FToolbar <> nil then FToolbar.Visible := False;
   if FPDFiumView <> nil then
@@ -952,16 +1020,16 @@ end;
 
 procedure TPDFBrowserForm.UpdateAttachmentWindowPosition;
 const
-  EdgeGap = 12;
   HeightPercent = 48;
 var
   ViewRect, AttachmentRect: TRect;
   NewLeft, NewTop, NewHeight, NewWidth: Integer;
-  ViewWidth, ViewHeight: Integer;
+  ViewWidth, ViewHeight, EdgeGap: Integer;
   PDFOrigin: TPoint;
 begin
   if (AttachmentWindowHandle = 0) or not IsWindow(AttachmentWindowHandle) or
      not Assigned(FPDFiumView) then Exit;
+  EdgeGap := MulDiv(4, Max(96, CurrentPPI), 96);
   PDFOrigin := FPDFiumView.ClientToScreen(Point(0, 0));
   ViewRect := Rect(PDFOrigin.X, PDFOrigin.Y,
     PDFOrigin.X + FPDFiumView.ClientWidth,
@@ -978,7 +1046,7 @@ begin
     ViewWidth - 2 * EdgeGap);
   // Anlagenfenster etwas hoeher positionieren; die TListBox behaelt
   // ihren nativen vertikalen Scrollbalken bei vielen Anlagen.
-  NewTop := ViewRect.Top + EdgeGap + MulDiv(40, CurrentPPI, 96);
+  NewTop := ViewRect.Top + EdgeGap;
   NewHeight := Min((ViewHeight * HeightPercent) div 100,
     ViewRect.Bottom - NewTop - EdgeGap);
   // Bei kleinen PDF-Fenstern darf das Anlagenfenster nicht hinausragen.
@@ -1041,7 +1109,7 @@ begin
   else FOpenPDFButton.Font.Size := 15;
   FOpenPDFButton.Width := ScalePx(32);
   FOpenPDFButton.Height := 28;
-  FOpenPDFButton.Hint := ToolbarHintBrowser('PDFs und Bilder öffnen ... (Strg+O)', 'Open PDFs and images... (Ctrl+O)');
+  FOpenPDFButton.Hint := ToolbarHintBrowser('PDFs und Bilder öffnen... (Strg+O)', 'Open PDFs and images... (Ctrl+O)');
   FOpenPDFButton.ShowHint := True;
   FOpenPDFButton.OnClick := OpenPDFToolbarClick;
 
@@ -1052,7 +1120,7 @@ begin
   FWorkspacesButton.Font.Name := 'Segoe UI Symbol';
   FWorkspacesButton.Font.Size := 12;
   FWorkspacesButton.Height := 28;
-  FWorkspacesButton.Hint := ToolbarHintBrowser('LMB: Arbeitsbereiche verwalten ...' + sLineBreak + 'RMB: Arbeitsbereich speichern ...', 'LMB: Manage workspaces ...' + sLineBreak + 'RMB: Save workspace ...');
+  FWorkspacesButton.Hint := ToolbarHintBrowser('LMB: Arbeitsbereiche verwalten...' + sLineBreak + 'RMB: Arbeitsbereich speichern...', 'LMB: Manage workspaces...' + sLineBreak + 'RMB: Save workspace...');
   FWorkspacesButton.ShowHint := True;
   FWorkspacesButton.OnClick := OpenWorkspacesToolbarClick;
   FWorkspacesButton.OnMouseUp := WorkspacesToolbarMouseUp;
@@ -1270,9 +1338,9 @@ begin
   begin
     // Anlagenfenster anzeigen und aktivieren, damit Tastatureingaben
     // ohne einen zusaetzlichen Mausklick direkt dort ankommen.
+    UpdateAttachmentWindowPosition;
     SetWindowPos(AttachmentWindowHandle, HWND_TOPMOST,
       0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
-    UpdateAttachmentWindowPosition;
     SetForegroundWindow(AttachmentWindowHandle);
     Winapi.Windows.SetFocus(AttachmentWindowHandle);
   end;
@@ -1428,7 +1496,7 @@ begin
     if FImageButtons[0] = nil then ShowBasicImage;
     Exit;
   end;
-  if FNavigationSucceeded then Exit;
+  if FNavigationSucceeded or FPDFLoadInProgress then Exit;
   // Beim aktiven Tabwechsel ist die VCL-Tabumschaltung bereits erfolgt.
   // Die kurze Wartezeit des normalen Erststarts ist hier unnoetig.
   // Das Laden selbst bleibt asynchron; keine Blockade des UI-Threads.
@@ -1436,14 +1504,69 @@ begin
   if FLoadRequested and TimerPDF.Enabled then
   begin
     TimerPDF.Enabled := False;
-    TimerPDF.Interval := 20;
+    TimerPDF.Interval := 1;
     TimerPDF.Enabled := True;
   end;
 end;
 
-procedure TPDFBrowserForm.RefreshActiveTabPDF;
+function CreatePDFLoad(const AFileName: string): TPDFBackgroundLoad;
 var
-  LoadJob: TPDFBackgroundLoad;
+  Job: TPDFBackgroundLoad;
+begin
+  Job := TPDFBackgroundLoad.Create;
+  try
+    Job.FileName := AFileName;
+    Job.Thread := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        try
+          Job.Core := TFreePDF64PDFiumCore.Create;
+          Job.Core.OpenFile(Job.FileName);
+        except
+          on E: EPDFiumPasswordRequired do Job.PasswordRequired := True;
+          on E: Exception do Job.ErrorText := E.Message;
+        end;
+        TInterlocked.Exchange(Job.Finished, 1);
+      end);
+    Job.Thread.FreeOnTerminate := False;
+    Job.Thread.Start;
+  except
+    Job.Free;
+    raise;
+  end;
+  Result := Job;
+end;
+
+procedure ReleaseStartupPDFLoad;
+begin
+  FreeAndNil(StartupPDFLoad);
+end;
+
+procedure StartStartupPDFLoad(const AFileName: string);
+begin
+  ReleaseStartupPDFLoad;
+  try
+    StartupPDFLoad := CreatePDFLoad(AFileName);
+  except
+    // Bei fehlgeschlagenem Vorladen bleibt der normale Ladepfad erhalten.
+    StartupPDFLoad := nil;
+  end;
+end;
+
+function TakeStartupPDFLoad(const AFileName: string): TPDFBackgroundLoad;
+begin
+  Result := nil;
+  if StartupPDFLoad = nil then Exit;
+  if SameText(StartupPDFLoad.FileName, AFileName) then
+  begin
+    Result := StartupPDFLoad;
+    StartupPDFLoad := nil;
+  end
+  else
+    ReleaseStartupPDFLoad;
+end;
+
+procedure TPDFBrowserForm.RefreshActiveTabPDF;
 begin
   if FClosing or IsBasicImage or (FPDFiumView = nil) then Exit;
   if FPDFLoadInProgress then
@@ -1483,6 +1606,7 @@ begin
       end;
 
       FPendingFirstDisplay := False;
+      FPDFiumView.RenderFirstDisplayNow;
     end;
     TimerPDF.Enabled := FPendingFirstDisplay or
       (not FPDFiumView.FirstPageReady);
@@ -1520,37 +1644,22 @@ begin
   // Die Uebernahme und der Aufbau der sichtbaren Seiten erfolgen im UI-Thread.
 
   SetAttachmentIndicator(False);
-  FBackgroundLoad := TPDFBackgroundLoad.Create;
-  FBackgroundLoad.FileName := PDFFileName;
-  LoadJob := FBackgroundLoad;
-  FBackgroundLoad.Thread := TThread.CreateAnonymousThread(
-    procedure
-    var
-      Job: TPDFBackgroundLoad;
-    begin
-      Job := LoadJob;
-      try
-        Job.Core := TFreePDF64PDFiumCore.Create;
-
-        Job.Core.OpenFile(Job.FileName);
-
-      except
-        on E: EPDFiumPasswordRequired do Job.PasswordRequired := True;
-        on E: Exception do Job.ErrorText := E.Message;
-      end;
-
-      TInterlocked.Exchange(Job.Finished, 1);
-    end);
-  FBackgroundLoad.Thread.FreeOnTerminate := False;
   try
-    FBackgroundLoad.Thread.Start;
+    if FBackgroundLoad = nil then
+      FBackgroundLoad := TakeStartupPDFLoad(PDFFileName);
+    if FBackgroundLoad = nil then
+      FBackgroundLoad := CreatePDFLoad(PDFFileName);
   except
     FPDFLoadInProgress := False;
     SetLoadingHint(False);
     FreeAndNil(FBackgroundLoad);
     raise;
   end;
-  TimerPDF.Enabled := True;
+  // Ein bereits fertiger Parallelstart braucht keinen weiteren Timer-Tick.
+  if TInterlocked.CompareExchange(FBackgroundLoad.Finished, 0, 0) <> 0 then
+    FinishBackgroundLoad
+  else
+    TimerPDF.Enabled := True;
 end;
 
 procedure TPDFBrowserForm.OpenSavedPDF(const AFileName: string;
@@ -2142,8 +2251,9 @@ begin
     end;
     2, 3: begin
       Src := TBitmap.Create;
-      Dst := TBitmap.Create;
+      Dst := nil;
       try
+        Dst := TBitmap.Create;
         Src.Assign(FImageDisplay.Picture.Graphic);
         Src.PixelFormat := pf32bit;
         W := Src.Width; H := Src.Height;
@@ -2220,7 +2330,7 @@ begin
   UpdateImageLayout;
 end;
 
-// Monochrome zoom cursor, scaled to the Windows cursor dimensions.
+// Einfarbiger Zoomcursor in der Windows-Cursorgröße.
 const
   crImageZoom = TCursor(24101);
 
@@ -2420,7 +2530,7 @@ begin
       try
         if (Page < Cardinal(Length(FTIFFRotations))) and (FTIFFRotations[Page] <> 0) then
         begin
-          // GDI+ RotateFlipType: 1=90°, 2=180°, 3=270° clockwise.
+          // GDI+ RotateFlipType: 1=90°, 2=180°, 3=270° im Uhrzeigersinn.
           Status := GdipImageRotateFlip(Frame, FTIFFRotations[Page]);
           if Status <> 0 then raise Exception.Create('TIFF: rotation failed');
         end;
@@ -2430,7 +2540,7 @@ begin
           Status := GdipSaveImageToFile(Frame, PWideChar(TargetName), Encoder, @Params);
           if Status <> 0 then raise Exception.CreateFmt('TIFF: save failed (%d)', [Status]);
           FirstFrame := Frame;
-          Frame := nil; // keep first image alive until Flush
+          Frame := nil; // Erstes Bild bis Flush erhalten
         end
         else
         begin
@@ -2541,8 +2651,9 @@ begin
   Result := False;
   if not IsBasicImage then Exit;
   Source := TBitmap.Create;
-  Thumb := TBitmap.Create;
+  Thumb := nil;
   try
+    Thumb := TBitmap.Create;
     if (FImageDisplay <> nil) and (FImageDisplay.Picture.Graphic <> nil) and
        (FImageDisplay.Picture.Width > 0) and (FImageDisplay.Picture.Height > 0) then
       Source.Assign(FImageDisplay.Picture.Graphic)
@@ -2646,7 +2757,7 @@ begin
     ContextItem := TMenuItem.Create(ImagePopup); ContextItem.Caption := ToolbarHintBrowser('Ganze Bild anzeigen', 'Fit whole image'); ContextItem.Tag := 4; ContextItem.OnClick := ImageContextClick; ImagePopup.Items.Add(ContextItem);
     ContextItem := TMenuItem.Create(ImagePopup); ContextItem.Caption := '-'; ImagePopup.Items.Add(ContextItem);
     ContextItem := TMenuItem.Create(ImagePopup); ContextItem.Caption := ToolbarHintBrowser('Bild in Zwischenablage kopieren', 'Copy image to clipboard'); ContextItem.Tag := 20; ContextItem.OnClick := ImageContextClick; ImagePopup.Items.Add(ContextItem);
-    ContextItem := TMenuItem.Create(ImagePopup); ContextItem.Caption := ToolbarHintBrowser('Bild speichern unter ...', 'Save image as ...'); ContextItem.Tag := 7; ContextItem.OnClick := ImageContextClick; ImagePopup.Items.Add(ContextItem);
+    ContextItem := TMenuItem.Create(ImagePopup); ContextItem.Caption := ToolbarHintBrowser('Bild speichern unter...', 'Save image as...'); ContextItem.Tag := 7; ContextItem.OnClick := ImageContextClick; ImagePopup.Items.Add(ContextItem);
     FImageScroll.PopupMenu := ImagePopup;
 
     // Mausrad-Ereignis wird vom Formular empfangen (VCL-Ereignisweitergabe).
@@ -2757,7 +2868,7 @@ begin
   if FToolbar <> nil then FToolbar.BringToFront;
   if FOpenPDFButton <> nil then
     FOpenPDFButton.Hint := ToolbarHintBrowser(
-      'PDFs und Bilder öffnen ... (Strg+O)',
+      'PDFs und Bilder öffnen... (Strg+O)',
       'Open PDFs and images... (Ctrl+O)');
   FNavigationDone := True;
   FNavigationSucceeded := True;
@@ -2776,9 +2887,25 @@ begin
   // Das Parent-HWND muss vor der PDFium-Kindfenstererzeugung existieren.
   if FPDFiumView = nil then
   begin
+    // Datei parallel zur Erzeugung der PDF-Ansicht laden, nur im aktiven Tab.
+    if not FClosing and not FNavigationDone and (FBackgroundLoad = nil) and
+       FileExists(PDFFileName) and
+       ((not (Parent is TTabSheet)) or
+        (TTabSheet(Parent).PageControl.ActivePage = TTabSheet(Parent))) then
+    begin
+      try
+        FBackgroundLoad := TakeStartupPDFLoad(PDFFileName);
+        if FBackgroundLoad = nil then
+          FBackgroundLoad := CreatePDFLoad(PDFFileName);
+      except
+        // Normaler Ladepfad bleibt als Rückfalllösung erhalten.
+        FreeAndNil(FBackgroundLoad);
+      end;
+    end;
     if Parent <> nil then Parent.HandleNeeded;
     HandleNeeded;
     FPDFiumView := TFreePDF64PDFiumView.CreateInParent(Self, Self);
+    FPDFiumView.OnThumbDrop := FOnThumbDrop;
     FPDFiumView.OnHandToolChanged := HandToolStateChanged;
     FPDFiumView.Align := alClient;
     FPDFiumView.OnSearchCountChanged := UpdateSearchCount;
@@ -2838,9 +2965,13 @@ begin
     // Designaufruf noch nicht. Nach dem Erzeugen nachfaerben.
     ApplyToolbarDesign(FToolbarDesignIndex);
   end;
-  // Beide Symbolleisten bei ausreichender Breite in einer Zeile anordnen.
-  UpdateUnifiedToolbar;
-  ReflowNavigationToolbar;
+  // Im Ribbon-Modus sind die alten Werkzeugleisten unsichtbar.
+  // Ihre Zusammenfuehrung ist fuer die erste PDF-Anzeige nicht erforderlich.
+  if not FTabbedPDFMode or FSplitToolbarIsolated then
+  begin
+    UpdateUnifiedToolbar;
+    ReflowNavigationToolbar;
+  end;
   ApplyRibbonNavigationLayout;
   Caption := PDFFileName;
   // Auch eingebettete PDF-Formulare muessen beim ersten Anzeigen laden.
@@ -3716,8 +3847,11 @@ end;
 procedure TPDFBrowserForm.FormResize(Sender: TObject);
 begin
   if FImageDisplay <> nil then UpdateImageLayout;
-  UpdateUnifiedToolbar;
-  ReflowNavigationToolbar;
+  if not FTabbedPDFMode or IsBasicImage or FSplitToolbarIsolated then
+  begin
+    UpdateUnifiedToolbar;
+    ReflowNavigationToolbar;
+  end;
   ApplyRibbonNavigationLayout;
   if (FSearchRibbonCountPanel <> nil) and FSearchRibbonCountPanel.Visible then
     FSearchRibbonCountPanel.BringToFront;

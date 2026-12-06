@@ -3,17 +3,20 @@
 // =======================
 // PROJEKT UND KONTAKT
 // -------------------
-// Projektseite: https://github.com/FreePDF64
+// Projektseite: https://github.com/FreePDF64/FreePDF64ViewerPortable
 // E-Mail:       FreePDF64@outlook.com
-// Copyright © 2026 FreePDF64
+// Copyright © 2026 Michael Tesch
 //
 program FreePDF64ViewerPortable;
 
 uses
   Winapi.Windows,
+  Winapi.Messages,
   System.SysUtils,
   System.Classes,
   Vcl.Forms,
+  Vcl.Graphics,
+  Vcl.ExtCtrls,
   uFreePDF64PDFiumCore in 'uFreePDF64PDFiumCore.pas',
   uFreePDF64PDFiumView in 'uFreePDF64PDFiumView.pas',
   uPDFAttachmentTemp in 'uPDFAttachmentTemp.pas',
@@ -25,7 +28,14 @@ uses
 
 {$R *.res}
 
+type
+  TStartupFileLoader = class
+    procedure TimerTick(Sender: TObject);
+  end;
+
 var
+  StartupLoader: TStartupFileLoader;
+  StartupTimer: TTimer;
   ErrorLogger: TPDFErrorLogger;
   Viewer: TPDFTabsForm;
   Browser: TPDFBrowserForm;
@@ -38,8 +48,42 @@ var
   AlreadyRunning: Boolean;
   RestartLaunch: Boolean;
   WaitResult: DWORD;
+procedure TStartupFileLoader.TimerTick(Sender: TObject);
+begin
+  StartupTimer.Enabled := False;
+  if ParamCount > 1 then Viewer.BeginMultiPDFLoad;
+  try
+    for I := 1 to ParamCount do
+    begin
+      PDFFile := ExpandFileName(ParamStr(I));
+      if FileExists(PDFFile) and
+         IsSupportedViewerFile(PDFFile) then
+      begin
+        if Viewer.ActivateExistingPDF(PDFFile) then Continue;
+        Browser := TPDFBrowserForm.Create(nil);
+        try
+          Browser.PDFFileName := PDFFile;
+          Browser.StandalonePDFMode := False;
+          Viewer.AddPDF(Browser);
+        except
+          Browser.Free;
+          raise;
+        end;
+      end;
+    end;
+  finally
+    try
+      if ParamCount > 1 then Viewer.EndMultiPDFLoad;
+    finally
+      Viewer.FinishStartupDocumentOpen;
+    end;
+  end;
+end;
+
 begin
   ErrorLogger := nil;
+  StartupLoader := nil;
+  StartupTimer := nil;
   // Prozessübergreifende Sperre: auch parallele Explorer-Aufrufe
   // dürfen niemals ein zweites Viewer-Fenster erzeugen.
   SingleInstanceMutex := CreateMutex(nil, True,
@@ -53,7 +97,10 @@ begin
     // Der bisherige Viewer beendet sich erst nach dem Speichern/Schliessen.
     WaitResult := WaitForSingleObject(SingleInstanceMutex, 30000);
     if (WaitResult <> WAIT_OBJECT_0) and (WaitResult <> WAIT_ABANDONED) then
+    begin
+      CloseHandle(SingleInstanceMutex);
       Exit;
+    end;
     AlreadyRunning := False; // Mutex gehoert jetzt diesem Prozess.
   end;
   // Bei normalem Zweitstart wurde der Mutex nicht erworben.
@@ -66,13 +113,7 @@ begin
   PDFArgs := TStringList.Create;
   try
     for I := 1 to ParamCount do
-      if (SameText(ExtractFileExt(ParamStr(I)), '.pdf') or
-          SameText(ExtractFileExt(ParamStr(I)), '.jpg') or
-          SameText(ExtractFileExt(ParamStr(I)), '.jpeg') or
-          SameText(ExtractFileExt(ParamStr(I)), '.png') or
-          SameText(ExtractFileExt(ParamStr(I)), '.bmp') or
-          SameText(ExtractFileExt(ParamStr(I)), '.tif') or
-          SameText(ExtractFileExt(ParamStr(I)), '.tiff')) and
+      if IsSupportedViewerFile(ParamStr(I)) and
          FileExists(ExpandFileName(ParamStr(I))) then
         PDFArgs.Add(ExpandFileName(ParamStr(I)));
 
@@ -111,8 +152,12 @@ begin
     PDFArgs.Free;
   end;
   Application.Initialize;
+  // Load the embedded icon explicitly before creating any window.
+  Application.Icon.LoadFromResourceName(HInstance, 'MAINICON');
+  Application.HintColor := clWhite;
+  Application.HintHidePause := 12000;
   // Zentrale Fehlerbehandlung fuer unbehandelte VCL-Exceptions.
-  // Die Log-Datei wird neben der EXE im Programmverzeichnis angelegt.
+  // Der Speicherort richtet sich nach dem portablen Datenverzeichnis.
   ErrorLogger := TPDFErrorLogger.Create;
   Application.OnException := ErrorLogger.HandleException;
   Application.MainFormOnTaskbar := True;
@@ -122,34 +167,14 @@ begin
   // Anlagen nicht mehr beim Oeffnen jeder PDF untersuchen.
   // Der Bueroklammer-Button erstellt die Anlagenliste bei Bedarf.
   PDFTabAttachmentsInitializer := nil;
+  // PDFium parallel zum Aufbau der VCL-Oberflaeche starten.
+  // Nur ein eindeutiger PDF-Parameter; Bilder und Sammelstarts unveraendert.
+  if (ParamCount = 1) and SameText(ExtractFileExt(ParamStr(1)), '.pdf') and
+     FileExists(ExpandFileName(ParamStr(1))) then
+    StartStartupPDFLoad(ExpandFileName(ParamStr(1)));
   Application.CreateForm(TPDFTabsForm, PDFTabsWindow);
   Viewer := PDFTabsWindow;
-  // Hauptfensterhandle wird mit WS_MINIMIZE erzeugt, falls gewuenscht.
   Viewer.HandleNeeded;
-  for I := 1 to ParamCount do
-  begin
-    PDFFile := ExpandFileName(ParamStr(I));
-    if FileExists(PDFFile) and
-       (SameText(ExtractFileExt(PDFFile), '.pdf') or
-        SameText(ExtractFileExt(PDFFile), '.jpg') or
-        SameText(ExtractFileExt(PDFFile), '.jpeg') or
-        SameText(ExtractFileExt(PDFFile), '.png') or
-        SameText(ExtractFileExt(PDFFile), '.bmp') or
-        SameText(ExtractFileExt(PDFFile), '.tif') or
-        SameText(ExtractFileExt(PDFFile), '.tiff')) then
-    begin
-      if Viewer.ActivateExistingPDF(PDFFile) then Continue;
-      Browser := TPDFBrowserForm.Create(nil);
-      try
-        Browser.PDFFileName := PDFFile;
-        Browser.StandalonePDFMode := False;
-        Viewer.AddPDF(Browser);
-      except
-        Browser.Free;
-        raise;
-      end;
-    end;
-  end;
   // VCL muss das Hauptfenster selbst im minimierten Zustand anzeigen.
   // ShowMainForm=False plus nachtraegliches ShowWindow verursachte ein
   // grosses weisses Fenster und inkonsistente Taskleisten-Zustaende.
@@ -157,6 +182,16 @@ begin
   // VCL zeigt die Hauptform zuerst korrekt an; die optionale
   // Minimierung erfolgt erst nach OnShow (WM_APP + 198).
   Application.ShowMainForm := True;
+  // Erst nach dem Anzeigen der Hauptform im VCL-Nachrichtenloop laden.
+  if ParamCount > 0 then
+  begin
+    StartupLoader := TStartupFileLoader.Create;
+    StartupTimer := TTimer.Create(nil);
+    StartupTimer.Enabled := False;
+    StartupTimer.Interval := 15;
+    StartupTimer.OnTimer := StartupLoader.TimerTick;
+    StartupTimer.Enabled := True;
+  end;
   Application.Run;
   except
     on E: Exception do
@@ -177,6 +212,9 @@ begin
     end;
   end;
   finally
+    ReleaseStartupPDFLoad;
+    FreeAndNil(StartupTimer);
+    FreeAndNil(StartupLoader);
     Application.OnException := nil;
     FreeAndNil(ErrorLogger);
     if not AlreadyRunning then ReleaseMutex(SingleInstanceMutex);

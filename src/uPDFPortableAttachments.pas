@@ -18,10 +18,13 @@ type
   TPDFAttachmentNoticeForm = class(TForm)
   private
     FAttachmentList: TListBox;
+    FInfoLabel: TLabel;
+    FExtractButton, FRemoveButton: TButton;
     FOpenedPDFs: TStringList;
     FCloseButton: TButton;
     FSourcePDF: string;
     FPDFBrowser: TPDFBrowserForm;
+    procedure UpdateAttachmentState(Sender: TObject);
     procedure DisplaySavedPDF(const AFileName: string);
     procedure NoticeFormClose(Sender: TObject; var Action: TCloseAction);
     procedure CloseButtonClick(Sender: TObject);
@@ -38,46 +41,6 @@ type
     destructor Destroy; override;
   end;
 
-
-function RunProcess(FileName: string; ShowCmd: DWORD; wait: Boolean;
-  ProcID: PDWORD): Longword;
-var
-  StartupInfo: TStartupInfo;
-  ProcessInfo: TProcessInformation;
-begin
-  Result := WAIT_FAILED;
-  FillChar(StartupInfo, SizeOf(StartupInfo), 0);
-  FillChar(ProcessInfo, SizeOf(ProcessInfo), 0);
-
-  if Trim(FileName) = '' then
-    Exit;
-
-  StartupInfo.cb := SizeOf(StartupInfo);
-  StartupInfo.dwFlags := STARTF_USESHOWWINDOW or STARTF_FORCEONFEEDBACK;
-  StartupInfo.wShowWindow := ShowCmd;
-  if not CreateProcess(nil, PChar(FileName), nil, nil, False,
-    CREATE_NEW_CONSOLE or NORMAL_PRIORITY_CLASS, nil, nil, StartupInfo,
-    ProcessInfo) then
-    Exit;
-
-  // Beide Handles werden auf jedem Ausführungspfad freigegeben.
-  // Das Verhalten für asynchronen Start und Rückgabewerte bleibt erhalten.
-  try
-    if not wait then
-    begin
-      if ProcID <> nil then
-        ProcID^ := ProcessInfo.dwProcessId;
-      Exit;
-    end;
-    WaitForSingleObject(ProcessInfo.hProcess, INFINITE);
-    GetExitCodeProcess(ProcessInfo.hProcess, Result);
-  finally
-    if ProcessInfo.hProcess <> 0 then
-      CloseHandle(ProcessInfo.hProcess);
-    if ProcessInfo.hThread <> 0 then
-      CloseHandle(ProcessInfo.hThread);
-  end;
-end;
 
 function FPDF_LoadDocument(FileName, Password: PAnsiChar): Pointer; stdcall; external 'pdfium.dll';
 procedure FPDF_CloseDocument(Doc: Pointer); stdcall; external 'pdfium.dll';
@@ -309,6 +272,7 @@ begin
   HeaderPanel.Anchors := [akLeft, akTop, akRight];
 
   InfoLabel := TLabel.Create(Self);
+  FInfoLabel := InfoLabel;
   InfoLabel.Parent := HeaderPanel;
   InfoLabel.AutoSize := False;
   InfoLabel.WordWrap := True;
@@ -330,6 +294,7 @@ begin
   BottomPanel.BevelOuter := bvNone;
 
   ExtractButton := TButton.Create(Self);
+  FExtractButton := ExtractButton;
   ExtractButton.Parent := BottomPanel;
   ExtractButton.Caption := Tr('Extrahieren');
   ExtractButton.SetBounds(Px(224), Px(8), Px(100), Px(28));
@@ -344,6 +309,7 @@ begin
   AddButton.OnClick := AddButtonClick;
 
   RemoveButton := TButton.Create(Self);
+  FRemoveButton := RemoveButton;
   RemoveButton.Parent := BottomPanel;
   RemoveButton.Caption := Tr('Entfernen');
   RemoveButton.SetBounds(Px(116), Px(8), Px(100), Px(28));
@@ -369,6 +335,7 @@ begin
   FAttachmentList.MultiSelect := True;
   FAttachmentList.ExtendedSelect := True;
   FAttachmentList.OnDblClick := AttachmentDoubleClick;
+  FAttachmentList.OnClick := UpdateAttachmentState;
   FOpenedPDFs := TStringList.Create;
 
   if AttachmentNames <> nil then
@@ -384,19 +351,18 @@ begin
 
   // Extrahieren und Entfernen sind nur bei vorhandenen
   // Listeneinträgen sinnvoll. Hinzufügen bleibt immer möglich.
-  ExtractButton.Enabled := FAttachmentList.Items.Count > 0;
-  RemoveButton.Enabled := FAttachmentList.Items.Count > 0;
   ApplyPDFDialogDesign(Self);
+  UpdateAttachmentState(nil);
   AddButton.Enabled := True;
 
-  // Verfügbaren Bildschirmarbeitsbereich ermitteln.
+  // Bildschirmarbeitsbereich ermitteln.
   if Assigned(PDFForm) then
     WorkArea := Screen.MonitorFromWindow(
       PDFForm.Handle).WorkareaRect
   else
     WorkArea := Screen.WorkAreaRect;
 
-  // Verfügbaren Bildschirmarbeitsbereich ermitteln.
+  // Bildschirmarbeitsbereich ermitteln.
   if Assigned(PDFForm) then
     WorkArea := Screen.MonitorFromWindow(
       PDFForm.Handle).WorkareaRect
@@ -439,10 +405,33 @@ begin
 
 end;
 
+procedure TPDFAttachmentNoticeForm.UpdateAttachmentState(Sender: TObject);
+begin
+  if not Assigned(FAttachmentList) then Exit;
+  if FAttachmentList.Items.Count = 0 then
+    FInfoLabel.Caption := Tr('Diese PDF-Datei enthält keine eingebetteten Anlagen.')
+  else
+    FInfoLabel.Caption := Tr('Doppelklick: Anlage öffnen.') + sLineBreak +
+      Tr('PDFs im neuen Tab, andere mit Windows öffnen.');
+  FExtractButton.Enabled := FAttachmentList.SelCount > 0;
+  FRemoveButton.Enabled := FAttachmentList.SelCount > 0;
+end;
+
 procedure TPDFAttachmentNoticeForm.DisplaySavedPDF(const AFileName: string);
 var
   Tab: TTabSheet;
+  Names: TStringList;
 begin
+  Names := TStringList.Create;
+  try
+    if PDFiumAttachmentNames(AFileName, Names) then
+      FAttachmentList.Items.Assign(Names)
+    else
+      FAttachmentList.Items.Clear;
+  finally
+    Names.Free;
+  end;
+  UpdateAttachmentState(nil);
   if not Assigned(FPDFBrowser) or not FileExists(AFileName) then Exit;
   // Die neue PDF im vorhandenen Register laden, nicht in einem neuen Tab.
   FPDFBrowser.OpenSavedPDF(AFileName, FAttachmentList.Items.Count > 0);

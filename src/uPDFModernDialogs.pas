@@ -39,7 +39,7 @@ begin
   OldPosition := VertScrollBar.Position;
   Step := MulDiv(48, CurrentPPI, 96);
   if Step < 1 then Step := 1;
-  // Positiver WheelDelta bedeutet nach oben scrollen.
+  // Positiver WheelDelta: nach oben scrollen.
   VertScrollBar.Position := OldPosition - MulDiv(WheelDelta, Step, WHEEL_DELTA);
   Result := VertScrollBar.Position <> OldPosition;
   if not Result then
@@ -235,7 +235,7 @@ begin
        (Pos('attachment(s) added:', LowerCase(DisplayMsg)) = 0) then
       DisplayMsg := WrapLongTokens(DisplayMsg, 58);
 
-    // Etwas breiterer Dialog, damit die Nachricht den verfügbaren Platz besser nutzt.
+    // Breiterer Dialog für den Nachrichtentext.
     DialogW := MulDiv(620, Scale, 96);
     // Die verfügbare Fläche des Monitors verwenden, auf dem der Viewer liegt.
     // SPI_GETWORKAREA liefert sonst unter Umständen die Fläche des Primärmonitors.

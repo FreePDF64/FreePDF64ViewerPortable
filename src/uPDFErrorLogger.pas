@@ -46,8 +46,7 @@ var
   Stream: TFileStream;
   Bytes: TBytes;
 begin
-  // UTF-8 ohne BOM: Die Log-Datei bleibt auch bei mehreren Eintraegen
-  // problemlos lesbar und wird bei jedem Fehler nur kurz geoeffnet.
+  // Logeinträge als UTF-8 ohne BOM anhängen.
   Bytes := TEncoding.UTF8.GetBytes(AText);
   if Length(Bytes) = 0 then
     Exit;
@@ -55,8 +54,6 @@ begin
   FCriticalSection.Acquire;
   try
     try
-      // Datei-Modus einmal bestimmen; der Schreib- und Freigabepfad
-      // ist fuer neue und bereits vorhandene Logdateien identisch.
       if FileExists(FLogFileName) then
         Stream := TFileStream.Create(FLogFileName,
           fmOpenReadWrite or fmShareDenyNone)
@@ -70,8 +67,8 @@ begin
         Stream.Free;
       end;
     except
-      // Ein Fehler beim Protokollieren darf niemals einen zweiten
-      // Fehler ausloesen oder den Viewer zusaetzlich beeintraechtigen.
+      // Fehler beim Protokollieren dürfen keinen weiteren
+      // Fehler auslösen oder den Viewer beeinträchtigen.
     end;
   finally
     FCriticalSection.Release;
@@ -111,7 +108,7 @@ begin
   try
     LogException(SenderText, E);
   except
-    // Die Fehlerbehandlung darf selbst keine Exception nach aussen geben.
+    // Keine Exceptions aus der Fehlerbehandlung weiterreichen.
   end;
 
   // VCL-Standarddialog anzeigen. Die Exception ist damit im zentralen
@@ -120,7 +117,7 @@ begin
   try
     Application.ShowException(E);
   except
-    // Auch ein Fehler beim Anzeigen der Meldung darf nicht eskalieren.
+    // Fehler bei der Meldungsanzeige abfangen.
   end;
 end;
 

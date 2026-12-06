@@ -15,7 +15,7 @@ implementation
 uses System.IOUtils, System.RegularExpressions, Vcl.StdCtrls, Vcl.Controls,
   Vcl.Dialogs, Vcl.Graphics, Winapi.Windows, Math, System.ZLib;
 
-// PDFium is already bundled with the Viewer; no additional binaries are required.
+// Verwendet die mitgelieferte PDFium-Bibliothek.
 function MetaFPDF_LoadDocument(FileName, Password: PAnsiChar): Pointer; stdcall;
   external 'pdfium.dll' name 'FPDF_LoadDocument';
 procedure MetaFPDF_CloseDocument(Doc: Pointer); stdcall;
@@ -78,7 +78,7 @@ end;
 function Enc(const S: string): string;
 var I: Integer;
 begin
-  // PDF Unicode text string, UTF-16BE with BOM, encoded as hexadecimal.
+  // PDF-Unicode-Text, UTF-16BE mit BOM, hexadezimal kodiert.
   Result := '<FEFF';
   for I := 1 to Length(S) do
     Result := Result + IntToHex(Ord(S[I]), 4);
@@ -135,7 +135,7 @@ var Src, Dst: TFileStream; Tail: TBytes; S, Trailer, Root, IDPart: string;
     Result := Copy(XML, 1, Match.Index-1) + Replacement +
       Copy(XML, Match.Index+Match.Length, MaxInt);
   end;
-  // One byte-writing path for all text encodings. The PDF syntax remains ASCII.
+  // Gemeinsame Schreibroutine für Bytes; die PDF-Syntax bleibt ASCII.
   procedure WriteEncoded(const Text: string; Encoding: TEncoding);
   var
     B: TBytes;
@@ -166,14 +166,14 @@ begin
     if (Prev < 0) or (Prev >= Src.Size) then
       raise Exception.Create('Invalid PDF cross-reference offset.');
     // An incremental classic xref section may follow an existing xref stream.
-    // The /Prev pointer retains the complete preceding cross-reference chain.
+    // Der Zeiger /Prev erhält die vollständige vorherige Querverweiskette.
     Src.Position := Prev;
     SetLength(Tail, Integer(Min(Src.Size-Prev, Int64(16))));
     Src.ReadBuffer(Tail[0], Length(Tail));
     IsXRefStream := Copy(TrimLeft(TEncoding.ASCII.GetString(Tail)), 1, 4) <> 'xref';
     if IsXRefStream then
     begin
-      // Read the object header and its dictionary, not the compressed stream.
+      // Objektkopf und Dictionary lesen, nicht den komprimierten Stream.
       Src.Position := Prev;
       ReadSize := Integer(Min(Src.Size - Prev, Int64(65536)));
       SetLength(Tail, ReadSize);
@@ -190,7 +190,7 @@ begin
     end
     else
     begin
-      // Classic xref: the trailer preceding the final startxref.
+      // Klassische xref: Trailer vor dem letzten startxref.
       I := S.LastIndexOf('trailer');
       if I < 0 then raise Exception.Create('PDF trailer not found.');
       Trailer := Copy(S, I+8, MaxInt);
@@ -203,10 +203,10 @@ begin
     if (Size < 1) or (Size > 99999999) then raise Exception.Create('Invalid PDF object count.');
     if TRegEx.IsMatch(Trailer, '/Encrypt\b') then
       raise Exception.Create('Encrypted PDFs are not supported.');
-    // Hybrid-reference PDFs retain their previous xref table and /XRefStm.
-    // An appended classic xref update can point to the prior revision via /Prev.
-    // Do not carry /XRefStm into the newly generated trailer.
-    // Read-only, bounded-memory scan; also works for large PDFs.
+    // PDFs mit Hybridreferenzen behalten ihre vorherige xref-Tabelle und /XRefStm.
+    // Eine angehängte klassische xref-Aktualisierung kann über /Prev auf die vorherige Revision verweisen.
+    // /XRefStm nicht in den neu erzeugten Trailer übernehmen.
+    // Nur lesender Scan mit begrenztem Speicherbedarf, auch für große PDFs.
     // Overlap catches markers crossing a chunk boundary.
     Src.Position := 0;
     SetLength(Scan, 1024*1024);
@@ -222,8 +222,8 @@ begin
       else
         Carry := ChunkText;
     until False;
-    // Locate an uncompressed XMP metadata stream. Complex XMP layouts are rejected,
-    // rather than silently producing conflicting Info and XMP values.
+    // Einen unkomprimierten XMP-Metadatenstrom suchen. Komplexe XMP-Strukturen ablehnen,
+    // statt widersprüchliche Info- und XMP-Werte zu erzeugen.
     MetaObj := -1; XmpSource := '';
     Src.Position := 0;
     SetLength(Scan, 1024*1024);
@@ -239,8 +239,8 @@ begin
     until False;
     if MetaObj >= 0 then
     begin
-      // This branch supports ordinary, uncompressed XML XMP packets (including
-      // the Ghostscript-produced PDF64-HowTo.pdf test document).
+      // Dieser Zweig unterstützt gewöhnliche unkomprimierte XML-XMP-Pakete,
+      // auch das mit Ghostscript erzeugte Testdokument PDF64-HowTo.pdf.
       Src.Position := 0;
       Carry := '';
       MetaPos := -1;
@@ -285,7 +285,7 @@ begin
           try
             DecodedXmp := TMemoryStream.Create;
             try
-              // Bounded decompression to avoid decompression bombs.
+              // Begrenzte Dekompression zum Schutz vor Dekompressionsbomben.
               repeat
                 SetLength(EncodedXmp, 16384);
                 Got := ZStream.Read(EncodedXmp[0], Length(EncodedXmp));
@@ -317,18 +317,18 @@ begin
     if TRegEx.IsMatch(Trailer, '/ID\s*\[\s*<[^>]+>\s*<[^>]+>\s*\]') then
       IDPart := TRegEx.Match(Trailer, '/ID\s*\[\s*<[^>]+>\s*<[^>]+>\s*\]').Value;
     NewObj := Size;
-    // Always create an exclusive temporary file in the destination directory.
-    // Never open the user's destination with fmCreate.
+    // Temporäre Datei stets exklusiv im Zielverzeichnis anlegen.
+    // Zieldatei des Benutzers niemals mit fmCreate öffnen.
     TempFile := TPath.Combine(ExtractFilePath(DestFile),
       '.' + ExtractFileName(DestFile) + '.' + TGUID.NewGuid.ToString + '.tmp');
     try
       Dst := TFileStream.Create(TempFile, fmCreate);
       try
-        // Stream the original PDF without loading it into memory.
+        // Original-PDF streamen, ohne sie vollständig in den Speicher zu laden.
         Src.Position := 0;
         Dst.CopyFrom(Src, Src.Size);
-      // A replacement of the existing XMP object is appended as an incremental
-      // revision, keeping the catalog and all page objects untouched.
+      // Das Ersatzobjekt für XMP als inkrementelle Revision anhängen,
+      // ohne den Katalog oder die Seitenobjekte zu verändern.
       if MetaObj >= 0 then
       begin
         MetaPos := Dst.Position;
@@ -358,7 +358,7 @@ begin
       System.SysUtils.DeleteFile(TempFile);
       raise;
     end;
-    // Validate the appended tail before publishing the output.
+    // Angehängten Dateiteil vor Freigabe der Ausgabe prüfen.
     try
       Dst := TFileStream.Create(TempFile, fmOpenRead or fmShareDenyNone);
       try
@@ -376,16 +376,16 @@ begin
       System.SysUtils.DeleteFile(TempFile);
       raise;
     end;
-    // Verify the full PDF and all five metadata fields with the existing
-    // PDFium engine before making the output visible to the user.
+    // Die vollständige PDF und alle fünf Metadatenfelder mit der vorhandenen
+    // PDFium-Engine prüfen, bevor die Ausgabedatei bereitgestellt wird.
     try
       VerifyMetadataWithPDFium(SourceFile, TempFile, Values);
     except
       System.SysUtils.DeleteFile(TempFile);
       raise;
     end;
-    // Publish only after PDFium validation. ReplaceFile preserves the old
-    // destination if replacement cannot be completed (e.g. locked file).
+    // Ausgabe erst nach erfolgreicher PDFium-Prüfung bereitstellen. ReplaceFile erhält
+    // die bisherige Zieldatei, wenn der Austausch fehlschlägt (z. B. bei gesperrter Datei).
     if FileExists(DestFile) then
     begin
       if not Winapi.Windows.ReplaceFile(PChar(DestFile), PChar(TempFile),
@@ -403,8 +403,8 @@ begin
   finally Src.Free; end;
 end;
 
-// Map internal writer diagnostics to complete, user-readable DE/EN messages.
-// The underlying exception text is deliberately not appended to German UI.
+// Interne Schreibdiagnosen in verständliche vollständige DE/EN-Meldungen umsetzen.
+// Den ursprünglichen Ausnahmetext bewusst nicht an deutsche Oberflächenmeldungen anhängen.
 function MetadataErrorText(const Detail: string; English: Boolean): string;
 var D: string;
 begin
@@ -504,13 +504,13 @@ begin
       Ed[I].Color := clWindow; Ed[I].Font.Color := clWindowText;
     end;
     B := TButton.Create(F); B.Parent := F; B.ModalResult := mrOk;
-    if English then B.Caption := 'Save as...' else B.Caption := 'Speichern unter ...';
+    if English then B.Caption := 'Save as...' else B.Caption := 'Speichern unter...';
     B.SetBounds(Px(230), Px(202), Px(130), Px(32)); B.Default := True;
     B := TButton.Create(F); B.Parent := F; B.ModalResult := mrCancel;
     if English then B.Caption := 'Cancel' else B.Caption := 'Abbrechen';
     B.SetBounds(Px(370), Px(202), Px(95), Px(32)); B.Cancel := True;
-    // Keep the metadata editor alive if the user cancels the file picker,
-    // selects the source itself, or a write fails. All edits remain in Ed[].
+    // Den Metadateneditor geöffnet lassen, wenn die Dateiauswahl abgebrochen,
+    // die Quelldatei gewählt oder das Schreiben fehlgeschlagen ist. Änderungen bleiben in Ed[].
     while F.ShowModal = mrOk do
     begin
       for I := 0 to 4 do V[I] := Ed[I].Text;

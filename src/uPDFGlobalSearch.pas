@@ -233,8 +233,8 @@ begin
   ApplyPDFDialogDesign(Self);
 end;
 
-// All measurements are derived from the current monitor DPI and font metrics.
-// Avoid alRight/alClient on an auto-sized edit: it can collapse at 4K scaling.
+// Monitor-DPI und Schriftmetriken für das Layout verwenden.
+// alRight/alClient bei automatisch dimensionierten Eingabefeldern vermeiden: Bei 4K-Skalierung können sie zusammenschrumpfen.
 procedure TPDFGlobalSearchForm.LayoutSearchControls(Sender: TObject);
 var
   D, Gap, Side, ControlH, TopY, BW1, BW2, X, RowH, CheckH, CheckGap: Integer;
@@ -324,7 +324,8 @@ end;
 destructor TPDFGlobalSearchForm.Destroy;
 begin
   if Visible then SaveWindowSize;
-  FTimer.Enabled := False;
+  if FTimer <> nil then
+    FTimer.Enabled := False;
   ReleaseOfflineCore;
   FPendingResults.Free;
   FHits.Free;
@@ -337,8 +338,7 @@ begin
   FOfflineTab := -1;
 end;
 
-// Wechsel zum naechsten Dokument: alle drei bisherigen Aufrufstellen
-// verwenden dieselbe Freigabe- und Fortschrittsreihenfolge.
+// Suchkontext freigeben und zum nächsten Dokument wechseln.
 procedure TPDFGlobalSearchForm.AdvanceToNextTab;
 begin
   ReleaseOfflineCore;
@@ -669,18 +669,23 @@ begin
           Break;
         end;
         Hit := TGlobalSearchHit.Create;
-        Hit.PDF := PDF;
-        Hit.FileName := PDF.PDFFileName;
-        Hit.Match := M;
-        Hit.Term := FTermValue;
-        if FOfflineCore <> nil then
-          TextSnippet := StringReplace(StringReplace(
-            FOfflineCore.TextRange(M.PageIndex, Max(0, M.CharIndex - 35),
-              Min(512, M.CharCount + 477)), #13, ' ', [rfReplaceAll]),
-              #10, ' ', [rfReplaceAll])
-        else
-          TextSnippet := PDF.GlobalExcerpt(M.PageIndex, M.CharIndex, M.CharCount);
-        FHits.Add(Hit);
+        try
+          Hit.PDF := PDF;
+          Hit.FileName := PDF.PDFFileName;
+          Hit.Match := M;
+          Hit.Term := FTermValue;
+          if FOfflineCore <> nil then
+            TextSnippet := StringReplace(StringReplace(
+              FOfflineCore.TextRange(M.PageIndex, Max(0, M.CharIndex - 35),
+                Min(512, M.CharCount + 477)), #13, ' ', [rfReplaceAll]),
+                #10, ' ', [rfReplaceAll])
+          else
+            TextSnippet := PDF.GlobalExcerpt(M.PageIndex, M.CharIndex, M.CharCount);
+          FHits.Add(Hit);
+        except
+          Hit.Free;
+          raise;
+        end;
         FPendingResults.Add(Format('%s  |  Seite %d  |  %s',
           [ExtractFileName(Hit.FileName), M.PageIndex + 1, TextSnippet]));
     end;

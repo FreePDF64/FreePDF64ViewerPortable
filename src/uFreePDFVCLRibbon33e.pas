@@ -11,8 +11,8 @@ type
   TVCLRibbonCommandEvent = procedure(Sender: TObject; CommandId: Integer;
     const Value: string) of object;
 
-  // Paint the icon explicitly, including for disabled commands.  VCL's
-  // TSpeedButton disabled-glyph handling is not used for the visible icon.
+  // Symbol auch bei deaktivierten Befehlen selbst zeichnen. Die
+  // VCL-Darstellung deaktivierter TSpeedButton-Symbole wird nicht verwendet.
   TRibbonSpeedButton = class(TSpeedButton)
   private
     FIcon: Vcl.Graphics.TBitmap;
@@ -29,7 +29,7 @@ type
     procedure SetUnitSelected(Value: Boolean);
   end;
 
-  // DPI-aware, theme-aware collapse control; no external glyph resource.
+  // DPI- und designgerechte Einklappschaltfläche ohne externe Symbole.
   TRibbonCollapseButton = class(TGraphicControl)
   private
     FExpanded: Boolean;
@@ -54,10 +54,11 @@ type
     FPages: TList;
     FTabPanels: TList;
     FActiveTab: Integer;
+    FShowImageTools: Boolean;
+    FShowPDFTools: Boolean;
     FUpdatingCombos: Boolean;
     FOnCommand: TVCLRibbonCommandEvent;
     FThemeBackground, FThemeText, FThemeAccent: TColor;
-    FIconFolder: string;
     FIconImages: TVirtualImageList;
     FCollapseButton: TRibbonCollapseButton;
     FBottomDivider: TBevel;
@@ -74,10 +75,51 @@ type
     FZoomEdit: TEdit;
     FPageStatusTimer: TTimer;
     FLayoutReady: Boolean;
+    FCommandIndex: array[-192..254] of TList;
+    FUpdateDepth: Integer;
+    FWidthsPending: Boolean;
+    FViewportPending: Boolean;
+    FMeasuringWidths: Boolean;
+    FMeasuredPPI: Integer;
     FFourKGeometryApplied: Boolean;
     FScrollBack, FScrollForward: TButton;
     FOverflowMenu: TPopupMenu;
+    FDesignMenu: TPopupMenu;
+    FBookmarkMenu: TPopupMenu;
+    FSelectedDesign: Integer;
+    FDesignPreviews: array[153..157] of Vcl.Graphics.TBitmap;
+    FDesignPreviewPPI: Integer;
     FOverflowImages: TImageList;
+    FFavorites: TStringList;
+    FFavoriteDefault: Boolean;
+    FFavoriteMenu: TPopupMenu;
+    FFavoriteList: TListBox;
+    FFavoriteSource: Integer;
+    procedure WMRebuildFavorites(var Message: TMessage); message WM_APP + 531;
+    procedure FavoriteListAction(Sender: TObject);
+    procedure LoadFavorites;
+    procedure SaveFavorites;
+    procedure RebuildFavorites;
+    procedure FavoriteMouseUp(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
+    procedure FavoriteMenuClick(Sender: TObject);
+    procedure ManageFavorites(Sender: TObject);
+    procedure FavoriteListMoved(A, B: Integer);
+    procedure FavoriteListRefresh;
+    function FavoriteOriginal(Id: Integer): TRibbonSpeedButton;
+    procedure PrepareDesignPreviews;
+    procedure DesignMeasureItem(Sender: TObject; ACanvas: TCanvas;
+      var Width, Height: Integer);
+    procedure DesignDrawItem(Sender: TObject; ACanvas: TCanvas;
+      ARect: TRect; Selected: Boolean);
+    procedure ShowDesignMenu(Sender: TObject);
+    procedure ShowBookmarkMenu(Sender: TObject);
+    procedure AddBookmarkMenuItems(ParentItem: TMenuItem);
+    procedure DesignMenuClick(Sender: TObject);
+    procedure AddDesignMenuItems(ParentItem: TMenuItem);
+    procedure BuildCommandIndex;
+    function CommandControls(CommandId: Integer): TList;
+    procedure FitRibbonWidths;
     function AddOverflowIcon(CommandId: Integer; Enabled: Boolean): Integer;
     procedure ShowOverflow(Sender: TObject);
     procedure OverflowCommand(Sender: TObject);
@@ -116,6 +158,9 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure BeginCommandUpdate;
+    procedure EndCommandUpdate;
+    procedure PrepareInitialLayout;
     procedure ApplyPalette(Background, TextColor, Accent: TColor);
     procedure SetCommandEnabled(CommandId: Integer; Enabled: Boolean);
     procedure SetCommandOrange(CommandId: Integer; Active: Boolean);
@@ -133,6 +178,7 @@ type
     procedure SetPageStatus(APage, ACount: Integer);
     procedure SetZoomPercent(APercent: Integer; AEnabled: Boolean; AViewMode: Integer = -1);
     procedure SelectTab(Index: Integer);
+    procedure SetDocumentTools(AImage, APDF: Boolean);
     function ActiveTabIndex: Integer;
     property OnCommand: TVCLRibbonCommandEvent read FOnCommand write FOnCommand;
     property Collapsed: Boolean read FCollapsed write SetCollapsed;
@@ -140,6 +186,31 @@ type
   end;
 
 implementation
+
+uses System.IniFiles, Vcl.Forms, uPDFPortablePaths, uFreePDF64PDFiumView;
+
+type
+  TRibbonComboBoxAccess = class(TComboBox);
+
+  TFavoriteMoveEvent = procedure(A, B: Integer) of object;
+  TFavoriteReorderList = class(TListBox)
+  private
+    FPressed, FDragging: Boolean;
+    FStart, FCurrent, FDownY, FOffset, FMouseY: Integer;
+    FOnMoved: TFavoriteMoveEvent;
+    FSelectionColor, FSelectionText: TColor;
+    procedure DrawFavoriteItem(Control: TWinControl; Index: Integer;
+      Rect: TRect; State: TOwnerDrawState);
+    procedure FinishMove(Commit: Boolean);
+    procedure MovePreview(Y: Integer);
+    procedure PaintPreview;
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  public
+    procedure ApplySelectionPalette(AColor, AText: TColor);
+    property OnMoved: TFavoriteMoveEvent read FOnMoved write FOnMoved;
+  end;
+
 
 {$R RibbonIconsTablerEmbedded.res}
 
@@ -157,7 +228,7 @@ begin
   if FindResource(HInstance, PChar(ResourceName), RT_RCDATA) = 0 then Exit;
   ResourceStream := TResourceStream.Create(HInstance, ResourceName, RT_RCDATA);
   try
-    // RCDATA holds complete BMP files, including the bitmap file header.
+    // RCDATA enthält vollständige BMP-Dateien einschließlich Dateikopf.
     Data := TMemoryStream.Create;
     try
       Data.CopyFrom(ResourceStream, 0);
@@ -195,7 +266,16 @@ begin
     214: if SameText(PDFLanguage, 'en') then Result := 'Reset the document zoom to 100 percent.' else Result := 'Setzt die Dokumentansicht auf 100 Prozent Vergrößerung.';
     215: if SameText(PDFLanguage, 'en') then Result := 'Display PDF pages in a two-page view.' else Result := 'Zeigt PDF-Seiten in einer doppelseitigen Ansicht an.';
     216: if SameText(PDFLanguage, 'en') then Result := 'Switch the document display to page-by-page viewing.' else Result := 'Wechselt die Seitenanzeige in den seitenweisen Modus.';
-    217: if SameText(PDFLanguage, 'en') then Result := 'Activate the hand tool to pan around a zoomed page with the mouse.' else Result := 'Aktiviert das Handwerkzeug, um die vergrößerte Seite mit der Maus zu verschieben.';
+    217: if SameText(PDFLanguage, 'en') then Result := 'Drag with the left mouse button to pan the PDF. Middle-button drag or Alt + left drag also works without activating this tool.' else Result := 'PDF mit gedrückter linker Maustaste verschieben. Mittlere Maustaste oder Alt + linke Maustaste funktionieren auch ohne aktiviertes Handwerkzeug.';
+    230: if SameText(PDFLanguage, 'en') then Result := 'Go to the previous form field.' else Result := 'Wechselt zum vorherigen Formularfeld.';
+    231: if SameText(PDFLanguage, 'en') then Result := 'Go to the next form field.' else Result := 'Wechselt zum nächsten Formularfeld.';
+    232: if SameText(PDFLanguage, 'en') then Result := 'Check required form fields.' else Result := 'Prüft die Pflichtfelder des Formulars.';
+    233: if SameText(PDFLanguage, 'en') then Result := 'Delete the current page.' else Result := 'Löscht die aktuelle Seite.';
+    234: if SameText(PDFLanguage, 'en') then Result := 'Rotate the page 90° right.' else Result := 'Dreht die Seite um 90° nach rechts.';
+    235: if SameText(PDFLanguage, 'en') then Result := 'Rotate the page 90° left.' else Result := 'Dreht die Seite um 90° nach links.';
+    238: if SameText(PDFLanguage, 'en') then Result := 'Insert all pages of another PDF before the current or first selected page.' else Result := 'Fügt alle Seiten einer anderen PDF vor der aktuellen oder ersten markierten Seite ein.';
+    239: if SameText(PDFLanguage, 'en') then Result := 'Insert all pages of another PDF after the current or first selected page.' else Result := 'Fügt alle Seiten einer anderen PDF nach der aktuellen oder ersten markierten Seite ein.';
+    236: if SameText(PDFLanguage, 'en') then Result := 'Extract the current page.' else Result := 'Extrahiert die aktuelle Seite.';
     210: if SameText(PDFLanguage, 'en') then Result := 'Go to the previous page of the current PDF document.' else Result := 'Wechselt zur vorherigen Seite des aktuellen PDF-Dokuments.';
     211: if SameText(PDFLanguage, 'en') then Result := 'Go to the next page of the current PDF document.' else Result := 'Wechselt zur nächsten Seite des aktuellen PDF-Dokuments.';
     212: if SameText(PDFLanguage, 'en') then Result := 'Enter a page number and press Enter to jump directly to that page.' else Result := 'Geben Sie eine Seitennummer ein und drücken Sie Enter, um direkt zu dieser Seite zu springen.';
@@ -246,7 +326,7 @@ begin
     181: if SameText(PDFLanguage, 'en') then Result := 'Use millimeters as the measurement unit.' else Result := 'Verwendet Millimeter als Einheit für Messungen.';
     182: if SameText(PDFLanguage, 'en') then Result := 'Use centimeters as the measurement unit.' else Result := 'Verwendet Zentimeter als Einheit für Messungen.';
     183: if SameText(PDFLanguage, 'en') then Result := 'Use inches as the measurement unit.' else Result := 'Verwendet Zoll als Einheit für Messungen.';
-    153: if SameText(PDFLanguage, 'en') then Result := 'Switch the user interface to the standard theme.' else Result := 'Wechselt zum Standarddesign der Benutzeroberfläche.';
+    153: if SameText(PDFLanguage, 'en') then Result := 'Choose the user interface theme.' else Result := 'Design der Benutzeroberfläche auswählen.';
     154: if SameText(PDFLanguage, 'en') then Result := 'Switch the user interface to the modern light theme.' else Result := 'Wechselt zum hellen, modernen Design der Benutzeroberfläche.';
     155: if SameText(PDFLanguage, 'en') then Result := 'Switch the user interface to the classic gray theme.' else Result := 'Wechselt zum klassisch grauen Design der Benutzeroberfläche.';
     156: if SameText(PDFLanguage, 'en') then Result := 'Switch the user interface to the classic blue theme.' else Result := 'Wechselt zum klassisch blauen Design der Benutzeroberfläche.';
@@ -261,6 +341,9 @@ begin
     225: if SameText(PDFLanguage, 'en') then Result := 'Choose whether the viewer starts automatically with Windows.' else Result := 'Legt fest, ob der Viewer zusammen mit Windows gestartet werden soll.';
     226: if SameText(PDFLanguage, 'en') then Result := 'Choose whether the viewer starts minimized.' else Result := 'Legt fest, ob der Viewer beim Programmstart minimiert geöffnet wird.';
     227: if SameText(PDFLanguage, 'en') then Result := 'Choose whether the viewer stays in the Windows notification area when closed.' else Result := 'Legt fest, ob der Viewer beim Schließen im Windows-Infobereich weiterläuft.';
+    240: if SameText(PDFLanguage, 'en') then Result := 'Ask before restoring the last session.' else Result := 'Vor dem Wiederherstellen der letzten Sitzung nachfragen.';
+    241: if SameText(PDFLanguage, 'en') then Result := 'Restore the last session without asking.' else Result := 'Letzte Sitzung ohne Nachfrage wiederherstellen.';
+    242: if SameText(PDFLanguage, 'en') then Result := 'Start on the home page without asking.' else Result := 'Ohne Nachfrage mit der Startseite beginnen.';
     228: if SameText(PDFLanguage, 'en') then Result := 'Open settings for associating PDF files with FreePDF64 Viewer.' else Result := 'Öffnet die Einstellungen zum Verknüpfen von PDF-Dateien mit FreePDF64-Viewer.';
     220: if SameText(PDFLanguage, 'en') then Result := 'Save the current PDF under a new filename or location.' else Result := 'Speichert das aktuelle PDF unter einem neuen Dateinamen oder Speicherort.';
     -191: if SameText(PDFLanguage, 'en') then Result := 'Export PDF pages as image files, such as PNG, JPEG or TIFF.' else Result := 'Exportiert PDF-Seiten als Bilddateien, beispielsweise PNG, JPEG oder TIFF.';
@@ -274,15 +357,14 @@ end;
 function RibbonGermanText(const S: string): string;
 begin
   Result := S;
-  // Convert translated UI strings back to their German source keys. This also
-  // lets dynamic command captions be refreshed repeatedly without losing state.
-  if SameText(PDFLanguage, 'en') then
+  // Übersetzte Oberflächentexte auf ihre deutschen Ausgangsschlüssel zurückführen. Dies gilt auch
+  // Dadurch lassen sich dynamische Befehlsbeschriftungen ohne Zustandsverlust aktualisieren.
   begin
-    if S = 'Comment' then Result := 'Kommentar'
+    if S = 'Favorites' then Result := 'Favoriten'
+    else if S = 'Comment' then Result := 'Kommentar'
     else if S = 'Fill' then Result := 'Ausfüllen'
     else if S = 'Page' then Result := 'Seite'
-    else if S = 'Protect' then Result := 'Schützen'
-    else if S = 'Links' then Result := 'Verknüpfungen'
+        else if S = 'Links' then Result := 'Verknüpfungen'
     else if S = 'Attachments' then Result := 'Anlagen'
     else if S = 'Signatures' then Result := 'Unterschriften'
     else if S = 'Management' then Result := 'Verwaltung'
@@ -301,17 +383,18 @@ begin
     else if S = 'View' then Result := 'Ansicht'
     else if S = 'Edit' then Result := 'Bearbeiten'
     else if S = 'Objects' then Result := 'Objekte'
-    else if S = 'Tools' then Result := 'Werkzeuge'
     else if S = 'Help' then Result := 'Hilfe'
     else if S = 'Display' then Result := 'Anzeigen'
     else if S = 'Pages' then Result := 'Seiten'
+    else if S = 'Personal bookmarks' then Result := 'Persönliche Lesezeichen'
+    else if S = 'Bookmarks' then Result := 'Lesezeichen'
     else if S = 'Graphics' then Result := 'Bilder'
     else if S = 'Compare' then Result := 'Vergleichen'
     else if S = 'Text' then Result := 'Text'
     else if S = 'Annotations' then Result := 'Anmerkungen'
     else if S = 'Changes' then Result := 'Änderungen'
     else if S = 'Drawing' then Result := 'Zeichnen'
-    else if S = 'More drawing tools' then Result := 'Weitere Zeichenwerkzeuge'
+    else if S = 'Drawing options' then Result := 'Zeichenoptionen'
     else if S = 'PDF objects' then Result := 'PDF-Objekte'
     else if S = 'Font' then Result := 'Schrift'
     else if S = 'Watermarks' then Result := 'Wasserzeichen'
@@ -323,19 +406,25 @@ begin
     else if S = 'Theme' then Result := 'Design'
     else if S = 'Language' then Result := 'Sprache / Language'
     else if S = 'Information' then Result := 'Information'
+    else if S = 'General' then Result := 'Allgemein'
     else if S = 'Options' then Result := 'Optionen'
     else if S = 'Start with Windows' then Result := 'Mit Windows starten'
+    else if S = 'Session restoration' then Result := 'Sitzungswiederherstellung'
+    else if S = 'Ask again' then Result := 'Erneute Nachfrage'
+    else if S = 'Restore automatically' then Result := 'Automatisch wiederherstellen'
+    else if S = 'Open home page without asking' then Result := 'Startseite ohne Nachfrage'
     else if S = 'Start minimized' then Result := 'Beim Start minimieren'
     else if S = 'Minimize to notification area on close' then Result := 'Beim Schließen in den Infobereich'
-    else if S = 'Associate PDFs ...' then Result := 'PDFs verknüpfen ...'
-    else if S = 'Associate PDF files with FreePDF64 Viewer ...' then Result := 'PDF-Dateien mit dem FreePDF64-Viewer verknüpfen ...'
+    else if S = 'Associate PDFs...' then Result := 'PDFs verknüpfen...'
+    else if S = 'Associate PDF files with FreePDF64 Viewer...' then Result := 'PDF-Dateien mit dem FreePDF64-Viewer verknüpfen...'
     else if S = 'Workspaces' then Result := 'Arbeitsbereiche'
     else if S = 'Search' then Result := 'Suche'
     else if S = 'Save / Export' then Result := 'Speichern / Export'
     else if S = 'Program' then Result := 'Programm'
     else if S = 'Open' then Result := 'Öffnen'
     else if S = 'Save' then Result := 'Speichern'
-    else if S = 'Send by email ...' then Result := 'Per E-Mail senden ...'
+    else if S = 'Send' then Result := 'Senden'
+    else if S = 'Send by email...' then Result := 'Per E-Mail senden...'
     else if S = 'Print' then Result := 'Drucken'
     else if S = 'Manage workspaces' then Result := 'Arbeitsbereiche verwalten'
     else if S = 'Save workspace' then Result := 'Arbeitsbereich speichern'
@@ -343,10 +432,18 @@ begin
     else if S = 'Search all PDFs' then Result := 'Alle PDFs durchsuchen'
     else if S = 'Thumbnails' then Result := 'Miniaturen'
     else if S = 'Fit page' then Result := 'Seite anpassen'
+    else if S = 'Default view' then Result := 'Standardansicht'
+    else if S = 'Default layout' then Result := 'Standardlayout'
+    else if S = 'Automatic' then Result := 'Automatisch'
+    else if S = 'Single-page view' then Result := 'Einzelansicht'
+    else if S = 'Page by page' then Result := 'Seitenweise'
+    else if S = 'Default zoom' then Result := 'Standardvergrößerung'
+    else if S = 'Page height' then Result := 'Seitenhöhe'
+    else if S = 'Last zoom' then Result := 'Letzte Vergrößerung'
     else if S = 'Zoom +' then Result := 'Zoom +'
     else if S = 'Zoom -' then Result := 'Zoom -'
     else if S = '100%' then Result := '100%'
-    else if S = 'Split view' then Result := 'Doppelansicht'
+    else if S = 'Two-page view' then Result := 'Doppelansicht'
     else if S = 'Single page' then Result := 'Einzelansicht'
     else if S = 'Continuous' then Result := 'Durchgehend'
     else if S = 'Single page scrolling' then Result := 'Seitenweise'
@@ -375,30 +472,32 @@ begin
     else if S = 'Line' then Result := 'Linie'
     else if S = 'Rectangle' then Result := 'Rechteck'
     else if S = 'Ellipse' then Result := 'Ellipse'
-    else if S = 'Line width ...' then Result := 'Strichstärke ...'
-    else if S = 'Color ...' then Result := 'Farbe ...'
-    else if S = 'Redact (visual)' then Result := 'Schwärzen (optisch)'
-    else if S = 'Font ...' then Result := 'Schriftart ...'
-    else if S = 'Font size ...' then Result := 'Schriftgröße ...'
-    else if S = 'Text color ...' then Result := 'Textfarbe ...'
+    else if S = 'Line width...' then Result := 'Strichstärke...'
+    else if S = 'Color...' then Result := 'Farbe...'
+    else if (S = 'Preview redaction') or (S = 'Preview' + #13#10 + 'redaction') or (S = 'Schwärzung' + #13#10 + '(Vorschau)') then Result := 'Schwärzen (optisch)'
+    else if S = 'Font...' then Result := 'Schriftart...'
+    else if S = 'Font size...' then Result := 'Schriftgröße...'
+    else if S = 'Text color...' then Result := 'Textfarbe...'
     else if S = 'Insert image' then Result := 'Bild einfügen'
     else if S = 'Add signature' then Result := 'Unterschrift hinzufügen'
     else if S = 'Add hyperlink' then Result := 'Hyperlink hinzufügen'
-    else if S = 'Manage hyperlinks' then Result := 'Hyperlinks verwalten ...'
+    else if S = 'Manage hyperlinks' then Result := 'Hyperlinks verwalten...'
     else if S = 'Text watermark' then Result := 'Textwasserzeichen'
     else if S = 'Image watermark' then Result := 'Bildwasserzeichen'
     else if S = 'Delete page' then Result := 'Seite löschen'
     else if S = 'Rotate page 90° right' then Result := 'Seite 90° nach rechts'
     else if S = 'Rotate page 90° left' then Result := 'Seite 90° nach links'
+    else if S = 'Insert PDF before...' then Result := 'PDF davor einfügen...'
+    else if S = 'Insert PDF after...' then Result := 'PDF danach einfügen...'
     else if S = 'Extract page' then Result := 'Seite extrahieren'
     else if S = 'Document properties' then Result := 'Dokumenteigenschaften'
     else if S = 'PDF attachments' then Result := 'PDF-Anlagen'
     else if S = 'Measure' then Result := 'Messen'
-    else if S = 'Redact' then Result := 'Schwärzen'
-    else if S = 'Apply redaction permanently ...' then Result := 'Endgültig schwärzen ...'
-    else if S = 'Scale ...' then Result := 'Maßstab ...'
-    else if S = 'Measurement color ...' then Result := 'Messfarbe ...'
-    else if S = 'Measurement report ...' then Result := 'Messbericht ...'
+    else if (S = 'Mark for redaction') or (S = 'Mark for' + #13#10 + 'redaction') or (S = 'Zum Schwärzen' + #13#10 + 'markieren') then Result := 'Schwärzen'
+    else if (S = 'Apply redaction permanently...') or (S = 'Apply' + #13#10 + 'redaction') or (S = 'Endgültig' + #13#10 + 'schwärzen') then Result := 'Endgültig schwärzen...'
+    else if S = 'Scale...' then Result := 'Maßstab...'
+    else if S = 'Measurement color...' then Result := 'Messfarbe...'
+    else if S = 'Measurement report...' then Result := 'Messbericht...'
     else if S = 'mm' then Result := 'mm'
     else if S = 'cm' then Result := 'cm'
     else if S = 'Inch' then Result := 'Zoll'
@@ -410,21 +509,21 @@ begin
     else if S = 'Ice Gray' then Result := 'Eisgrau'
     else if S = 'German' then Result := 'Deutsch'
     else if S = 'English' then Result := 'English'
-    else if S = 'Check for updates' then Result := 'Nach Updates suchen ...'
+    else if S = 'Check for updates' then Result := 'Nach Updates suchen...'
     else if S = 'Check weekly' then Result := 'Wöchentlich prüfen'
     else if S = 'Feature overview' then Result := 'Funktionsübersicht'
     else if S = 'Feature overview (F1)' then Result := 'Funktionsübersicht (F1)'
     else if S = 'About FreePDF64' then Result := 'Über FreePDF64'
     else if S = 'Home' then Result := 'Home'
-    else if S = 'Open PDFs and images ...' then Result := 'PDFs und Bilder öffnen ...'
+    else if S = 'Open PDFs and images...' then Result := 'PDFs und Bilder öffnen...'
     else if S = 'Reload PDF (discard changes)' then Result := 'PDF neu laden (Änderungen verwerfen)'
-    else if S = 'PDF save as ...' then Result := 'PDF speichern unter ...'
+    else if S = 'Save PDF as...' then Result := 'PDF speichern unter...'
     else if S = 'Save changes directly to the open PDF (Ctrl+S).' then
       Result := 'Änderungen direkt in der geöffneten PDF speichern (Strg+S).'
-    else if S = 'Export pages as images ...' then Result := 'Seiten als Bilder exportieren ...'
-    else if S = 'Export pages as text ...' then Result := 'Seiten als Text exportieren ...'
-    else if S = 'Extract PDF images ...' then Result := 'PDF-Bilder extrahieren ...'
-    else if S = 'Merge PDFs ...' then Result := 'PDFs zusammenführen ...'
+    else if S = 'Export pages as images...' then Result := 'Seiten als Bilder exportieren...'
+    else if S = 'Export pages as text...' then Result := 'Seiten als Text exportieren...'
+    else if S = 'Extract PDF images...' then Result := 'PDF-Bilder extrahieren...'
+    else if S = 'Merge PDFs...' then Result := 'PDFs zusammenführen...'
     else if S = 'Exit' then Result := 'Beenden'
     else if S = 'Enable / disable tab previews' then Result := 'Registerkartenvorschau anzeigen'
     else if S = 'Preview when hovering over a PDF tab' then Result := 'Vorschau beim Überfahren einer PDF-Registerkarte'
@@ -436,7 +535,7 @@ begin
     else if S = 'Measurement' then Result := 'Messung'
     else if S = 'Redaction' then Result := 'Schwärzung'
     else if S = 'Switch to single-page view' then Result := 'Zur Einzelansicht wechseln'
-    else if S = 'Switch to split view' then Result := 'Zur Doppelansicht wechseln'
+    else if S = 'Switch to two-page view' then Result := 'Zur Doppelansicht wechseln'
     else if S = 'Switch to continuous view' then Result := 'Zur durchgehenden Ansicht wechseln'
     else if S = 'Switch to page-by-page view' then Result := 'Zur seitenweisen Ansicht wechseln'
     else if S = 'Hand tool: off' then Result := 'Handwerkzeug ausschalten'
@@ -460,13 +559,14 @@ begin
     Result := 'Handwerkzeug ausschalten';
   if SameText(PDFLanguage, 'en') then
   begin
-    // Keep this map centralized so tabs, groups, commands and hints use the
-    // same English terminology throughout the Ribbon.
-    if German = 'Datei' then Result := 'File'
+    // Zentrale Zuordnung, damit Registerkarten, Gruppen, Befehle und Hinweise
+    // im gesamten Ribbon dieselben englischen Begriffe verwenden.
+    if German = 'Favoriten' then Result := 'Favorites'
+    else if German = 'Datei' then Result := 'File'
     else if German = 'Kommentar' then Result := 'Comment'
     else if German = 'Ausfüllen' then Result := 'Fill'
     else if German = 'Seite' then Result := 'Page'
-    else if German = 'Schützen' then Result := 'Protect'
+    else if German = 'Schützen' then Result := 'Redaction'
     else if German = 'Verknüpfungen' then Result := 'Links'
     else if German = 'Anlagen' then Result := 'Attachments'
     else if German = 'Unterschriften' then Result := 'Signatures'
@@ -485,16 +585,16 @@ begin
     else if German = 'Bearbeiten' then Result := 'Edit'
     else if German = 'Objekte' then Result := 'Objects'
     else if German = 'PDF-Objekte' then Result := 'PDF objects'
-    else if German = 'Werkzeuge' then Result := 'Tools'
     else if German = 'Hilfe' then Result := 'Help'
     else if German = 'Anzeigen' then Result := 'Display'
     else if German = 'Seiten' then Result := 'Pages'
+    else if German = 'Lesezeichen' then Result := 'Bookmarks'
     else if German = 'Bilder' then Result := 'Graphics'
     else if German = 'Vergleichen' then Result := 'Compare'
     else if German = 'Anmerkungen' then Result := 'Annotations'
     else if German = 'Änderungen' then Result := 'Changes'
     else if German = 'Zeichnen' then Result := 'Drawing'
-    else if German = 'Weitere Zeichenwerkzeuge' then Result := 'More drawing tools'
+    else if German = 'Zeichenoptionen' then Result := 'Drawing options'
     else if German = 'Schrift' then Result := 'Font'
     else if German = 'Wasserzeichen' then Result := 'Watermarks'
     else if German = 'Dokument' then Result := 'Document'
@@ -505,7 +605,7 @@ begin
     else if German = 'Registerkarten' then Result := 'Tabs'
     else if German = 'Design' then Result := 'Theme'
     else if German = 'Sprache / Language' then Result := 'Language'
-    else if German = 'Nach Updates suchen ...' then Result := 'Check for updates'
+    else if German = 'Nach Updates suchen...' then Result := 'Check for updates'
     else if German = 'Wöchentlich prüfen' then Result := 'Check weekly'
     else if German = 'Information' then Result := 'Information'
     else if German = 'Arbeitsbereiche' then Result := 'Workspaces'
@@ -514,7 +614,8 @@ begin
     else if German = 'Programm' then Result := 'Program'
     else if German = 'Öffnen' then Result := 'Open'
     else if German = 'Speichern' then Result := 'Save'
-    else if German = 'Per E-Mail senden ...' then Result := 'Send by email ...'
+    else if German = 'Senden' then Result := 'Send'
+    else if German = 'Per E-Mail senden...' then Result := 'Send by email...'
     else if German = 'Drucken' then Result := 'Print'
     else if German = 'Arbeitsbereiche verwalten' then Result := 'Manage workspaces'
     else if German = 'Arbeitsbereich speichern' then Result := 'Save workspace'
@@ -522,13 +623,19 @@ begin
     else if German = 'Alle PDFs durchsuchen' then Result := 'Search all PDFs'
     else if German = 'Miniaturen' then Result := 'Thumbnails'
     else if German = 'Seite anpassen' then Result := 'Fit page'
-    else if German = 'Doppelansicht' then Result := 'Split view'
+    else if German = 'Doppelansicht' then Result := 'Two-page view'
     else if German = 'Einzelansicht' then Result := 'Single page'
     else if German = 'Seitenweise' then Result := 'Single page scrolling'
     else if German = 'Durchgehend' then Result := 'Continuous'
     else if (German = 'Handwerkzeug') or (German = 'Hand-Werkzeug') then Result := 'Hand tool'
     else if German = 'Vorherige Seite' then Result := 'Previous page'
     else if German = 'Nächste Seite' then Result := 'Next page'
+    else if German = 'Standardansicht' then Result := 'Default view'
+    else if German = 'Standardlayout' then Result := 'Default layout'
+    else if German = 'Automatisch' then Result := 'Automatic'
+    else if German = 'Standardvergrößerung' then Result := 'Default zoom'
+    else if German = 'Seitenhöhe' then Result := 'Page height'
+    else if German = 'Letzte Vergrößerung' then Result := 'Last zoom'
     else if German = 'Bild vergrößern' then Result := 'Zoom in'
     else if German = 'Bild verkleinern' then Result := 'Zoom out'
     else if German = 'Ganzes Bild' then Result := 'Whole image'
@@ -551,30 +658,35 @@ begin
     else if German = 'Linie' then Result := 'Line'
     else if German = 'Rechteck' then Result := 'Rectangle'
     else if German = 'Ellipse' then Result := 'Ellipse'
-    else if German = 'Strichstärke ...' then Result := 'Line width ...'
-    else if German = 'Farbe ...' then Result := 'Color ...'
-    else if German = 'Schwärzen (optisch)' then Result := 'Redact (visual)'
-    else if German = 'Schriftart ...' then Result := 'Font ...'
-    else if German = 'Schriftgröße ...' then Result := 'Font size ...'
-    else if German = 'Textfarbe ...' then Result := 'Text color ...'
+    else if German = 'Strichstärke...' then Result := 'Line width...'
+    else if German = 'Farbe...' then Result := 'Color...'
+    else if German = 'Schwärzen (optisch)' then Result := 'Preview redaction'
+    else if German = 'Schriftart...' then Result := 'Font...'
+    else if German = 'Schriftgröße...' then Result := 'Font size...'
+    else if German = 'Fett' then Result := 'Bold'
+    else if German = 'Kursiv' then Result := 'Italic'
+    else if German = 'Unterstrichen' then Result := 'Underline'
+    else if German = 'Textfarbe...' then Result := 'Text color...'
     else if German = 'Bild einfügen' then Result := 'Insert image'
     else if German = 'Unterschrift hinzufügen' then Result := 'Add signature'
     else if German = 'Hyperlink hinzufügen' then Result := 'Add hyperlink'
-    else if German = 'Hyperlinks verwalten ...' then Result := 'Manage hyperlinks'
+    else if German = 'Hyperlinks verwalten...' then Result := 'Manage hyperlinks'
     else if German = 'Textwasserzeichen' then Result := 'Text watermark'
     else if German = 'Bildwasserzeichen' then Result := 'Image watermark'
     else if German = 'Seite löschen' then Result := 'Delete page'
     else if German = 'Seite 90° nach rechts' then Result := 'Rotate page 90° right'
     else if German = 'Seite 90° nach links' then Result := 'Rotate page 90° left'
+    else if German = 'PDF davor einfügen...' then Result := 'Insert PDF before...'
+    else if German = 'PDF danach einfügen...' then Result := 'Insert PDF after...'
     else if German = 'Seite extrahieren' then Result := 'Extract page'
     else if German = 'Dokumenteigenschaften' then Result := 'Document properties'
     else if German = 'PDF-Anlagen' then Result := 'PDF attachments'
     else if German = 'Messen' then Result := 'Measure'
-    else if German = 'Schwärzen' then Result := 'Redact'
-    else if German = 'Endgültig schwärzen ...' then Result := 'Apply redaction permanently ...'
-    else if German = 'Maßstab ...' then Result := 'Scale ...'
-    else if German = 'Messfarbe ...' then Result := 'Measurement color ...'
-    else if German = 'Messbericht ...' then Result := 'Measurement report ...'
+    else if German = 'Schwärzen' then Result := 'Mark for redaction'
+    else if German = 'Endgültig schwärzen...' then Result := 'Apply redaction permanently...'
+    else if German = 'Maßstab...' then Result := 'Scale...'
+    else if German = 'Messfarbe...' then Result := 'Measurement color...'
+    else if German = 'Messbericht...' then Result := 'Measurement report...'
     else if German = 'Zoll' then Result := 'Inch'
     else if German = 'Registerkartenvorschau anzeigen' then Result := 'Show tab previews'
     else if German = 'Vorschau beim Überfahren einer PDF-Registerkarte' then Result := 'Preview when hovering over a PDF tab'
@@ -588,25 +700,30 @@ begin
     else if German = 'Funktionsübersicht' then Result := 'Feature overview'
     else if German = 'Funktionsübersicht (F1)' then Result := 'Feature overview (F1)'
     else if German = 'Über FreePDF64' then Result := 'About FreePDF64'
-    else if German = 'PDFs und Bilder öffnen ...' then Result := 'Open PDFs and images ...'
+    else if German = 'PDFs und Bilder öffnen...' then Result := 'Open PDFs and images...'
     else if German = 'PDF neu laden (Änderungen verwerfen)' then Result := 'Reload PDF (discard changes)'
-    else if German = 'PDF speichern unter ...' then Result := 'PDF save as ...'
+    else if German = 'PDF speichern unter...' then Result := 'Save PDF as...'
     else if German = 'Änderungen direkt in der geöffneten PDF speichern (Strg+S).' then
       Result := 'Save changes directly to the open PDF (Ctrl+S).'
-    else if German = 'Seiten als Bilder exportieren ...' then Result := 'Export pages as images ...'
-    else if German = 'Seiten als Text exportieren ...' then Result := 'Export pages as text ...'
-    else if German = 'PDF-Bilder extrahieren ...' then Result := 'Extract PDF images ...'
-    else if German = 'PDFs zusammenführen ...' then Result := 'Merge PDFs ...'
+    else if German = 'Seiten als Bilder exportieren...' then Result := 'Export pages as images...'
+    else if German = 'Seiten als Text exportieren...' then Result := 'Export pages as text...'
+    else if German = 'PDF-Bilder extrahieren...' then Result := 'Extract PDF images...'
+    else if German = 'PDFs zusammenführen...' then Result := 'Merge PDFs...'
+    else if German = 'Allgemein' then Result := 'General'
     else if German = 'Optionen' then Result := 'Options'
     else if German = 'Mit Windows starten' then Result := 'Start with Windows'
+    else if German = 'Sitzungswiederherstellung' then Result := 'Session restoration'
+    else if German = 'Erneute Nachfrage' then Result := 'Ask again'
+    else if German = 'Automatisch wiederherstellen' then Result := 'Restore automatically'
+    else if German = 'Startseite ohne Nachfrage' then Result := 'Open home page without asking'
     else if German = 'Beim Start minimieren' then Result := 'Start minimized'
     else if German = 'Beim Schließen in den Infobereich' then Result := 'Minimize to notification area on close'
-    else if German = 'PDFs verknüpfen ...' then Result := 'Associate PDFs ...'
-    else if German = 'PDF-Dateien mit dem FreePDF64-Viewer verknüpfen ...' then Result := 'Associate PDF files with FreePDF64 Viewer ...'
+    else if German = 'PDFs verknüpfen...' then Result := 'Associate PDFs...'
+    else if German = 'PDF-Dateien mit dem FreePDF64-Viewer verknüpfen...' then Result := 'Associate PDF files with FreePDF64 Viewer...'
     else if German = 'Beenden' then Result := 'Exit'
     else if German = 'Home' then Result := 'Home'
     else if German = 'Zur Einzelansicht wechseln' then Result := 'Switch to single-page view'
-    else if German = 'Zur Doppelansicht wechseln' then Result := 'Switch to split view'
+    else if German = 'Zur Doppelansicht wechseln' then Result := 'Switch to two-page view'
     else if German = 'Zur durchgehenden Ansicht wechseln' then Result := 'Switch to continuous view'
     else if German = 'Zur seitenweisen Ansicht wechseln' then Result := 'Switch to page-by-page view'
     else if (German = 'Handwerkzeug ausschalten') or (German = 'Hand-Werkzeug ausschalten') then Result := 'Turn off hand tool'
@@ -650,9 +767,49 @@ begin
   Invalidate;
 end;
 
-// Draw the four PDF view-mode states as crisp monochrome page diagrams.
-// These glyphs are generated in memory: no external RibbonIconsTabler folder
-// and no additional resource-build step are required.
+// Vier PDF-Ansichtsmodi als klare einfarbige Seitensymbole zeichnen.
+// Symbole werden im Speicher erzeugt. Ein externer RibbonIconsTabler-Ordner
+// oder zusätzlicher Ressourcen-Build ist nicht erforderlich.
+procedure DrawFeedbackGlyph(B: Vcl.Graphics.TBitmap; AId: Integer; Ink: TColor);
+  procedure L(X1,Y1,X2,Y2: Integer);
+  begin B.Canvas.MoveTo(X1,Y1); B.Canvas.LineTo(X2,Y2); end;
+  procedure R(X1,Y1,X2,Y2: Integer);
+  begin B.Canvas.Rectangle(X1,Y1,X2,Y2); end;
+begin
+  B.PixelFormat := pf24bit;
+  B.SetSize(24,24);
+  B.Canvas.Brush.Color := clFuchsia;
+  B.Canvas.FillRect(Rect(0,0,24,24));
+  B.Canvas.Brush.Style := bsClear;
+  B.Canvas.Pen.Color := Ink;
+  B.Canvas.Pen.Width := 2;
+  case AId of
+    217: begin
+      B.Canvas.Polyline([Point(5,12),Point(3,10),Point(5,8),Point(9,12),Point(9,3),Point(12,3),Point(12,10),Point(14,2),Point(16,3),Point(16,10),Point(18,5),Point(20,6),Point(20,15),Point(17,21),Point(9,21),Point(5,12)]);
+    end;
+    1217: begin
+      B.Canvas.Polyline([Point(5,13),Point(3,10),Point(5,8),Point(8,10),Point(8,6),Point(11,5),Point(13,7),Point(15,5),Point(18,7),Point(20,9),Point(20,15),Point(17,21),Point(9,21),Point(5,13)]);
+      L(11,7,11,12); L(15,7,15,12); L(18,9,18,13);
+    end;
+    226: begin R(3,3,21,21); L(7,16,17,16); end;
+    227: begin R(3,4,21,20); L(3,15,21,15); L(15,18,18,18); end;
+    137: begin R(4,16,20,21); B.Canvas.RoundRect(8,3,16,16,4,4); L(3,13,21,13); end;
+    233: begin L(3,6,21,6); L(8,3,16,3); R(6,6,18,21); L(10,9,10,18); L(14,9,14,18); end;
+    135,177: begin B.Canvas.RoundRect(2,7,13,15,5,5); B.Canvas.RoundRect(11,7,22,15,5,5); if AId=135 then begin L(12,16,12,23); L(8,19,16,19); end else begin L(4,19,20,19); L(4,22,16,22); end; end;
+    181,182,183: begin
+      L(3,12,21,12);
+      L(3,12,8,7); L(3,12,8,17);
+      L(21,12,16,7); L(21,12,16,17);
+    end;
+    184: begin B.Canvas.Ellipse(2,6,22,18); B.Canvas.Ellipse(9,9,15,15); end;
+    146: begin R(3,5,21,19); L(5,17,19,7); L(5,12,12,7); end;
+  end;
+  B.Canvas.Brush.Style := bsSolid;
+  B.TransparentMode := tmFixed;
+  B.TransparentColor := clFuchsia;
+  B.Transparent := True;
+end;
+
 procedure TRibbonSpeedButton.SetViewModeIcon(AMode: Integer; AColor: TColor);
 var
   B: Vcl.Graphics.TBitmap;
@@ -672,6 +829,12 @@ begin
   B.Canvas.Pen.Color := Ink;
   B.Canvas.Pen.Width := 2;
   B.Canvas.Brush.Style := bsClear;
+  if AMode >= 100 then
+  begin
+    DrawFeedbackGlyph(B, AMode, Ink);
+    Invalidate;
+    Exit;
+  end;
   case AMode of
     1: begin // one PDF page
       PageRect(7, 3, 18, 21);
@@ -680,7 +843,7 @@ begin
       PageRect(2, 4, 12, 20);
       PageRect(13, 4, 23, 20);
     end;
-    3: begin // page-by-page: one sheet with page boundaries
+    3: begin // Seitenweise: ein Blatt mit Seitengrenzen
       PageRect(5, 3, 20, 21);
       B.Canvas.MoveTo(9, 8); B.Canvas.LineTo(16, 8);
       B.Canvas.MoveTo(9, 12); B.Canvas.LineTo(16, 12);
@@ -735,10 +898,10 @@ begin
   end;
   if (FIcon = nil) or FIcon.Empty then Exit;
 
-  // The ribbon uses its original 32/24 pixel icon dimensions at every
-  // monitor DPI.  In particular, do not multiply bitmap dimensions by
-  // CurrentPPI: VCL has already scaled the button and its text layout.
-  // Scaling the icon again caused the 4K icons to overlap the captions.
+  // Das Ribbon verwendet bei jeder Monitor-DPI die ursprünglichen Symbolgrößen
+  // von 32 bzw. 24 Pixeln. Bitmap-Abmessungen nicht mit CurrentPPI skalieren:
+  // Die VCL hat Schaltfläche und Textlayout bereits skaliert.
+  // Erneute Skalierung führte unter 4K zur Überdeckung der Beschriftungen.
   PPI := 96;
   if Parent <> nil then PPI := Parent.CurrentPPI;
   if Layout = blGlyphTop then
@@ -873,12 +1036,11 @@ begin
   FPages := TList.Create;
   FTabPanels := TList.Create;
   FIconImages := TVirtualImageList.Create(Self);
-  FIconFolder := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'RibbonIconsTabler' + PathDelim;
   FTabs := TPanel.Create(Self);
   FTabs.Parent := Self;
   FTabs.Align := alTop;
   FTabs.Height := 32;
-  // Clicking the unused tab-strip area toggles the Ribbon, just like the arrow.
+  // Klick auf den freien Bereich der Registerleiste klappt das Ribbon wie der Pfeil um.
   // Child tab panels retain their own click handlers.
   FTabs.OnClick := CollapseClick;
   FCollapseButton := TRibbonCollapseButton.Create(Self);
@@ -890,7 +1052,7 @@ begin
   FCollapseButton.OnClick := CollapseClick;
   FTabs.BevelOuter := bvNone;
   FTabs.DoubleBuffered := True;
-  // Fine horizontal boundary between Ribbon and document/start page.
+  // Feine horizontale Trennlinie zwischen Ribbon und Dokument bzw. Startseite.
   FBottomDivider := TBevel.Create(Self);
   FBottomDivider.Parent := Self;
   FBottomDivider.Align := alBottom;
@@ -915,17 +1077,28 @@ begin
   FScrollForward.ShowHint := True;
   FScrollForward.OnClick := ShowOverflow;
   FOverflowMenu := TPopupMenu.Create(Self);
+  FDesignMenu := TPopupMenu.Create(Self);
+  FBookmarkMenu := TPopupMenu.Create(Self);
+  FDesignMenu.OwnerDraw := True;
+  FSelectedDesign := 153;
   FOverflowImages := TImageList.Create(Self);
   FOverflowImages.ColorDepth := cd24Bit;
   FOverflowImages.Masked := True;
   FOverflowImages.Width := 16;
   FOverflowImages.Height := 16;
   FOverflowMenu.Images := FOverflowImages;
+  FFavorites := TStringList.Create;
+  FFavoriteMenu := TPopupMenu.Create(Self);
   BuildRibbon;
+  AddTab('Favoriten');
+  BuildCommandIndex;
+  LoadFavorites;
+  RebuildFavorites;
   LayoutGroups;
-  // Datei remains the sole file tab; options are a group inside it.
+  // Datei bleibt die einzige Datei-Registerkarte; Optionen bilden darin eine Gruppe.
   TPanel(FTabPanels[6]).Left := 4;
-  TPanel(FTabPanels[0]).Left := TPanel(FTabPanels[6]).Left + TPanel(FTabPanels[6]).Width + 2;
+  TPanel(FTabPanels[11]).Left := TPanel(FTabPanels[6]).Left + TPanel(FTabPanels[6]).Width + 2;
+  TPanel(FTabPanels[0]).Left := TPanel(FTabPanels[11]).Left + TPanel(FTabPanels[11]).Width + 2;
   TPanel(FTabPanels[1]).Left := TPanel(FTabPanels[0]).Left + TPanel(FTabPanels[0]).Width + 2;
   TPanel(FTabPanels[7]).Left := TPanel(FTabPanels[1]).Left + TPanel(FTabPanels[1]).Width + 2;
   TPanel(FTabPanels[2]).Left := TPanel(FTabPanels[7]).Left + TPanel(FTabPanels[7]).Width + 2;
@@ -933,40 +1106,33 @@ begin
   TPanel(FTabPanels[8]).Left := TPanel(FTabPanels[9]).Left + TPanel(FTabPanels[9]).Width + 2;
   TPanel(FTabPanels[3]).Left := TPanel(FTabPanels[8]).Left + TPanel(FTabPanels[8]).Width + 2;
   TPanel(FTabPanels[4]).Left := TPanel(FTabPanels[3]).Left + TPanel(FTabPanels[3]).Width + 2;
-  TPanel(FTabPanels[5]).Left := TPanel(FTabPanels[4]).Left + TPanel(FTabPanels[4]).Width + 2;
+  TPanel(FTabPanels[10]).Left := TPanel(FTabPanels[4]).Left + TPanel(FTabPanels[4]).Width + 2;
+  TPanel(FTabPanels[5]).Left := TPanel(FTabPanels[10]).Left + TPanel(FTabPanels[10]).Width + 2;
   ApplyPalette(clWhite, clWindowText, TColor($00F1E8E1));
-  ShowTab(0);
+  if FFavoriteDefault then ShowTab(11) else ShowTab(0);
   FCollapseButton.BringToFront;
   FPageStatusTimer := TTimer.Create(Self);
   FPageStatusTimer.Interval := 150;
   FPageStatusTimer.OnTimer := PageStatusTick;
   FLayoutReady := True;
+  // Breite erst ermitteln, wenn das Ribbon ein Elternelement und Handle besitzt.
   UpdateGroupViewport;
 end;
 
 
-// The original ribbon geometry is defined at 96 DPI. On a 4K monitor
-// Windows scales the VCL fonts but not every dynamically created control's
-// coordinates. Scale only the bounds, once, after the ribbon has a parent.
-// Do not change Font.Size: this preserves the native Segoe UI 8/9 pt sizes.
+// Die ursprüngliche Ribbon-Geometrie ist für 96 DPI definiert. Unter 4K
+// skaliert Windows die VCL-Schriften, aber nicht alle Koordinaten dynamischer Steuerelemente.
+// Nur die Abmessungen einmal skalieren, sobald das Ribbon ein übergeordnetes Element hat.
+// Font.Size unverändert lassen, damit Segoe UI mit 8 bzw. 9 pt erhalten bleibt.
 procedure TFreePDFVCLRibbon.ApplyFourKGeometry;
 var
-  PPI, I, J, K, CompactPercent: Integer;
+  PPI, I, J, K: Integer;
   Page, Group: TWinControl;
   C: TControl;
-  function GroupCaption(AGroup: TWinControl): string;
-  var N: Integer;
-  begin
-    Result := '';
-    for N := 0 to AGroup.ControlCount - 1 do
-      if (AGroup.Controls[N] is TLabel) and
-        (TLabel(AGroup.Controls[N]).Align = alBottom) then
-        Exit(TLabel(AGroup.Controls[N]).Caption);
-  end;
   procedure ScaleBounds(AControl: TControl);
   begin
-    // Preserve horizontal DPI geometry, but use a shorter vertical
-    // scale at 4K. The font size itself is never changed.
+    // Horizontale DPI-Skalierung beibehalten, unter 4K vertikal jedoch
+    // weniger stark skalieren. Die Schriftgröße bleibt unverändert.
     AControl.SetBounds(MulDiv(AControl.Left, PPI, 96),
       MulDiv(AControl.Top, 175, 100),
       MulDiv(AControl.Width, PPI, 96),
@@ -975,7 +1141,7 @@ var
 begin
   if FFourKGeometryApplied or not FLayoutReady or (Parent = nil) then Exit;
   PPI := Parent.CurrentPPI;
-  // Keep the confirmed WQHD/125% layout exactly as before.
+  // Das bestätigte WQHD-Layout bei 125 % unverändert beibehalten.
   if PPI < 192 then Exit;
   FFourKGeometryApplied := True;
   DisableAlign;
@@ -1002,35 +1168,8 @@ begin
             if not (C is TBevel) then ScaleBounds(C);
           end;
           ScaleBounds(Group);
-          // Only the requested groups become narrower at 4K.
-          // Keep the existing vertical layout, icon sizes and font sizes.
-          CompactPercent := 100;
-          if I = 1 then
-          begin
-            if GroupCaption(Group) = 'Anzeigen' then CompactPercent := 88
-            else if RibbonGermanText(GroupCaption(Group)) = 'Seiten' then CompactPercent := 85
-            else if RibbonGermanText(GroupCaption(Group)) = 'Bilder' then CompactPercent := 66;
-          end
-          else if I = 6 then
-          begin
-            if GroupCaption(Group) = 'Speichern / Export' then CompactPercent := 95;
-          end;
-          if CompactPercent <> 100 then
-          begin
-            Group.Width := MulDiv(Group.Width, CompactPercent, 100);
-            for K := 0 to Group.ControlCount - 1 do
-            begin
-              C := Group.Controls[K];
-              if (C is TBevel) or ((C is TLabel) and
-                (TLabel(C).Align = alBottom)) then Continue;
-              C.SetBounds(MulDiv(C.Left, CompactPercent, 100), C.Top,
-                MulDiv(C.Width, CompactPercent, 100), C.Height);
-            end;
-          end;
-          // Compact 4K groups without moving or shrinking command controls.
-          // The bottom-aligned group caption uses the reclaimed space.
-          // The 96-DPI group is 5 px shorter for WQHD; its 4K
-          // scaled height already matches the previously tested geometry.
+          // Kompakte 4K-Gruppen ohne Änderung der Geometrie der Bedienelemente.
+          // Die unten ausgerichtete Beschriftung nutzt den gewonnenen Platz.
         end;
     end;
     if FCollapsed then
@@ -1040,20 +1179,40 @@ begin
   finally
     EnableAlign;
   end;
-  // Reassign icons after the parent and its final DPI are established.
+  // Symbole nach Festlegung des übergeordneten Elements und seiner DPI neu zuweisen.
   RefreshCommandIcons;
+  FitRibbonWidths;
+  UpdateGroupViewport;
+end;
+
+procedure TFreePDFVCLRibbon.PrepareInitialLayout;
+begin
+  if Parent = nil then Exit;
+  HandleNeeded;
+  ApplyFourKGeometry;
+  if FMeasuredPPI <> Parent.CurrentPPI then FitRibbonWidths;
   UpdateGroupViewport;
 end;
 
 procedure TFreePDFVCLRibbon.Resize;
 begin
   inherited Resize;
+  if FMeasuringWidths then Exit;
   ApplyFourKGeometry;
+  if FLayoutReady and (Parent <> nil) then
+    if FMeasuredPPI <> Parent.CurrentPPI then FitRibbonWidths;
   UpdateGroupViewport;
 end;
 
 destructor TFreePDFVCLRibbon.Destroy;
+var I: Integer;
 begin
+  FLayoutReady := False;
+  for I := Low(FDesignPreviews) to High(FDesignPreviews) do
+    FDesignPreviews[I].Free;
+  for I := Low(FCommandIndex) to High(FCommandIndex) do
+    FCommandIndex[I].Free;
+  FFavorites.Free;
   FTabPanels.Free;
   FPages.Free;
   inherited;
@@ -1073,8 +1232,8 @@ begin
   Page.Visible := False;
   FPages.Add(Page);
 
-  // Do not access Self.Canvas before the ribbon has a Parent.
-  // Canvas access would create the window handle during construction.
+  // Self.Canvas erst nach Zuweisung von Parent verwenden.
+  // Der Canvas-Zugriff würde das Fensterhandle bereits beim Erzeugen anlegen.
   W := Max(64, Length(RibbonText(ACaption)) * 7 + 18);
   X := 4;
   if FTabPanels.Count > 0 then
@@ -1094,7 +1253,7 @@ begin
   TabText.Alignment := taCenter;
   TabText.Layout := tlCenter;
   TabText.Transparent := True;
-  // Match the command and dropdown typography in the VCL ribbon.
+  // Schrift der Befehle und Dropdowns im VCL-Ribbon angleichen.
   TabText.Font.Name := 'Segoe UI';
   TabText.Font.Size := 8;
   TabText.Caption := RibbonText(ACaption);
@@ -1121,7 +1280,7 @@ begin
   Group.Parent := Page;
   Group.BevelOuter := bvNone;
   Group.SetBounds(4, 3, 74, 110);
-  // A subtle vertical separator at the right edge of each command group.
+  // Dezente senkrechte Trennlinie am rechten Rand jeder Befehlsgruppe.
   with TBevel.Create(Self) do
   begin
     Parent := Group;
@@ -1146,12 +1305,13 @@ end;
 function RibbonCompactGroup(TabIndex: Integer; const GroupName: string): Boolean;
 begin
   Result := ((TabIndex = 1) and (GroupName = 'Anzeigen')) or
-    (((TabIndex = 7) and (GroupName = 'Weitere Zeichenwerkzeuge')) or
+    (((TabIndex = 7) and (GroupName = 'Zeichenoptionen')) or
      ((TabIndex = 2) and (GroupName = 'Schrift'))) or
     ((TabIndex = 1) and ((GroupName = 'Bilder') or (GroupName = 'Seiten') or (GroupName = 'Anzeigen'))) or
     ((TabIndex = 6) and (GroupName <> 'Dokument') and
       (GroupName <> 'Programm') and (GroupName <> 'E-Mail')) or
-    ((TabIndex = 5) and (GroupName = 'Updates'));
+    ((TabIndex = 5) and (GroupName = 'Updates')) or
+    ((TabIndex = 10) and ((GroupName = 'Allgemein') or (GroupName = 'Sitzungswiederherstellung') or (GroupName = 'Standardansicht')));
 end;
 
 function RibbonGroupTitle(Group: TPanel): string;
@@ -1172,7 +1332,7 @@ begin
   if SameText(PDFLanguage, 'en') then
   begin
     case CommandId of
-      237: Result := 'Send by' + #13#10 + 'email ...';
+      237: Result := 'Send by' + #13#10 + 'email...';
       107: Result := 'Open' + #13#10 + 'workspaces';
       108: Result := 'Manage' + #13#10 + 'workspaces';
       196: Result := 'Save' + #13#10 + 'workspace';
@@ -1195,16 +1355,21 @@ begin
       141: Result := 'Document properties';
       142: Result := 'PDF' + #13#10 + 'attachments';
       143: Result := 'Extract' + #13#10 + 'images';
-      184: Result := 'Redact' + #13#10 + '(visual)';
+      184: Result := 'Preview' + #13#10 + 'redaction';
+      146: Result := 'Mark for' + #13#10 + 'redaction';
       233: Result := 'Delete' + #13#10 + 'page';
       234: Result := 'Rotate page' + #13#10 + '90° right';
       235: Result := 'Rotate page' + #13#10 + '90° left';
+      238: Result := 'Insert PDF' + #13#10 + 'before...';
+      239: Result := 'Insert PDF' + #13#10 + 'after...';
       236: Result := 'Extract' + #13#10 + 'page';
       194: Result := 'Apply' + #13#10 + 'redaction';
-      154: Result := 'Modern' + #13#10 + 'Light';
-      155: Result := 'Classic' + #13#10 + 'Gray';
-      156: Result := 'Classic' + #13#10 + 'Blue';
-      157: Result := 'Ice' + #13#10 + 'Gray';
+      245: Result := 'Personal bookmarks ' + #$25BE;
+      153: Result := 'Theme ' + #$25BE;
+      154: Result := 'Modern Light';
+      155: Result := 'Classic Gray';
+      156: Result := 'Classic Blue';
+      157: Result := 'Ice Gray';
       149: Result := 'Feature' + #13#10 + 'overview';
       150: Result := 'About' + #13#10 + 'FreePDF64';
       223: Result := 'Check for' + #13#10 + 'updates';
@@ -1215,7 +1380,7 @@ begin
     Exit;
   end;
   case CommandId of
-    237: Result := 'Per E-Mail' + #13#10 + 'senden ...';
+    237: Result := 'Per E-Mail' + #13#10 + 'senden...';
     107: Result := 'Arbeitsbereiche' + #13#10 + 'öffnen';
     108: Result := 'Arbeitsbereiche' + #13#10 + 'verwalten';
     196: Result := 'Arbeitsbereich' + #13#10 + 'speichern';
@@ -1241,15 +1406,20 @@ begin
     141: Result := 'Dokumenteigenschaften';
     142: Result := 'PDF-' + #13#10 + 'Anlagen';
     143: Result := 'Bilder' + #13#10 + 'extrahieren';
-    184: Result := 'Schwärzen' + #13#10 + '(optisch)';
+    184: Result := 'Schwärzung' + #13#10 + '(Vorschau)';
+    146: Result := 'Zum Schwärzen' + #13#10 + 'markieren';
     233: Result := 'Seite' + #13#10 + 'löschen';
     234: Result := 'Seite 90°' + #13#10 + 'nach rechts';
     235: Result := 'Seite 90°' + #13#10 + 'nach links';
+    238: Result := 'PDF davor' + #13#10 + 'einfügen...';
+    239: Result := 'PDF danach' + #13#10 + 'einfügen...';
     236: Result := 'Seite' + #13#10 + 'extrahieren';
     194: Result := 'Endgültig' + #13#10 + 'schwärzen';
-    154: Result := 'Modern' + #13#10 + 'Hell';
-    155: Result := 'Klassisch' + #13#10 + 'Grau';
-    156: Result := 'Klassisch' + #13#10 + 'Blau';
+    245: Result := 'Lesezeichen ' + #$25BE;
+    153: Result := 'Design ' + #$25BE;
+    154: Result := 'Modern Hell';
+    155: Result := 'Klassisch Grau';
+    156: Result := 'Klassisch Blau';
     157: Result := 'Eisgrau';
     149: Result := 'Funktions-' + #13#10 + 'übersicht';
     150: Result := 'Über' + #13#10 + 'FreePDF64';
@@ -1266,15 +1436,16 @@ var
   SizeCode, ColorCode, Folder, Candidate: string;
   Depth: Integer;
 begin
-  // Look for the actual icon directory, including common Delphi output
-  // directories (Win64\Debug, Win64\Release) when run from the IDE.
-  // Reuse existing embedded Tabler glyphs for the new PDF view controls.
+  // Das tatsächliche Symbolverzeichnis suchen, beim IDE-Start auch in den üblichen
+  // Delphi-Ausgabeverzeichnissen (Win64\Debug, Win64\Release).
+  // Vorhandene eingebettete Tabler-Symbole für die neuen PDF-Ansichtsbefehle verwenden.
   case CommandId of
     237: CommandId := 142; // embedded attachment glyph
     214: CommandId := 207; // original size
     215: CommandId := 119; // split view
     216: CommandId := 114; // page list
-    217: CommandId := 145; // temporary fallback for hand tool
+    245: CommandId := 114; // embedded navigation glyph
+    217: CommandId := 145; // Vorläufiger Ersatz für das Handwerkzeug
     218: CommandId := 210; // previous page arrow, embedded Tabler icon
     219: CommandId := 211; // next page arrow, embedded Tabler icon
     220: CommandId := 104; // save-as uses existing embedded save glyph
@@ -1283,15 +1454,18 @@ begin
     232: CommandId := 141;
     234: CommandId := 204;
     235: CommandId := 203;
+    238: CommandId := 210; // embedded left arrow
+    239: CommandId := 211; // embedded right arrow
     236: CommandId := 143;
     233: CommandId := 163;
     229: CommandId := 168; // Embedded monochrome drawing icon
-    224: CommandId := 120; // use embedded PDF comparison glyph as fallback
-    // Reuse existing monochrome Tabler resources for the compact options.
-    // They are already embedded in the EXE; no runtime icon directory needed.
+    224: CommandId := 120; // Eingebettetes PDF-Vergleichssymbol als Ersatz verwenden
+    // Vorhandene einfarbige Tabler-Ressourcen für die kompakten Optionen verwenden.
+    // Sie sind bereits in der EXE eingebettet; kein externes Symbolverzeichnis erforderlich.
     225: CommandId := 167; // Home / Windows startup
     226: CommandId := 201; // Minimize / smaller
     227: CommandId := 142; // Tray / attachments panel
+    240..242: CommandId := 167;
     228: CommandId := 135; // Link / PDF file association
   end;
   SizeCode := '_S';
@@ -1302,7 +1476,7 @@ begin
            GetGValue(ColorToRGB(FThemeBackground)) * 587 +
            GetBValue(ColorToRGB(FThemeBackground)) * 114) < 128000 then
     ColorCode := '_W';
-  // Embedded icons are the primary source; no external folder is required.
+  // Vorrangig eingebettete Symbole verwenden; kein externer Ordner erforderlich.
   Candidate := 'cmd' + IntToStr(CommandId) + SizeCode + ColorCode + '.bmp';
   if FindResource(HInstance, PChar(StringReplace(UpperCase(ChangeFileExt(Candidate, '')), '-', '_NEG_', [rfReplaceAll])), RT_RCDATA) <> 0 then
     Exit(Candidate);
@@ -1325,15 +1499,15 @@ begin
     Candidate := Folder + 'RibbonIconsTabler' + PathDelim + 'cmd' +
       IntToStr(CommandId) + SizeCode + ColorCode + '.bmp';
     if FileExists(Candidate) then Exit(Candidate);
-    // A missing large bitmap must not make the symbol disappear.
+    // Bei fehlender großer Bitmap muss das Symbol sichtbar bleiben.
     if Large then
     begin
       Candidate := Folder + 'RibbonIconsTabler' + PathDelim + 'cmd' +
         IntToStr(CommandId) + '_S' + ColorCode + '.bmp';
       if FileExists(Candidate) then Exit(Candidate);
     end;
-    // Fall back to the normal monochrome file only when a color variant
-    // is absent, never to a different command's symbol.
+    // Nur bei fehlender Farbvariante auf die normale einfarbige Datei zurückgreifen,
+    // niemals auf das Symbol eines anderen Befehls.
     if ColorCode <> '' then
     begin
       Candidate := Folder + 'RibbonIconsTabler' + PathDelim + 'cmd' +
@@ -1346,25 +1520,67 @@ begin
   end;
 end;
 
+procedure DrawFitPageIcon(ABitmap: Vcl.Graphics.TBitmap; ABackground: TColor); forward;
+
 procedure TFreePDFVCLRibbon.LoadGlyph(Button: TSpeedButton; CommandId: Integer);
 var
   Filename: string;
-  IconId: Integer;
+  IconId, GlyphWidth, GlyphHeight: Integer;
 begin
+  if (CommandId in [248,249,250]) or (CommandId = 10000) then
+  begin
+    if Button is TRibbonSpeedButton then
+    begin
+      TRibbonSpeedButton(Button).SetViewModeIcon(1, Button.Font.Color);
+      if CommandId = 10000 then
+      begin
+        with TRibbonSpeedButton(Button).FIcon.Canvas do
+        begin
+          Brush.Style := bsSolid; Brush.Color := clFuchsia;
+          FillRect(Rect(0,0,24,24)); Brush.Style := bsClear;
+          Pen.Color := Button.Font.Color; Pen.Width := 2;
+          Polygon([Point(10,2),Point(12,7),Point(18,7),Point(14,11),
+            Point(16,17),Point(10,14),Point(4,17),Point(6,11),Point(2,7),Point(8,7)]);
+          Ellipse(14,14,23,23); Ellipse(17,17,20,20);
+          Brush.Style := bsSolid;
+        end;
+      end;
+      Button.Glyph.SetSize(24,24);
+      Button.Glyph.Canvas.Brush.Color := clFuchsia;
+      Button.Glyph.Canvas.FillRect(Rect(0,0,24,24));
+      Button.Glyph.TransparentColor := clFuchsia;
+      Button.Glyph.Transparent := True;
+      Button.Invalidate;
+    end;
+    Exit;
+  end;
+  if CommandId in [252..254] then
+  begin
+    Button.Glyph.SetSize(0, 0);
+    if Button is TRibbonSpeedButton then TRibbonSpeedButton(Button).FIcon.SetSize(0, 0);
+    case CommandId of
+      252: Button.Font.Style := [fsBold];
+      253: Button.Font.Style := [fsItalic];
+      254: Button.Font.Style := [fsUnderline];
+    end;
+    Exit;
+  end;
   IconId := CommandId;
-  // The icon represents the NEXT available view mode, not the current mode.
-  // The actual 215/216 icons are drawn by SetViewModeIcon below.
-  // The resource icon is used only as the transparent text-layout placeholder.
+  // Das Symbol zeigt den nächsten verfügbaren Ansichtsmodus, nicht den aktuellen.
+  // Die eigentlichen Symbole 215/216 zeichnet SetViewModeIcon weiter unten.
+  // Das Ressourcensymbol dient nur als transparenter Platzhalter für das Textlayout.
   Filename := ResolveIconFile(IconId, Button.Layout = blGlyphTop,
     Button.Enabled);
   if Button is TRibbonSpeedButton then
   begin
-    // Always use the dedicated icon renderer, including at 250% DPI.
-    // The native glyph is a transparent placeholder for VCL text layout.
-    // At 4K reserve the width of the larger, custom-painted compact icon.
+    // Auch bei 250 % DPI den eigenen Symbolrenderer verwenden.
+    // Das native Symbol ist ein transparenter Platzhalter für das VCL-Textlayout.
+    // Bei 4K Platz für das größere selbst gezeichnete Kompaktsymbol reservieren.
     TRibbonSpeedButton(Button).SetRibbonIcon(Filename);
-    // Keep the icon and the action synchronized, including after tab changes.
-    // 215 toggles single/two-page, 216 toggles paged/continuous scrolling.
+    GlyphWidth := TRibbonSpeedButton(Button).FIcon.Width;
+    GlyphHeight := TRibbonSpeedButton(Button).FIcon.Height;
+    // Symbol und Aktion auch nach Registerkartenwechsel synchron halten.
+    // 215 wechselt zwischen Einzel- und Doppelseite, 216 zwischen seitenweisem und fortlaufendem Scrollen.
     if CommandId = 215 then
     begin
       if Button.Caption = 'Einzelansicht' then
@@ -1379,9 +1595,17 @@ begin
       else
         TRibbonSpeedButton(Button).SetViewModeIcon(3, Button.Font.Color);
     end;
+    if CommandId in [135,137,146,177,181,182,183,184,217,226,227,233] then
+    begin
+      IconId := CommandId;
+      if (CommandId = 217) and ((Button.Caption = 'Hand: Ein') or (Button.Caption = 'Hand: On')) then IconId := 1217;
+      TRibbonSpeedButton(Button).SetViewModeIcon(IconId, Button.Font.Color);
+    end;
     if Filename <> '' then
     begin
-      if not LoadEmbeddedRibbonBitmap(Button.Glyph, Filename) then
+      if (GlyphWidth > 0) and (GlyphHeight > 0) then
+        Button.Glyph.SetSize(GlyphWidth, GlyphHeight)
+      else if not LoadEmbeddedRibbonBitmap(Button.Glyph, Filename) then
         Button.Glyph.LoadFromFile(Filename);
       if FFourKGeometryApplied and (Button.Layout = blGlyphLeft) then
         Button.Glyph.SetSize(44, 36);
@@ -1397,8 +1621,8 @@ begin
   end;
 end;
 
-// Crisp 16x16 fit-page glyph, drawn at native size instead of shrinking a
-// detailed bitmap. Rebuilt only when the ribbon palette is refreshed.
+// Scharfes 16×16-Symbol für „Seite anpassen“ direkt in Originalgröße zeichnen,
+// statt eine detaillierte Bitmap zu verkleinern. Nur bei neuer Ribbon-Palette aktualisieren.
 procedure DrawFitPageIcon(ABitmap: Vcl.Graphics.TBitmap; ABackground: TColor);
 var
   Ink: TColor;
@@ -1414,14 +1638,14 @@ begin
   ABitmap.Canvas.FillRect(Rect(0, 0, 16, 16));
   ABitmap.Canvas.Pen.Color := Ink;
   ABitmap.Canvas.Pen.Width := 1;
-  // Four simple corner brackets surrounding a page; no tiny arrowheads.
+  // Vier einfache Eckmarkierungen um eine Seite, ohne kleine Pfeilspitzen.
   with ABitmap.Canvas do
   begin
     MoveTo(2, 6); LineTo(2, 2); LineTo(6, 2);
     MoveTo(10, 2); LineTo(14, 2); LineTo(14, 6);
     MoveTo(2, 10); LineTo(2, 14); LineTo(6, 14);
     MoveTo(10, 14); LineTo(14, 14); LineTo(14, 10);
-    // A centered page outline makes the action recognizable at 100% DPI.
+    // Ein zentrierter Seitenumriss macht den Befehl bei 100 % DPI erkennbar.
     Rectangle(6, 5, 11, 12);
   end;
   ABitmap.TransparentMode := tmFixed;
@@ -1436,7 +1660,7 @@ var
   C: TControl;
   IconFile: string;
 begin
-  // Refresh only on actual palette changes or command-state changes.
+  // Nur bei Änderungen der Farbpalette oder des Befehlszustands aktualisieren.
   for I := 0 to FPages.Count - 1 do
   begin
     Page := TPanel(FPages[I]);
@@ -1448,7 +1672,9 @@ begin
         begin
           C := Group.Controls[K];
           if C is TSpeedButton then
-            LoadGlyph(TSpeedButton(C), C.Tag)
+          begin
+            LoadGlyph(TSpeedButton(C), C.Tag);
+          end
           else if C is TImage then
           begin
             IconFile := ResolveIconFile(C.Tag, False, C.Enabled);
@@ -1503,8 +1729,8 @@ begin
     end
     else if (TabIndex = 1) and (GroupName = 'Anzeigen') then
     begin
-      // Compact 3-column layout. Keep the existing three-row rhythm,
-      // but eliminate the oversized 60+ px gaps between commands.
+      // Kompaktes dreispaltiges Layout mit den bisherigen drei Zeilen,
+      // jedoch ohne übergroße Abstände von mehr als 60 Pixeln zwischen Befehlen.
       case CommandId of
         116: begin Col := 1; RowIndex := 0; end;
         117: begin Col := 1; RowIndex := 1; end;
@@ -1515,30 +1741,33 @@ begin
         begin Col := 0; RowIndex := Group.Tag; end;
       end;
       case Col of
-        0: begin LeftPos := 6; CellWidth := 150; end;
-        1: begin LeftPos := 158; CellWidth := 140; end;
-        2: begin LeftPos := 300; CellWidth := 148; end;
+        0: begin LeftPos := 6; CellWidth := 132; end;
+        1: begin LeftPos := 140; CellWidth := 82; end;
+        2: begin LeftPos := 224; CellWidth := 154; end;
       else
-        begin LeftPos := 450; CellWidth := 145; end;
+        begin LeftPos := 380; CellWidth := 180; end;
       end;
     end
     else
     begin
-      if (TabIndex = 6) and (GroupName = 'Optionen') then
+      if ((TabIndex = 10) and (GroupName = 'Allgemein')) or (TabIndex = 6) then
       begin
-        Col := 0;
-        RowIndex := Group.Tag;
+        Col := Group.Tag div 2;
+        RowIndex := Group.Tag mod 2;
       end
       else
       begin
         Col := Group.Tag div 3;
         RowIndex := Group.Tag mod 3;
       end;
-      if TabIndex = 6 then
+      if (TabIndex = 6) or (TabIndex = 10) then
       begin
-        if GroupName = 'Datei' then CellWidth := 315
-        else if GroupName = 'Speichern / Export' then CellWidth := 236
-        else if GroupName = 'Optionen' then CellWidth := 260
+        if GroupName = 'Datei' then CellWidth := 225
+        else if GroupName = 'Senden' then CellWidth := 190
+        else if GroupName = 'Export' then CellWidth := 190
+        else if GroupName = 'Standardansicht' then CellWidth := 230
+        else if GroupName = 'Sitzungswiederherstellung' then CellWidth := 260
+        else if GroupName = 'Allgemein' then CellWidth := 260
         else if GroupName = 'Dokument' then CellWidth := 205
         else if GroupName = 'Programm' then CellWidth := 135
         else CellWidth := 165;
@@ -1548,12 +1777,23 @@ begin
       else if (TabIndex = 1) and (GroupName = 'Anzeigen') then CellWidth := 205
       else if (TabIndex = 2) and (GroupName = 'Schrift') then CellWidth := 245
       else CellWidth := 238;
-      LeftPos := 6 + Col * CellWidth;
+      if (TabIndex = 10) and (GroupName = 'Allgemein') then
+      begin
+        if Col = 0 then
+        begin
+          LeftPos := 6;
+          CellWidth := 150;
+        end
+        else
+        begin
+          LeftPos := 158 + (Col - 1) * 220;
+          CellWidth := 220;
+        end;
+      end
+      else
+        LeftPos := 6 + Col * CellWidth;
     end;
-    if (TabIndex = 6) and (GroupName = 'Optionen') then
-      TopPos := 3 + RowIndex * 22
-    else
-      TopPos := 4 + RowIndex * 30;
+    TopPos := 4 + RowIndex * 30;
     ButtonWidth := CellWidth - 8;
   end
   else
@@ -1574,10 +1814,12 @@ begin
       137,138: ButtonWidth := 102;
       141: ButtonWidth := 155;
       217: ButtonWidth := 105;
-      184: ButtonWidth := 90;
-      233..236: ButtonWidth := 105;
+      184: ButtonWidth := 120;
+      146: ButtonWidth := 132;
+      233..236, 238, 239: ButtonWidth := 105;
       142,143: ButtonWidth := 77;
-      153,154,155,156: ButtonWidth := 64;
+      153: ButtonWidth := 85;
+      154,155,156: ButtonWidth := 105;
       157: ButtonWidth := 105;
       159,160: ButtonWidth := 72;
       149: ButtonWidth := 111;
@@ -1587,9 +1829,7 @@ begin
       223: ButtonWidth := 105;
       194: ButtonWidth := 94;
     end;
-    // Leave a 2-pixel gap between adjacent large buttons.
-    // The previous -7 offset overlapped the preceding button by 2 pixels,
-    // so the hover rectangle of "Apply redaction" covered "Redact".
+    // Zwei Pixel Abstand verhindern überlappende Hervorhebungsflächen.
     LeftPos := Group.Width - 3;
     if Group.Tag = 0 then LeftPos := 5;
     TopPos := 4;
@@ -1611,10 +1851,10 @@ begin
   end
   else if IsCombo then
   begin
-    // A compact combo uses the same 8 pt typography as the command buttons.
-    // Its Tabler icon occupies the leftmost 18 pixels, without moving the row.
+    // Die kompakte Auswahlliste verwendet wie die Befehlsflächen eine 8-pt-Schrift.
+    // Das Tabler-Symbol belegt links 18 Pixel, ohne die Zeile zu verschieben.
     IconFile := ResolveIconFile(CommandId, False, True);
-    if (IconFile <> '') or (CommandId = 115) then
+    if not (CommandId in [243,244]) and ((IconFile <> '') or (CommandId = 115)) then
     begin
       IconControl := TImage.Create(Self);
       IconControl.Parent := Group;
@@ -1659,10 +1899,12 @@ begin
       LabelControl.ShowHint := True;
       LabelControl.OnClick := FitPageClick;
     end;
+    if CommandId in [243,244] then
+      LabelControl.SetBounds(6, TopPos, 135, 26);
     LabelControl.Transparent := True;
     if CommandId = 115 then
     begin
-      // Genuine VCL speed button: native hover/pressed feedback, no underline.
+      // Native VCL-Schaltfläche mit Maus- und Druckrückmeldung, ohne Unterstreichung.
       if IconControl <> nil then IconControl.Visible := False;
       LabelControl.Visible := False;
       Button := TRibbonSpeedButton.Create(Self);
@@ -1676,10 +1918,11 @@ begin
       Button.Font.Name := 'Segoe UI';
       Button.Font.Size := 8;
       Button.SetBounds(LeftPos + 1, TopPos, 127, 26);
-      DrawFitPageIcon(Button.Glyph, FThemeBackground);
+      LoadGlyph(Button, 115);
       Button.Hint := DetailedRibbonHint(115);
       Button.ShowHint := True;
       Button.OnClick := FitPageClick;
+      Button.OnMouseUp := FavoriteMouseUp;
     end;
     Combo := TComboBox.Create(Self);
     Combo.Parent := Group;
@@ -1693,17 +1936,22 @@ begin
       Combo.Hint := DetailedRibbonHint(CommandId);
     Combo.ShowHint := True;
     if CommandId = 115 then
-      // Zoom mode is independent from the fit-page action.
-      // Place it in the third row, directly below Seite anpassen.
-      Combo.SetBounds(6, 64, 140, 25)
+      // Der Zoommodus ist unabhängig von der Aktion Seite anpassen.
+      // In der dritten Zeile direkt unter Seite anpassen platzieren.
+      Combo.SetBounds(6, 64, 124, 25)
     else
       if (TabIndex = 2) and (GroupName = 'Schrift') and
          (CommandId in [174, 175]) then
-        // Shift only the two font dropdowns 4 px right; retain right edge.
+        // Nur die beiden Schriftauswahllisten 4 Pixel nach rechts verschieben; rechten Rand beibehalten.
         Combo.SetBounds(LeftPos + 96, TopPos, Max(60, ButtonWidth - 100), 26)
       else
         Combo.SetBounds(LeftPos + 92, TopPos, Max(60, ButtonWidth - 96), 26);
+    if CommandId = 244 then Combo.SetBounds(145, 4, 175, 25);
+    if CommandId = 243 then Combo.SetBounds(145, 34, 175, 25);
+    if CommandId in [115, 243, 244] then Combo.DropDownCount := 12;
     Combo.OnChange := ComboChanged;
+    if CommandId = 115 then
+      TRibbonComboBoxAccess(Combo).OnMouseUp := FavoriteMouseUp;
   end
   else
   begin
@@ -1716,7 +1964,7 @@ begin
       if SameText(PDFLanguage, 'en') then Button.Hint := 'Check for updates now'
       else Button.Hint := 'Jetzt nach Updates suchen'
     else if CommandId = 228 then
-      Button.Hint := RibbonText('PDF-Dateien mit dem FreePDF64-Viewer verknüpfen ...')
+      Button.Hint := RibbonText('PDF-Dateien mit dem FreePDF64-Viewer verknüpfen...')
     else if CommandId = 108 then
     begin
       if SameText(PDFLanguage, 'en') then
@@ -1739,11 +1987,11 @@ begin
       Button.Hint := DetailedRibbonHint(CommandId);
     Button.ShowHint := True;
     Button.Flat := True;
-    // Tab headings keep their inherited font.
+    // Registerkartenüberschriften behalten ihre geerbte Schrift.
     Button.Font.Name := 'Segoe UI';
     Button.Font.Size := 8;
-    // The update command is always available, even when no PDF is open.
-    // Give it the active theme text color instead of inheriting a gray state.
+    // Der Aktualisierungsbefehl ist auch ohne geöffnetes PDF verfügbar.
+    // Textfarbe des aktiven Designs statt eines geerbten Grautons verwenden.
     if CommandId = 223 then
     begin
       Button.Enabled := True;
@@ -1755,17 +2003,14 @@ begin
         Button.Font.Color := clWhite;
       Button.ParentFont := False;
     end;
-    // The entire row is one button:
-    // icon, caption, hover highlight and click target stay together.
+    // Die gesamte Zeile bildet eine Schaltfläche:
+    // Symbol, Beschriftung, Hervorhebung und Klickbereich bleiben zusammen.
     if Compact then
     begin
       Button.Caption := RibbonText(ACaption);
       Button.Layout := blGlyphLeft;
       Button.Margin := 3;
       Button.Spacing := 4;
-      if (TabIndex = 6) and (GroupName = 'Optionen') then
-      Button.SetBounds(LeftPos, TopPos, ButtonWidth, 21)
-    else
       Button.SetBounds(LeftPos, TopPos, ButtonWidth, 29);
     end
     else
@@ -1776,18 +2021,21 @@ begin
       Button.Spacing := 5;
       Button.SetBounds(LeftPos, TopPos, ButtonWidth, 87);
     end;
-    Button.OnClick := CommandClick;
+    if CommandId = 245 then Button.OnClick := ShowBookmarkMenu
+    else if CommandId = 153 then Button.OnClick := ShowDesignMenu
+    else Button.OnClick := CommandClick;
+    Button.OnMouseUp := FavoriteMouseUp;
     LoadGlyph(Button, CommandId);
   end;
   if (TabIndex = 1) and (GroupName = 'Anzeigen') and (CommandId = 216) then
   begin
-    // Editable zoom percentage in the third row, directly below Zoom -.
+    // Editierbare Zoom-Prozentanzeige in der dritten Zeile direkt unter Zoom -.
     FZoomEdit := TEdit.Create(Self);
     FZoomEdit.Parent := Group;
     FZoomEdit.Tag := 221;
     FZoomEdit.Font.Name := 'Segoe UI';
     FZoomEdit.Font.Size := 8;
-    FZoomEdit.SetBounds(158, 64, 132, 25);
+    FZoomEdit.SetBounds(140, 64, 74, 25);
     FZoomEdit.Text := '100%';
     FZoomEdit.Enabled := False;
     FZoomEdit.ShowHint := True;
@@ -1801,12 +2049,213 @@ begin
   if Compact then
   begin
     if (TabIndex = 1) and (GroupName = 'Anzeigen') then
-      Group.Width := 453
+      Group.Width := 378
+    else if (TabIndex = 10) and (GroupName = 'Allgemein') then
+      Group.Width := LeftPos + ButtonWidth + 6
     else
       Group.Width := Max(80, (Col + 1) * CellWidth + 6);
   end
   else
     Group.Width := LeftPos + ButtonWidth + 5;
+end;
+
+procedure TFreePDFVCLRibbon.FitRibbonWidths;
+var
+  B: Vcl.Graphics.TBitmap;
+  I, J, K, N, Col, W, X, PPI, LastCol, Offset, TitleWidth: Integer;
+  Page, Group: TPanel;
+  C: TControl;
+  Name: string;
+  Compact: Boolean;
+  Widths, Starts: array of Integer;
+  Columns, Offsets, Needs: array of Integer;
+  function D(V: Integer): Integer;
+  begin
+    Result := MulDiv(V, PPI, 96);
+  end;
+  function Measure(const S: string; AFont: TFont): Integer;
+  var
+    R: TRect;
+  begin
+    B.Canvas.Font.Assign(AFont);
+    R := Rect(0, 0, 0, 0);
+    DrawText(B.Canvas.Handle, PChar(S), Length(S), R,
+      DT_CALCRECT or DT_NOPREFIX);
+    Result := R.Right - R.Left;
+  end;
+  function CompactColumn(AControl: TControl): Integer;
+  begin
+    Result := 0;
+    if (I = 2) and (Name = 'Schrift') then
+    begin
+      if AControl.Tag in [252..254] then Result := 1;
+    end
+    else if (I = 1) and (Name = 'Anzeigen') then
+      case AControl.Tag of
+        116,117,221: Result := 1;
+        214,215,216: Result := 2;
+        197: Result := 3;
+      end
+    else if (I = 1) and (Name = 'Bilder') then
+      case AControl.Tag of
+        204,203,206: Result := 1;
+        208,209,207: Result := 2;
+        218,219: Result := 3;
+      end
+    else if (I = 6) and (Name = 'Datei') then
+    begin
+      if AControl.Tag in [163, 220] then Result := 1;
+    end
+    else if (I = 6) and (Name = 'Export') then
+    begin
+      if AControl.Tag = 143 then Result := 1;
+    end
+    else if (I = 10) and (Name = 'Allgemein') then
+    begin
+      if AControl.Tag in [227,228] then Result := 1
+      else if AControl.Tag = 240 then Result := 2;
+    end;
+  end;
+  function RequiredWidth(AControl: TControl): Integer;
+  var
+    S: string;
+    Btn: TSpeedButton;
+    Combo: TComboBox;
+    Q, IconWidth: Integer;
+  begin
+    Result := 0;
+    if AControl is TSpeedButton then
+    begin
+      Btn := TSpeedButton(AControl);
+      S := Btn.Caption;
+      // Platz für das Häkchen auch bei deaktivierter Option reservieren.
+      if (Btn.Tag in [225,226,227,240,241,242]) and (Pos('✓', S) = 0) then S := '✓ ' + S;
+      Result := Measure(S, Btn.Font);
+      if Btn.Layout = blGlyphLeft then
+      begin
+        IconWidth := Max(Btn.Glyph.Width, 24);
+        if PPI >= 192 then IconWidth := Max(IconWidth, 44);
+        Result := Result + IconWidth + D(12);
+      end
+      else
+        Result := Max(Result + D(12), D(42));
+    end
+    else if AControl is TCheckBox then
+      Result := Measure(TCheckBox(AControl).Caption, TCheckBox(AControl).Font) + D(25)
+    else if AControl is TLabel then
+      Result := Measure(TLabel(AControl).Caption, TLabel(AControl).Font) + D(4)
+    else if AControl is TImage then
+      Result := AControl.Width
+    else if AControl is TEdit then
+    begin
+      if AControl.Tag = 212 then S := '999999 von 999999' else S := '9999%';
+      Result := Measure(S, TEdit(AControl).Font) + D(12);
+    end
+    else if AControl is TComboBox then
+    begin
+      Combo := TComboBox(AControl);
+      Result := D(65);
+      if Combo.Tag = 174 then
+        Result := D(145) // Schriftartnamen können beliebig lang sein; Feldbreite begrenzen.
+      else
+        for Q := 0 to Combo.Items.Count - 1 do
+          Result := Max(Result, Measure(Combo.Items[Q], Combo.Font) + D(24));
+      if Combo.Tag = 115 then
+        Result := Max(Result, Measure('Seitenbreite', Combo.Font) + D(24));
+    end;
+  end;
+begin
+  if not FLayoutReady or FMeasuringWidths or (Parent = nil) then Exit;
+  if FUpdateDepth > 0 then
+  begin
+    FWidthsPending := True;
+    Exit;
+  end;
+  if not HandleAllocated then
+  begin
+    FMeasuredPPI := 0;
+    Exit;
+  end;
+  FMeasuringWidths := True;
+  B := Vcl.Graphics.TBitmap.Create;
+  DisableAlign;
+  try
+    PPI := Parent.CurrentPPI;
+    FMeasuredPPI := PPI;
+    for I := 0 to FPages.Count - 1 do
+    begin
+      Page := TPanel(FPages[I]);
+      for J := 0 to Page.ControlCount - 1 do
+      begin
+        if not (Page.Controls[J] is TPanel) then Continue;
+        Group := TPanel(Page.Controls[J]);
+        Name := RibbonGroupTitle(Group);
+        Compact := RibbonCompactGroup(I, Name);
+        N := Group.ControlCount;
+        SetLength(Widths, N); SetLength(Starts, N);
+        SetLength(Columns, N); SetLength(Offsets, N); SetLength(Needs, N);
+        for K := 0 to N - 1 do begin Widths[K] := 0; Columns[K] := -1; end;
+        LastCol := -1;
+        TitleWidth := 0;
+        // Erster Durchlauf: Beschriftungen messen und Spaltenzuordnung festlegen.
+        for K := 0 to N - 1 do
+        begin
+          C := Group.Controls[K];
+          if (C is TLabel) and (TLabel(C).Align = alBottom) then
+          begin
+            TitleWidth := RequiredWidth(C); Continue;
+          end;
+          if C is TBevel then Continue;
+          if not C.Visible then Continue;
+          if Compact then Col := CompactColumn(C) else Col := LastCol + 1;
+          Columns[K] := Col;
+          LastCol := Max(LastCol, Col);
+          Needs[K] := RequiredWidth(C);
+          Offsets[K] := 0;
+          if C is TLabel then
+            if not (C.Tag in [243,244]) then Offsets[K] := D(22);
+          if C is TComboBox then
+            if C.Tag <> 115 then
+            begin
+              Offset := D(30);
+              for X := 0 to N - 1 do
+                if (Group.Controls[X] is TLabel) and ((Group.Controls[X].Tag = C.Tag) or
+                  ((C.Tag in [243,244]) and (Group.Controls[X].Tag in [243,244]))) then
+                  Offset := Max(Offset, D(22) + RequiredWidth(Group.Controls[X]));
+              Offsets[K] := Offset;
+            end;
+          Widths[Col] := Max(Widths[Col], Offsets[K] + Needs[K]);
+        end;
+        X := D(5);
+        for Col := 0 to LastCol do
+        begin
+          Starts[Col] := X;
+          if Widths[Col] > 0 then Inc(X, Widths[Col] + D(3));
+        end;
+        Group.DisableAlign;
+        try
+          for K := 0 to N - 1 do
+          begin
+            Col := Columns[K];
+            if Col < 0 then Continue;
+            C := Group.Controls[K];
+            W := Needs[K];
+            if (C is TSpeedButton) or (C is TEdit) or (C is TComboBox) or
+               (C is TCheckBox) then W := Widths[Col] - Offsets[K];
+            C.SetBounds(Starts[Col] + Offsets[K], C.Top, Max(1, W), C.Height);
+          end;
+          Group.Width := Max(X + D(3), TitleWidth + D(12));
+        finally
+          Group.EnableAlign;
+        end;
+      end;
+    end;
+    LayoutGroups;
+  finally
+    B.Free;
+    EnableAlign;
+    FMeasuringWidths := False;
+  end;
 end;
 
 procedure TFreePDFVCLRibbon.LayoutGroups;
@@ -1836,13 +2285,24 @@ var
 begin
   if (Parent = nil) or not FLayoutReady or (FContent = nil) or
     (FActiveTab < 0) or (FActiveTab >= FPages.Count) then Exit;
+  if FUpdateDepth > 0 then
+  begin
+    FViewportPending := True;
+    Exit;
+  end;
   Page := TPanel(FPages[FActiveTab]);
   ArrowWidth := 34;
   if FFourKGeometryApplied then ArrowWidth := 52;
   FullWidth := 4;
   for I := 0 to Page.ControlCount - 1 do
     if Page.Controls[I] is TPanel then
-      Inc(FullWidth, Page.Controls[I].Width + 3);
+    begin
+      Group := TPanel(Page.Controls[I]);
+      if (FActiveTab = 1) and (((RibbonGroupTitle(Group) = 'Bilder') and not FShowImageTools) or
+         ((RibbonGroupTitle(Group) = 'Lesezeichen') and not FShowPDFTools) or
+         ((RibbonGroupTitle(Group) = 'Vergleichen') and not FShowPDFTools)) then Continue;
+      Inc(FullWidth, Group.Width + 3);
+    end;
   Overflow := not FCollapsed and (FullWidth > FContent.ClientWidth);
   Available := FContent.ClientWidth;
   if Overflow then Dec(Available, ArrowWidth + 4);
@@ -1852,7 +2312,14 @@ begin
     if Page.Controls[I] is TPanel then
     begin
       Group := TPanel(Page.Controls[I]);
-      // Preserve group order: after the first overflow, hide all later groups.
+      if (FActiveTab = 1) and (((RibbonGroupTitle(Group) = 'Bilder') and not FShowImageTools) or
+         ((RibbonGroupTitle(Group) = 'Lesezeichen') and not FShowPDFTools) or
+         ((RibbonGroupTitle(Group) = 'Vergleichen') and not FShowPDFTools)) then
+      begin
+        Group.Visible := False;
+        Continue;
+      end;
+      // Gruppenreihenfolge beibehalten: Ab dem ersten Überlauf alle folgenden Gruppen ausblenden.
       if not OutOfSpace and (X + Group.Width <= Available) then
       begin
         if Group.Left <> X then Group.Left := X;
@@ -1888,6 +2355,13 @@ begin
   C := FindCommand(Item.Tag);
   if (C <> nil) and not C.Enabled then Exit;
   Value := Item.Hint;
+  if (Item.Tag = 115) and (Value = '') then
+  begin FOnCommand(Self,115,'Ganze Seite'); Exit; end;
+  case Item.Tag of
+    248: begin FOnCommand(Self,115,'Ganze Seite'); Exit; end;
+    249: begin FOnCommand(Self,115,'Seitenbreite'); Exit; end;
+    250: begin FOnCommand(Self,115,'Seitenhöhe'); Exit; end;
+  end;
   if (C is TEdit) then
   begin
     Value := TEdit(C).Text;
@@ -1896,9 +2370,9 @@ begin
   FOnCommand(Self, Item.Tag, Value);
 end;
 
-// Build menu glyphs from the same embedded Tabler resources as the Ribbon.
-// The menu image list is rebuilt only when the overflow is opened, so disabled
-// state, theme and per-monitor DPI are always current. No external icon files.
+// Menüsymbole aus denselben eingebetteten Tabler-Ressourcen wie das Ribbon erzeugen.
+// Die Menüsymbolliste erst beim Öffnen des Überlaufmenüs neu erstellen,
+// damit Aktivierungszustand, Design und Monitor-DPI aktuell sind. Keine externen Symboldateien.
 function TFreePDFVCLRibbon.AddOverflowIcon(CommandId: Integer;
   Enabled: Boolean): Integer;
 var
@@ -1910,11 +2384,11 @@ begin
   if CommandId <= 0 then Exit;
   FileName := ResolveIconFile(CommandId, False, Enabled);
   if FileName = '' then Exit;
-  // Popup menus use the Windows menu background, not the Ribbon background.
-  // On a dark Ribbon ResolveIconFile selects white (_W) glyphs. Those become
-  // invisible in the usually light native popup menu when enabled.
-  // Prefer the embedded black glyph for enabled menu items; keep the gray
-  // disabled (_D) glyph unchanged.
+  // Kontextmenüs verwenden den Windows-Menühintergrund statt des Ribbon-Hintergrunds.
+  // Bei dunklem Ribbon wählt ResolveIconFile weiße Symbole (_W), die im
+  // meist hellen nativen Kontextmenü bei aktiven Befehlen unsichtbar werden.
+  // Für aktive Menüeinträge das eingebettete schwarze Symbol verwenden;
+  // das graue Symbol (_D) für deaktivierte Einträge unverändert lassen.
   if Enabled and (Length(FileName) >= 6) and
      SameText(Copy(FileName, Length(FileName) - 5, 6), '_W.bmp') then
   begin
@@ -1926,8 +2400,13 @@ begin
   end;
   Source := Vcl.Graphics.TBitmap.Create;
   try
-    // Do not load from the file system: the portable EXE owns all icons.
-    if not LoadEmbeddedRibbonBitmap(Source, FileName) then Exit;
+    // Nicht aus dem Dateisystem laden; alle Symbole sind in der portablen EXE enthalten.
+    if CommandId in [135,137,146,177,181,182,183,184,217,226,227,233] then
+    begin
+      if Enabled then DrawFeedbackGlyph(Source, CommandId, clBlack)
+      else DrawFeedbackGlyph(Source, CommandId, clGrayText);
+    end
+    else if not LoadEmbeddedRibbonBitmap(Source, FileName) then Exit;
     IconSize := FOverflowImages.Width;
     Scaled := Vcl.Graphics.TBitmap.Create;
     try
@@ -1948,6 +2427,190 @@ begin
   end;
 end;
 
+procedure TFreePDFVCLRibbon.PrepareDesignPreviews;
+var
+  D, I, X, Y: Integer;
+  B: Vcl.Graphics.TBitmap;
+  BackColor, RibbonColor, AccentColor, TextColor: TColor;
+  procedure Fill(L, T, R, Bottom: Integer; AColor: TColor);
+  begin
+    B.Canvas.Brush.Color := AColor;
+    B.Canvas.FillRect(Rect(MulDiv(L,D,192), MulDiv(T,D,192),
+      MulDiv(R,D,192), MulDiv(Bottom,D,192)));
+  end;
+begin
+  D := CurrentPPI;
+  if D <= 0 then D := 96;
+  if (FDesignPreviewPPI = D) and (FDesignPreviews[153] <> nil) then Exit;
+  FDesignPreviewPPI := 0;
+  for I := Low(FDesignPreviews) to High(FDesignPreviews) do
+  begin
+    // Farben entsprechend ApplyViewerDesign und ApplyVCLRibbonDesign.
+    case I of
+      154: begin BackColor := RGB(229,236,246); RibbonColor := RGB(225,232,241); AccentColor := RGB(93,151,217); TextColor := RGB(35,48,65); end;
+      155: begin BackColor := RGB(192,192,192); RibbonColor := RGB(192,192,192); AccentColor := RGB(115,155,198); TextColor := RGB(30,30,30); end;
+      156: begin BackColor := RGB(220,233,247); RibbonColor := RGB(190,214,237); AccentColor := RGB(61,125,198); TextColor := RGB(24,55,88); end;
+      157: begin BackColor := RGB(231,234,237); RibbonColor := RGB(216,221,225); AccentColor := RGB(155,169,181); TextColor := RGB(49,57,65); end;
+    else
+      begin BackColor := clBtnFace; RibbonColor := RGB(238,240,244); AccentColor := RGB(119,162,212); TextColor := RGB(38,43,52); end;
+    end;
+    if FDesignPreviews[I] = nil then FDesignPreviews[I] := Vcl.Graphics.TBitmap.Create;
+    B := FDesignPreviews[I];
+    B.PixelFormat := pf24bit;
+    B.SetSize(MulDiv(36,D,96), MulDiv(24,D,96));
+    Fill(0,0,72,48,RGB(120,130,140));
+    Fill(1,1,71,47,BackColor);
+    Fill(1,1,71,7,AccentColor);
+    Fill(1,7,71,20,RibbonColor);
+    for X := 0 to 6 do
+    begin
+      Fill(5+X*9,9,10+X*9,14,TextColor);
+      Fill(4+X*9,16,11+X*9,17,TextColor);
+    end;
+    Fill(1,20,20,47,RibbonColor);
+    Fill(20,20,21,47,RGB(150,160,170));
+    Fill(4,22,17,34,AccentColor);
+    Fill(6,23,15,33,clWhite);
+    Fill(6,36,15,45,clWhite);
+    Fill(32,23,60,45,RGB(150,160,170));
+    Fill(31,22,59,44,clWhite);
+    for Y := 0 to 3 do
+      Fill(35,27+Y*4,55,28+Y*4,RGB(180,185,190));
+  end;
+  FDesignPreviewPPI := D;
+end;
+
+procedure TFreePDFVCLRibbon.DesignMeasureItem(Sender: TObject;
+  ACanvas: TCanvas; var Width, Height: Integer);
+var D: Integer;
+begin
+  D := CurrentPPI;
+  Width := ACanvas.TextWidth(TMenuItem(Sender).Caption) + MulDiv(64,D,96);
+  Height := Max(MulDiv(28,D,96), ACanvas.TextHeight('Ag') + MulDiv(4,D,96));
+end;
+
+procedure TFreePDFVCLRibbon.DesignDrawItem(Sender: TObject;
+  ACanvas: TCanvas; ARect: TRect; Selected: Boolean);
+var
+  D, X, Y, S: Integer;
+  Item: TMenuItem;
+  B: Vcl.Graphics.TBitmap;
+  R: TRect;
+  BackColor, TextColor: TColor;
+begin
+  Item := TMenuItem(Sender);
+  D := CurrentPPI;
+  PrepareDesignPreviews;
+  B := FDesignPreviews[Item.Tag];
+  BackColor := FThemeBackground;
+  TextColor := FThemeText;
+  if Selected then
+  begin
+    BackColor := clHighlight;
+    TextColor := clHighlightText;
+  end;
+  if not Item.Enabled then TextColor := clGrayText;
+  ACanvas.Brush.Style := bsSolid;
+  ACanvas.Brush.Color := BackColor;
+  ACanvas.FillRect(ARect);
+  X := ARect.Left + MulDiv(4,D,96);
+  Y := ARect.Top + (ARect.Bottom - ARect.Top - B.Height) div 2;
+  ACanvas.Draw(X,Y,B);
+  R := ARect;
+  R.Left := X + B.Width + MulDiv(6,D,96);
+  Dec(R.Right, MulDiv(18,D,96));
+  ACanvas.Font.Color := TextColor;
+  ACanvas.Font.Style := [];
+  ACanvas.Brush.Style := bsClear;
+  DrawText(ACanvas.Handle, PChar(Item.Caption), Length(Item.Caption), R,
+    DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_HIDEPREFIX);
+  if Item.Checked then
+  begin
+    S := Max(1,MulDiv(2,D,96));
+    X := ARect.Right - MulDiv(16,D,96);
+    Y := (ARect.Top + ARect.Bottom) div 2;
+    ACanvas.Pen.Color := TextColor;
+    ACanvas.Pen.Width := S;
+    ACanvas.MoveTo(X,Y);
+    ACanvas.LineTo(X+MulDiv(4,D,96),Y+MulDiv(4,D,96));
+    ACanvas.LineTo(X+MulDiv(12,D,96),Y-MulDiv(5,D,96));
+    ACanvas.Pen.Width := 1;
+  end;
+  ACanvas.Brush.Style := bsSolid;
+end;
+
+procedure TFreePDFVCLRibbon.AddDesignMenuItems(ParentItem: TMenuItem);
+const
+  IDs: array[0..4] of Integer = (153, 154, 156, 155, 157);
+  Names: array[0..4] of string = ('Standard', 'Modern Hell', 'Klassisch Blau',
+    'Klassisch Grau', 'Eisgrau');
+var
+  I: Integer;
+  Item: TMenuItem;
+begin
+  for I := Low(IDs) to High(IDs) do
+  begin
+    Item := TMenuItem.Create(ParentItem);
+    if IDs[I] = 153 then Item.Caption := 'Standard'
+    else Item.Caption := DisplayCaption(IDs[I], Names[I]);
+    Item.Tag := IDs[I];
+    Item.Checked := IDs[I] = FSelectedDesign;
+    Item.OnClick := DesignMenuClick;
+    Item.OnMeasureItem := DesignMeasureItem;
+    Item.OnDrawItem := DesignDrawItem;
+    ParentItem.Add(Item);
+  end;
+end;
+
+procedure TFreePDFVCLRibbon.DesignMenuClick(Sender: TObject);
+var C: TControl;
+begin
+  C := FindCommand(153);
+  if (C = nil) or not C.Enabled then Exit;
+  if (Sender is TMenuItem) and Assigned(FOnCommand) then
+    FOnCommand(Self, TMenuItem(Sender).Tag, '');
+end;
+
+procedure TFreePDFVCLRibbon.ShowDesignMenu(Sender: TObject);
+var P: TPoint; C: TControl;
+begin
+  if not (Sender is TControl) then Exit;
+  C := TControl(Sender);
+  if not C.Enabled then Exit;
+  FDesignMenu.Items.Clear;
+  AddDesignMenuItems(FDesignMenu.Items);
+  P := C.ClientToScreen(Point(0, C.Height));
+  FDesignMenu.Popup(P.X, P.Y);
+end;
+
+procedure TFreePDFVCLRibbon.AddBookmarkMenuItems(ParentItem: TMenuItem);
+const
+  DE: array[0..1] of string = ('Persönliches Lesezeichen hinzufügen…', 'Persönliche Lesezeichen anzeigen');
+  EN: array[0..1] of string = ('Add personal bookmark…', 'Show personal bookmarks');
+var I: Integer; Item: TMenuItem;
+begin
+  for I := Low(DE) to High(DE) do
+  begin
+    Item := TMenuItem.Create(ParentItem);
+    if SameText(PDFLanguage, 'en') then Item.Caption := EN[I] else Item.Caption := DE[I];
+    Item.Tag := 246 - I;
+    Item.OnClick := OverflowCommand;
+    ParentItem.Add(Item);
+  end;
+end;
+
+procedure TFreePDFVCLRibbon.ShowBookmarkMenu(Sender: TObject);
+var C: TControl; P: TPoint;
+begin
+  if not (Sender is TControl) then Exit;
+  C := TControl(Sender);
+  if not C.Enabled then Exit;
+  FBookmarkMenu.Items.Clear;
+  AddBookmarkMenuItems(FBookmarkMenu.Items);
+  P := C.ClientToScreen(Point(0, C.Height));
+  FBookmarkMenu.Popup(P.X, P.Y);
+end;
+
 procedure TFreePDFVCLRibbon.ShowOverflow(Sender: TObject);
 var
   Page, Group: TPanel;
@@ -1959,7 +2622,7 @@ var
 begin
   if (FActiveTab < 0) or (FActiveTab >= FPages.Count) then Exit;
   FOverflowMenu.Items.Clear;
-  // Use the actual ribbon window DPI, not the primary monitor's DPI.
+  // DPI des Ribbon-Fensters statt des Hauptmonitors verwenden.
   FOverflowImages.Width := Max(16, MulDiv(16, GetDpiForWindow(FContent.Handle), 96));
   FOverflowImages.Height := FOverflowImages.Width;
   FOverflowImages.Clear;
@@ -1968,9 +2631,16 @@ begin
   begin
     if not (Page.Controls[I] is TPanel) then Continue;
     Group := TPanel(Page.Controls[I]);
+    if (FActiveTab = 1) and (((RibbonGroupTitle(Group) = 'Bilder') and not FShowImageTools) or
+       ((RibbonGroupTitle(Group) = 'Lesezeichen') and not FShowPDFTools) or
+         ((RibbonGroupTitle(Group) = 'Vergleichen') and not FShowPDFTools)) then Continue;
     if Group.Visible then Continue;
     GroupItem := TMenuItem.Create(FOverflowMenu);
     GroupItem.Caption := RibbonText(RibbonGroupTitle(Group));
+    if FActiveTab = 11 then
+      for K := 0 to Group.ControlCount - 1 do
+        if (Group.Controls[K] is TLabel) and (TLabel(Group.Controls[K]).Align = alBottom) then
+          GroupItem.Caption := TLabel(Group.Controls[K]).Caption;
     FOverflowMenu.Items.Add(GroupItem);
     for J := 0 to Group.ControlCount - 1 do
     begin
@@ -1996,8 +2666,15 @@ begin
       if CaptionText = '' then CaptionText := C.Hint;
       if CaptionText = '' then CaptionText := IntToStr(C.Tag);
       CmdItem.Caption := CaptionText;
-      CmdItem.ImageIndex := AddOverflowIcon(C.Tag, C.Enabled);
-      if C is TComboBox then
+      if C.Tag <> 10000 then CmdItem.ImageIndex := AddOverflowIcon(C.Tag, C.Enabled);
+      if C.Tag = 153 then
+      begin
+        CmdItem.Caption := RibbonText('Design');
+        AddDesignMenuItems(CmdItem);
+      end
+      else if C.Tag = 245 then
+        AddBookmarkMenuItems(CmdItem)
+      else if C is TComboBox then
       begin
         for K := 0 to TComboBox(C).Items.Count - 1 do
         begin
@@ -2010,6 +2687,7 @@ begin
           CmdItem.Add(OptionItem);
         end;
       end
+      else if C.Tag = 10000 then CmdItem.OnClick := ManageFavorites
       else
         CmdItem.OnClick := OverflowCommand;
       GroupItem.Add(CmdItem);
@@ -2074,8 +2752,8 @@ begin
     else P.Color := FThemeAccent;
     L := TLabel(P.Controls[0]);
     L.Font.Color := FThemeText;
-    L.Font.Style := [];
-    if I = FActiveTab then L.Font.Style := [fsBold];
+    if I = FActiveTab then L.Font.Style := [fsBold]
+    else L.Font.Style := [];
   end;
 end;
 
@@ -2089,7 +2767,12 @@ begin
     if (C <> nil) and not C.Enabled then Exit;
   end;
   if Assigned(FOnCommand) then
-    FOnCommand(Self, TControl(Sender).Tag, '');
+    case TControl(Sender).Tag of
+      248: FOnCommand(Self,115,'Ganze Seite');
+      249: FOnCommand(Self,115,'Seitenbreite');
+      250: FOnCommand(Self,115,'Seitenhöhe');
+    else FOnCommand(Self, TControl(Sender).Tag, '');
+    end;
 end;
 
 procedure TFreePDFVCLRibbon.TabPreviewCheckClick(Sender: TObject);
@@ -2130,8 +2813,8 @@ end;
 procedure TFreePDFVCLRibbon.FitPageClick(Sender: TObject);
 begin
   if (Sender is TControl) and not TControl(Sender).Enabled then Exit;
-  // Clicking the icon or label applies fit-page, without changing
-  // the currently selected combobox value until the document updates.
+  // Ein Klick auf Symbol oder Beschriftung passt die Seite an, ohne den
+  // Auswahlwert vor der Aktualisierung des Dokuments zu ändern.
   if Assigned(FOnCommand) then
     FOnCommand(Self, 115, 'Ganze Seite');
 end;
@@ -2139,14 +2822,18 @@ end;
 procedure TFreePDFVCLRibbon.ComboChanged(Sender: TObject);
 begin
   if FUpdatingCombos then Exit;
+  if TControl(Sender).Tag = 115 then
+    SetComboValue(115, TComboBox(Sender).Text);
   if Assigned(FOnCommand) then
     FOnCommand(Self, TControl(Sender).Tag, RibbonGermanText(TComboBox(Sender).Text));
 end;
 
-function TFreePDFVCLRibbon.FindCommand(CommandId: Integer): TControl;
-var I, J, K: Integer; Page, Group: TPanel; C: TControl;
+procedure TFreePDFVCLRibbon.BuildCommandIndex;
+var I, J, K, Id: Integer; Page, Group: TPanel; C: TControl;
 begin
-  Result := nil;
+  for I := Low(FCommandIndex) to High(FCommandIndex) do
+    FreeAndNil(FCommandIndex[I]);
+  // Nur bei geänderter Favoritenkonfiguration neu aufbauen.
   for I := 0 to FPages.Count - 1 do
   begin
     Page := TPanel(FPages[I]);
@@ -2157,14 +2844,54 @@ begin
         for K := 0 to Group.ControlCount - 1 do
         begin
           C := Group.Controls[K];
-          if (CommandId = 115) and (C is TComboBox) and
-             (C.Tag = CommandId) then Exit(C);
-          if (CommandId <> 115) and
-             ((C is TSpeedButton) or (C is TComboBox)) and
-             (C.Tag = CommandId) then Exit(C);
+          Id := C.Tag;
+          if (Id < Low(FCommandIndex)) or (Id > High(FCommandIndex)) then Continue;
+          if not ((C is TSpeedButton) or (C is TComboBox) or
+            (C is TCheckBox) or (C is TLabel) or (C is TImage)) then Continue;
+          if FCommandIndex[Id] = nil then FCommandIndex[Id] := TList.Create;
+          FCommandIndex[Id].Add(C);
         end;
       end;
   end;
+end;
+
+function TFreePDFVCLRibbon.CommandControls(CommandId: Integer): TList;
+begin
+  Result := nil;
+  if (CommandId >= Low(FCommandIndex)) and (CommandId <= High(FCommandIndex)) then
+    Result := FCommandIndex[CommandId];
+end;
+
+function TFreePDFVCLRibbon.FindCommand(CommandId: Integer): TControl;
+var L: TList; I: Integer; C: TControl;
+begin
+  Result := nil;
+  L := CommandControls(CommandId);
+  if L = nil then Exit;
+  for I := 0 to L.Count - 1 do
+  begin
+    C := TControl(L[I]);
+    if (C is TComboBox) or ((CommandId <> 115) and (C is TSpeedButton)) then Exit(C);
+  end;
+end;
+
+procedure TFreePDFVCLRibbon.BeginCommandUpdate;
+begin
+  Inc(FUpdateDepth);
+end;
+
+procedure TFreePDFVCLRibbon.EndCommandUpdate;
+var Widths, Viewport: Boolean;
+begin
+  if FUpdateDepth = 0 then Exit;
+  Dec(FUpdateDepth);
+  if FUpdateDepth <> 0 then Exit;
+  Widths := FWidthsPending;
+  Viewport := FViewportPending;
+  FWidthsPending := False;
+  FViewportPending := False;
+  if Widths then FitRibbonWidths;
+  if Widths or Viewport then UpdateGroupViewport;
 end;
 
 procedure TFreePDFVCLRibbon.ApplyPalette(Background, TextColor, Accent: TColor);
@@ -2199,8 +2926,8 @@ begin
               TSpeedButton(Group.Controls[K]).Font.Color := TextColor;
               if TSpeedButton(Group.Controls[K]).Tag = 223 then
               begin
-                // Always render the clickable update command with a clear,
-                // high-contrast caption (not the disabled-looking gray).
+                // Den anklickbaren Aktualisierungsbefehl stets mit gut lesbarer,
+                // kontrastreicher Beschriftung statt deaktiviert wirkendem Grau zeichnen.
                 if (GetRValue(ColorToRGB(Background)) * 299 +
                     GetGValue(ColorToRGB(Background)) * 587 +
                     GetBValue(ColorToRGB(Background)) * 114) >= 128000 then
@@ -2217,113 +2944,72 @@ begin
 end;
 
 procedure TFreePDFVCLRibbon.SetStandaloneOptionsVisible(Visible: Boolean);
-var
-  I, J: Integer;
-  P, G: TPanel;
-  C: TControl;
+var I, J: Integer; P, G: TPanel; C: TControl; Changed: Boolean;
 begin
-  // Bei FreePDF64-Integration bleibt der Infobereich-Befehl (227) sichtbar.
-  if FPages.Count <= 6 then Exit;
-  P := TPanel(FPages[6]);
+  if FPages.Count <= 10 then Exit;
+  P := TPanel(FPages[10]);
   for I := 0 to P.ControlCount - 1 do
     if P.Controls[I] is TPanel then
     begin
       G := TPanel(P.Controls[I]);
-      if RibbonGroupTitle(G) = 'Optionen' then
+      if RibbonGroupTitle(G) = 'Allgemein' then
       begin
+        Changed := False;
         for J := 0 to G.ControlCount - 1 do
         begin
           C := G.Controls[J];
-          if C.Tag in [225, 226, 228] then
+          if (C.Tag in [225, 226, 228]) and (C.Visible <> Visible) then
+          begin
             C.Visible := Visible;
+            Changed := True;
+          end;
         end;
-        G.Visible := True;
-        LayoutGroups;
-        UpdateGroupViewport;
+        if Changed then
+        begin
+          FitRibbonWidths;
+          UpdateGroupViewport;
+        end;
         Exit;
       end;
     end;
 end;
 
 procedure TFreePDFVCLRibbon.SetMeasurementUnit(UnitIndex: Integer);
-var
-  I, J, K: Integer;
-  Page, Group: TPanel;
-  C: TControl;
+var I: Integer;
 begin
-  for I := 0 to FPages.Count - 1 do
-  begin
-    Page := TPanel(FPages[I]);
-    for J := 0 to Page.ControlCount - 1 do
-      if Page.Controls[J] is TPanel then
-      begin
-        Group := TPanel(Page.Controls[J]);
-        for K := 0 to Group.ControlCount - 1 do
-        begin
-          C := Group.Controls[K];
-          if (C is TRibbonSpeedButton) and (C.Tag in [181,182,183]) then
-            TRibbonSpeedButton(C).SetUnitSelected(C.Tag = 181 + UnitIndex);
-        end;
-      end;
-  end;
+  for I := 181 to 183 do SetCommandSelected(I, I = 181 + UnitIndex);
 end;
 
 procedure TFreePDFVCLRibbon.SetSelectedDesign(DesignCommandId: Integer);
-var
-  I, J, K: Integer;
-  Page, Group: TPanel;
-  C: TControl;
 begin
-  for I := 0 to FPages.Count - 1 do
-  begin
-    Page := TPanel(FPages[I]);
-    for J := 0 to Page.ControlCount - 1 do
-      if Page.Controls[J] is TPanel then
-      begin
-        Group := TPanel(Page.Controls[J]);
-        for K := 0 to Group.ControlCount - 1 do
-        begin
-          C := Group.Controls[K];
-          if (C is TRibbonSpeedButton) and (C.Tag in [153,154,155,156,157]) then
-            TRibbonSpeedButton(C).SetUnitSelected(C.Tag = DesignCommandId);
-        end;
-      end;
-  end;
+  FSelectedDesign := DesignCommandId;
 end;
 
 procedure TFreePDFVCLRibbon.SetCommandSelected(CommandId: Integer; Selected: Boolean);
-var
-  I, J, K: Integer;
-  Page, Group: TPanel;
-  C: TControl;
+var L: TList; I: Integer; C: TControl;
 begin
-  for I := 0 to FPages.Count - 1 do
+  L := CommandControls(CommandId);
+  if L = nil then Exit;
+  for I := 0 to L.Count - 1 do
   begin
-    Page := TPanel(FPages[I]);
-    for J := 0 to Page.ControlCount - 1 do
-      if Page.Controls[J] is TPanel then
-      begin
-        Group := TPanel(Page.Controls[J]);
-        for K := 0 to Group.ControlCount - 1 do
-        begin
-          C := Group.Controls[K];
-          if (C.Tag = CommandId) and (C is TRibbonSpeedButton) then
-            TRibbonSpeedButton(C).SetUnitSelected(Selected);
-        end;
-      end;
+    C := TControl(L[I]);
+    if C is TRibbonSpeedButton then TRibbonSpeedButton(C).SetUnitSelected(Selected);
   end;
 end;
 
 procedure TFreePDFVCLRibbon.SetCommandChecked(CommandId: Integer; Checked: Boolean);
 var
   C: TControl;
-  BaseText: string;
+  BaseText: string; N: Integer;
 begin
   C := FindCommand(CommandId);
   if not (C is TSpeedButton) then Exit;
   case CommandId of
     225: BaseText := 'Mit Windows starten';
     226: BaseText := 'Beim Start minimieren';
+    240: BaseText := 'Erneute Nachfrage';
+    241: BaseText := 'Automatisch wiederherstellen';
+    242: BaseText := 'Startseite ohne Nachfrage';
     227: BaseText := 'Beim Schließen in den Infobereich';
   else
     Exit;
@@ -2332,24 +3018,47 @@ begin
     TSpeedButton(C).Caption := '✓ ' + RibbonText(BaseText)
   else
     TSpeedButton(C).Caption := RibbonText(BaseText);
+  if (CommandControls(CommandId) <> nil) then
+    for N := 0 to CommandControls(CommandId).Count - 1 do
+      if (TObject(CommandControls(CommandId)[N]) is TRibbonSpeedButton) and
+         (TControl(CommandControls(CommandId)[N]).Parent.Parent = TPanel(FPages[11])) then
+        TRibbonSpeedButton(CommandControls(CommandId)[N]).Caption := TSpeedButton(C).Caption;
+  // Die Breite berücksichtigt bereits das optionale Häkchen.
 end;
 
 procedure TFreePDFVCLRibbon.SetCommandText(CommandId: Integer; const ACaption, AHint: string);
 var
-  C: TControl;
+  C: TControl; N: Integer; B: TRibbonSpeedButton;
 begin
   C := FindCommand(CommandId);
   if C is TSpeedButton then
   begin
-    // Status refreshes must not redraw the same glyph every time.
+    // Statusaktualisierungen sollen unveränderte Symbole nicht erneut zeichnen.
     if TSpeedButton(C).Caption <> RibbonText(ACaption) then
     begin
       TSpeedButton(C).Caption := RibbonText(ACaption);
-      if (CommandId = 215) or (CommandId = 216) then
+      if (CommandId = 215) or (CommandId = 216) or (CommandId = 217) then
         LoadGlyph(TSpeedButton(C), CommandId);
+      FitRibbonWidths;
+      UpdateGroupViewport;
     end;
-    if TSpeedButton(C).Hint <> RibbonText(AHint) then
-      TSpeedButton(C).Hint := RibbonText(AHint);
+    if CommandId = 217 then
+      TSpeedButton(C).Hint := DetailedRibbonHint(CommandId)
+    else if TSpeedButton(C).Hint <> RibbonText(AHint) + '.' then
+      TSpeedButton(C).Hint := RibbonText(AHint) + '.';
+    if CommandControls(CommandId) <> nil then
+      for N := 0 to CommandControls(CommandId).Count - 1 do
+        if TObject(CommandControls(CommandId)[N]) is TRibbonSpeedButton then
+        begin
+          B := TRibbonSpeedButton(CommandControls(CommandId)[N]);
+          if (B = C) or (B.Parent.Parent <> TPanel(FPages[11])) then Continue;
+          if B.Caption <> TSpeedButton(C).Caption then
+          begin
+            B.Caption := TSpeedButton(C).Caption;
+            LoadGlyph(B, CommandId);
+          end;
+          B.Hint := TSpeedButton(C).Hint;
+        end;
   end;
 end;
 
@@ -2374,11 +3083,11 @@ begin
     end;
   end;
   UpdateFileTabHint;
-  // Reposition tab headers after translated captions have changed widths.
+  // Registerkarten nach Änderung der Beschriftungsbreiten neu positionieren.
   W := 4;
-  if FTabPanels.Count = 10 then
+  if FTabPanels.Count = 12 then
   begin
-    for I := 0 to 9 do
+    for I := 0 to 10 do
     begin
       case I of
         0: TP := TPanel(FTabPanels[6]);
@@ -2390,14 +3099,21 @@ begin
         6: TP := TPanel(FTabPanels[8]);
         7: TP := TPanel(FTabPanels[3]);
         8: TP := TPanel(FTabPanels[4]);
+        9: TP := TPanel(FTabPanels[10]);
       else
         TP := TPanel(FTabPanels[5]);
       end;
       TP.Left := W;
       Inc(W, TP.Width + 2);
+      if I = 0 then
+      begin
+        TP := TPanel(FTabPanels[11]);
+        TP.Left := W;
+        Inc(W, TP.Width + 2);
+      end;
     end;
   end;
-  for I := 0 to FPages.Count - 1 do
+  for I := 0 to FPages.Count - 2 do
   begin
     P := TPanel(FPages[I]);
     for J := 0 to P.ControlCount - 1 do
@@ -2471,9 +3187,11 @@ begin
           end
           else if C is TComboBox then
           begin
-            if TComboBox(C).Tag = 115 then
+            if TComboBox(C).Tag in [115, 243, 244] then
             begin
-              TComboBox(C).Hint := DetailedRibbonHint(115);
+              if TComboBox(C).Tag = 115 then TComboBox(C).Hint := DetailedRibbonHint(115)
+              else if TComboBox(C).Tag = 244 then TComboBox(C).Hint := RibbonText('Standardlayout')
+              else TComboBox(C).Hint := RibbonText('Standardvergrößerung');
               for W := 0 to TComboBox(C).Items.Count - 1 do
                 TComboBox(C).Items[W] := RibbonText(RibbonGermanText(TComboBox(C).Items[W]));
             end;
@@ -2481,17 +3199,18 @@ begin
         end;
       end;
   end;
+  PostMessage(Handle, WM_APP + 531, 0, 0);
   if FUpdateAutoCheck <> nil then
   begin
     if SameText(PDFLanguage, 'en') then
     begin
       FUpdateAutoCheck.Caption := 'Check weekly';
-      FUpdateAutoCheck.Hint := 'Automatically check for updates every week';
+      FUpdateAutoCheck.Hint := 'Automatically check for updates every week.';
     end
     else
     begin
       FUpdateAutoCheck.Caption := 'Wöchentlich prüfen';
-      FUpdateAutoCheck.Hint := 'Automatisch einmal pro Woche nach Updates suchen';
+      FUpdateAutoCheck.Hint := 'Automatisch einmal pro Woche nach Updates suchen.';
     end;
   end;
   if FTabPreviewCheck <> nil then
@@ -2513,85 +3232,65 @@ begin
       if SameText(PDFLanguage, 'en') then FPageEdit.Text := 'Page – of –'
       else FPageEdit.Text := 'Seite – von –';
   end;
+  FitRibbonWidths;
   UpdateGroupViewport;
 end;
 
 procedure TFreePDFVCLRibbon.SetCommandOrange(CommandId: Integer; Active: Boolean);
-var
-  I, J, K: Integer;
-  Page, Group: TPanel;
-  C: TControl;
+var L: TList; I: Integer; C: TControl;
 begin
-  for I := 0 to FPages.Count - 1 do
+  L := CommandControls(CommandId);
+  if L = nil then Exit;
+  for I := 0 to L.Count - 1 do
   begin
-    Page := TPanel(FPages[I]);
-    for J := 0 to Page.ControlCount - 1 do
-      if Page.Controls[J] is TPanel then
-      begin
-        Group := TPanel(Page.Controls[J]);
-        for K := 0 to Group.ControlCount - 1 do
-        begin
-          C := Group.Controls[K];
-          if (C.Tag = CommandId) and (C is TRibbonSpeedButton) then
-            TRibbonSpeedButton(C).SetOrangeActive(Active);
-        end;
-      end;
+    C := TControl(L[I]);
+    if C is TRibbonSpeedButton then TRibbonSpeedButton(C).SetOrangeActive(Active);
   end;
 end;
 
 procedure TFreePDFVCLRibbon.SetCommandEnabled(CommandId: Integer; Enabled: Boolean);
-var
-  I, J, K: Integer;
-  Page, Group: TPanel;
-  C: TControl;
+var L: TList; I: Integer; C: TControl;
 begin
-  // The Start and Datei tabs can contain the same command ID.
-  // Update every occurrence, not only the first one found.
-  for I := 0 to FPages.Count - 1 do
+  if CommandId = 115 then
   begin
-    Page := TPanel(FPages[I]);
-    for J := 0 to Page.ControlCount - 1 do
-      if Page.Controls[J] is TPanel then
-      begin
-        Group := TPanel(Page.Controls[J]);
-        for K := 0 to Group.ControlCount - 1 do
-        begin
-          C := Group.Controls[K];
-          if ((C is TSpeedButton) or (C is TComboBox) or
-              (C is TCheckBox) or
-              ((CommandId = 115) and ((C is TLabel) or (C is TImage)))) and
-             (C.Tag = CommandId) then
-          begin
-            if C.Enabled <> Enabled then
-            begin
-              C.Enabled := Enabled;
-              if C is TSpeedButton then
-                LoadGlyph(TSpeedButton(C), CommandId)
-              else if C is TImage then
-              begin
-                // Recolor the standalone combo icon without reloading
-                // every button on every status update.
-                RefreshCommandIcons;
-              end;
-            end;
-          end;
-        end;
-      end;
+    SetCommandEnabled(248,Enabled);
+    SetCommandEnabled(249,Enabled);
+    SetCommandEnabled(250,Enabled);
+  end;
+  // Mehrfach vorhandene Befehle ohne Durchsuchen aller Gruppen synchron halten.
+  L := CommandControls(CommandId);
+  if L = nil then Exit;
+  for I := 0 to L.Count - 1 do
+  begin
+    C := TControl(L[I]);
+    if ((C is TSpeedButton) or (C is TComboBox) or (C is TCheckBox) or
+      ((CommandId = 115) and ((C is TLabel) or (C is TImage)))) and
+      (C.Enabled <> Enabled) then
+    begin
+      C.Enabled := Enabled;
+      if C is TSpeedButton then LoadGlyph(TSpeedButton(C), CommandId)
+      else if C is TImage then
+        DrawFitPageIcon(TImage(C).Picture.Bitmap, FThemeBackground);
+    end;
   end;
 end;
 
 procedure TFreePDFVCLRibbon.SetComboValue(CommandId: Integer; const Value: string);
-var C: TControl; Combo: TComboBox;
+var L: TList; I, N: Integer; Combo: TComboBox;
 begin
-  C := FindCommand(CommandId);
-  if not (C is TComboBox) then Exit;
-  Combo := TComboBox(C);
+  L := CommandControls(CommandId);
+  if L = nil then Exit;
   FUpdatingCombos := True;
   try
-    Combo.ItemIndex := Combo.Items.IndexOf(Value);
-    if (CommandId = 115) and (Combo.ItemIndex < 0) and
-       SameText(Value, 'Seite anpassen') then
-      Combo.ItemIndex := Combo.Items.IndexOf(RibbonText('Ganze Seite'));
+    for I := 0 to L.Count-1 do
+      if TObject(L[I]) is TComboBox then
+      begin
+        Combo := TComboBox(L[I]);
+        N := Combo.Items.IndexOf(Value);
+        if (CommandId = 115) and (N < 0) and SameText(Value, 'Seite anpassen') then
+          N := Combo.Items.IndexOf(RibbonText('Ganze Seite'));
+        if not Combo.DroppedDown and (Combo.ItemIndex <> N) then Combo.ItemIndex := N;
+      end;
   finally
     FUpdatingCombos := False;
   end;
@@ -2599,24 +3298,36 @@ end;
 
 procedure TFreePDFVCLRibbon.SetComboItems(CommandId: Integer;
   const Values: array of string);
-var C: TControl; Combo: TComboBox; I: Integer;
+var L: TList; Combo: TComboBox; I, J: Integer;
 begin
-  C := FindCommand(CommandId);
-  if not (C is TComboBox) then Exit;
-  Combo := TComboBox(C);
+  L := CommandControls(CommandId);
+  if L = nil then Exit;
   FUpdatingCombos := True;
-  Combo.Items.BeginUpdate;
   try
-    Combo.Items.Clear;
-    for I := Low(Values) to High(Values) do Combo.Items.Add(Values[I]);
-  finally
-    Combo.Items.EndUpdate;
-    FUpdatingCombos := False;
-  end;
+    for J := 0 to L.Count-1 do
+      if TObject(L[J]) is TComboBox then
+      begin
+        Combo := TComboBox(L[J]);
+        Combo.Items.BeginUpdate;
+        try
+          Combo.Items.Clear;
+          for I := Low(Values) to High(Values) do Combo.Items.Add(Values[I]);
+        finally Combo.Items.EndUpdate; end;
+      end;
+  finally FUpdatingCombos := False; end;
+end;
+
+procedure TFreePDFVCLRibbon.SetDocumentTools(AImage, APDF: Boolean);
+begin
+  if (FShowImageTools = AImage) and (FShowPDFTools = APDF) then Exit;
+  FShowImageTools := AImage;
+  FShowPDFTools := APDF;
+  UpdateGroupViewport;
 end;
 
 procedure TFreePDFVCLRibbon.SelectTab(Index: Integer);
 begin
+  if (Index = 1) and FFavoriteDefault then Index := 11;
   ShowTab(Index);
 end;
 
@@ -2653,6 +3364,13 @@ end;
 
 procedure TFreePDFVCLRibbon.PageStatusTick(Sender: TObject);
 begin
+  if FLayoutReady and (Parent <> nil) and HandleAllocated then
+    if FMeasuredPPI <> Parent.CurrentPPI then
+    begin
+      ApplyFourKGeometry;
+      if FMeasuredPPI <> Parent.CurrentPPI then FitRibbonWidths;
+      UpdateGroupViewport;
+    end;
   if Visible and (not Collapsed) and Assigned(FOnCommand) then
     FOnCommand(Self, 213, '');
 end;
@@ -2664,29 +3382,27 @@ var
   C: TControl;
   Combo: TComboBox;
 begin
-  if AEnabled and (AViewMode in [0, 1, 2, 3]) then
+  if AEnabled and (AViewMode in [0, 1, 2, 3, 4]) then
   begin
     C := FindCommand(115);
     if C is TComboBox then
     begin
       Combo := TComboBox(C);
-      if not Combo.DroppedDown and (AViewMode < Combo.Items.Count) and
-         (Combo.ItemIndex <> AViewMode) then
+      if AViewMode in [2, 3] then
       begin
-        FUpdatingCombos := True;
-        try
-          Combo.ItemIndex := AViewMode;
-        finally
-          FUpdatingCombos := False;
-        end;
+        AViewMode := Combo.Items.IndexOf(IntToStr(APercent) + ' %');
+        if AViewMode < 0 then
+          if APercent = 100 then AViewMode := 2 else AViewMode := 3;
       end;
+      if (AViewMode >= 0) and (AViewMode < Combo.Items.Count) then
+        SetComboValue(115, Combo.Items[AViewMode]);
     end;
   end;
   if FZoomEdit = nil then Exit;
   FZoomEdit.Enabled := AEnabled;
   if not AEnabled then S := '–'
   else S := IntToStr(APercent) + '%';
-  // Do not overwrite the user's input while the edit is focused.
+  // Benutzereingabe bei fokussiertem Eingabefeld nicht überschreiben.
   if not FZoomEdit.Focused and (FZoomEdit.Text <> S) then
     FZoomEdit.Text := S;
 end;
@@ -2705,7 +3421,7 @@ begin
     if TryStrToInt(S, N) and (N >= 8) and (N <= 1000) and
        Assigned(FOnCommand) then
       FOnCommand(Self, 221, IntToStr(N));
-    // Clear focus so the next status tick reflects the actual PDF zoom.
+    // Fokus entfernen, damit die nächste Statusaktualisierung den tatsächlichen PDF-Zoom anzeigt.
     if FPageEdit <> nil then FPageEdit.SetFocus;
     Key := 0;
   end
@@ -2728,8 +3444,8 @@ begin
     if Pos(' ', S) > 0 then S := Copy(S, 1, Pos(' ', S) - 1);
     if TryStrToInt(S, N) and (N > 0) and Assigned(FOnCommand) then
     begin
-      // The edit still has focus when the callback updates the page status.
-      // Allow that update to replace the manually entered page number.
+      // Bei Aktualisierung des Seitenstatus durch den Callback hat das Eingabefeld noch den Fokus.
+      // Dabei darf die manuell eingegebene Seitenzahl ersetzt werden.
       FPageEditCommitted := True;
       FOnCommand(Self, 212, IntToStr(N));
     end;
@@ -2748,15 +3464,564 @@ begin
     else S := Format('%d von %d', [APage, ACount])
   else if SameText(PDFLanguage, 'en') then S := 'Page – of –'
   else S := 'Seite – von –';
-  // A real page change must refresh the display even if the edit still
-  // has focus after the user clicked Previous/Next. Unchanged timer ticks
-  // must not overwrite a page number currently being typed.
+  // Bei einem tatsächlichen Seitenwechsel die Anzeige auch dann aktualisieren,
+  // wenn das Eingabefeld nach einem Klick auf Zurück/Weiter noch den Fokus hat.
+  // Timer-Aufrufe ohne Seitenwechsel dürfen die laufende Seiteneingabe nicht überschreiben.
   if (not FPageEdit.Focused) or FPageEditCommitted or
      (APage <> FLastStatusPage) or (ACount <> FLastStatusCount) then
     if FPageEdit.Text <> S then FPageEdit.Text := S;
   FLastStatusPage := APage;
   FLastStatusCount := ACount;
   FPageEditCommitted := False;
+end;
+
+
+function FavText(const DE, EN: string): string;
+begin
+  if SameText(PDFLanguage, 'en') then Result := EN else Result := DE;
+end;
+
+function TFreePDFVCLRibbon.FavoriteOriginal(Id: Integer): TRibbonSpeedButton;
+var I,J,K: Integer; P,G: TPanel; C: TControl;
+begin
+  Result := nil;
+  if Id in [248,249,250,251] then Id := 115;
+  for I := 0 to 10 do
+  begin
+    P := TPanel(FPages[I]);
+    for J := 0 to P.ControlCount-1 do
+      if P.Controls[J] is TPanel then
+      begin
+        G := TPanel(P.Controls[J]);
+        for K := 0 to G.ControlCount-1 do
+        begin
+          C := G.Controls[K];
+          if (C is TRibbonSpeedButton) and (C.Tag = Id) then
+            Exit(TRibbonSpeedButton(C));
+        end;
+      end;
+  end;
+end;
+
+procedure TFreePDFVCLRibbon.LoadFavorites;
+var Ini: TIniFile; I, Id: Integer; Key: string;
+begin
+  Ini := TIniFile.Create(ViewerIniFileName);
+  try
+    FFavoriteDefault := Ini.ReadBool('RibbonFavorites','Default',False);
+    for I := 0 to Min(199,Ini.ReadInteger('RibbonFavorites','Count',0)-1) do
+    begin
+      Id := Ini.ReadInteger('RibbonFavorites','Command'+IntToStr(I),0);
+      Key := IntToStr(Id);
+      if (FavoriteOriginal(Id) <> nil) and (FFavorites.IndexOfName(Key)<0) then
+        FFavorites.Add(Key+'='+Ini.ReadString('RibbonFavorites','Group'+IntToStr(I),''));
+    end;
+  finally Ini.Free; end;
+end;
+
+procedure TFreePDFVCLRibbon.SaveFavorites;
+var Ini: TIniFile; I: Integer;
+begin
+  Ini := TIniFile.Create(ViewerIniFileName);
+  try
+    Ini.WriteBool('RibbonFavorites','Default',FFavoriteDefault);
+    Ini.WriteInteger('RibbonFavorites','Count',FFavorites.Count);
+    for I := 0 to FFavorites.Count-1 do
+    begin
+      Ini.WriteString('RibbonFavorites','Command'+IntToStr(I),FFavorites.Names[I]);
+      Ini.WriteString('RibbonFavorites','Group'+IntToStr(I),FFavorites.ValueFromIndex[I]);
+    end;
+  finally Ini.Free; end;
+end;
+
+procedure TFreePDFVCLRibbon.RebuildFavorites;
+var P,G: TPanel; B,O: TRibbonSpeedButton; I,J,Id,X,H,D,TopGap,CaptionHeight,ButtonHeight: Integer; S,Last: string;
+  Combo, OriginalCombo: TComboBox; C: TControl;
+  procedure NewGroup(const Title: string);
+  var K: Integer;
+  begin
+    AddGroup(11,Title);
+    G := TPanel(P.Controls[P.ControlCount-1]);
+    G.Color := FThemeBackground;
+    G.Height := H;
+    for K := 0 to G.ControlCount-1 do
+      if G.Controls[K] is TLabel then
+      begin
+        TLabel(G.Controls[K]).AutoSize := False;
+        TLabel(G.Controls[K]).Height := CaptionHeight;
+        TLabel(G.Controls[K]).Caption := Title;
+        TLabel(G.Controls[K]).Font.Color := FThemeText;
+      end;
+    X := 5;
+  end;
+begin
+  C := FindCommand(115);
+  OriginalCombo := nil;
+  if C is TComboBox then OriginalCombo := TComboBox(C);
+  P := TPanel(FPages[11]);
+  P.DisableAlign;
+  try
+    while P.ControlCount>0 do
+    begin
+      G := TPanel(P.Controls[0]);
+      while G.ControlCount>0 do G.Controls[0].Free;
+      G.Free;
+    end;
+    D := 96; H := 110; TopGap := 4; CaptionHeight := 15;
+    if FFourKGeometryApplied and (Parent<>nil) then
+    begin
+      D := Parent.CurrentPPI; H := MulDiv(H,175,100);
+      TopGap := MulDiv(TopGap,175,100);
+      CaptionHeight := MulDiv(CaptionHeight,175,100);
+    end;
+    // Platz für die Gruppenbeschriftung und einen DPI-abhängigen Abstand unter jedem Befehl reservieren.
+    ButtonHeight := H - CaptionHeight - 2 * TopGap;
+    NewGroup(FavText('Favoriten','Favorites'));
+    B := TRibbonSpeedButton.Create(Self);
+    B.Parent := G; B.Tag := 10000; B.Flat := True;
+    B.Font.Name := 'Segoe UI'; B.Font.Size := 8; B.Font.Color := FThemeText;
+    B.Caption := FavText('Verwalten...','Manage...');
+    B.Layout := blGlyphTop; LoadGlyph(B,10000);
+    B.SetBounds(5,TopGap,MulDiv(100,D,96),ButtonHeight); B.OnClick := ManageFavorites;
+    G.Width := B.Left+B.Width+5;
+    Last := ''; G := nil;
+    for I := 0 to FFavorites.Count-1 do
+    begin
+      Id := StrToIntDef(FFavorites.Names[I],0); O := FavoriteOriginal(Id);
+      if O=nil then Continue;
+      S := FFavorites.ValueFromIndex[I];
+      if S='' then S := FavText('Meine Favoriten','My favorites');
+      if (G=nil) or (S<>Last) then begin NewGroup(S); Last := S; end;
+      if Id = 251 then
+      begin
+        if OriginalCombo = nil then Continue;
+        Combo := TComboBox.Create(Self);
+        Combo.Parent := G; Combo.Tag := 115;
+        Combo.Style := csDropDownList;
+        Combo.Font.Assign(OriginalCombo.Font);
+        Combo.Color := OriginalCombo.Color;
+        // Während der Konstruktion hat das Ribbon noch kein Elternfenster.
+        // FillZoomCombos füllt beide Auswahlfelder nach der Zuordnung zum Elternsteuerelement.
+        if Parent <> nil then
+        begin
+          Combo.Items.Assign(OriginalCombo.Items);
+          Combo.ItemIndex := OriginalCombo.ItemIndex;
+        end;
+        Combo.DropDownCount := OriginalCombo.DropDownCount;
+        Combo.Enabled := OriginalCombo.Enabled;
+        Combo.Hint := OriginalCombo.Hint; Combo.ShowHint := True;
+        Combo.SetBounds(X, TopGap + Max(0, (ButtonHeight-OriginalCombo.Height) div 2),
+          OriginalCombo.Width, OriginalCombo.Height);
+        Combo.OnChange := ComboChanged;
+        TRibbonComboBoxAccess(Combo).OnMouseUp := FavoriteMouseUp;
+        Inc(X, Combo.Width+2); G.Width := X+3;
+        Continue;
+      end;
+      B := TRibbonSpeedButton.Create(Self);
+      B.Parent := G; B.Tag := Id; B.Flat := True; B.Layout := blGlyphTop;
+      B.Font.Assign(O.Font); B.Caption := O.Caption; B.Hint := O.Hint;
+      B.ShowHint := True; B.Enabled := O.Enabled; B.OnClick := O.OnClick;
+      case Id of
+        248: B.Caption := RibbonText('Ganze Seite');
+        249: B.Caption := RibbonText('Seitenbreite');
+        250: B.Caption := RibbonText('Seitenhöhe');
+      end;
+      if Id in [248,249,250] then
+      begin B.Hint := B.Caption; B.OnClick := CommandClick; end;
+      B.OnMouseUp := FavoriteMouseUp; B.Margin := 7; B.Spacing := 5;
+      B.SetBounds(X,TopGap,MulDiv(120,D,96),ButtonHeight);
+      B.SetOrangeActive(O.FOrangeActive); B.SetUnitSelected(O.FUnitSelected);
+      LoadGlyph(B,Id);
+      Inc(X,B.Width+2); G.Width := X+3;
+    end;
+    BuildCommandIndex;
+  finally P.EnableAlign; end;
+  LayoutGroups; FitRibbonWidths; UpdateGroupViewport;
+end;
+
+procedure TFreePDFVCLRibbon.FavoriteMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X,Y: Integer);
+var M: TMenuItem; P: TPoint; I: Integer;
+  procedure Item(const Caption: string; Action: Integer);
+  begin
+    M := TMenuItem.Create(FFavoriteMenu); M.Caption := Caption;
+    M.Tag := Action; M.OnClick := FavoriteMenuClick; FFavoriteMenu.Items.Add(M);
+  end;
+begin
+  if (Button<>mbRight) or not ((Sender is TRibbonSpeedButton) or
+    (Sender is TComboBox)) then Exit;
+  FFavoriteSource := TControl(Sender).Tag;
+  if (Sender is TComboBox) and (FFavoriteSource = 115) then
+    FFavoriteSource := 251;
+  if FavoriteOriginal(FFavoriteSource)=nil then Exit;
+  I := FFavorites.IndexOfName(IntToStr(FFavoriteSource));
+  FFavoriteMenu.Items.Clear;
+  if I<0 then Item(FavText('Zu Favoriten hinzufügen','Add to favorites'),1)
+  else Item(FavText('Aus Favoriten entfernen','Remove from favorites'),2);
+  if I>=0 then Item(FavText('Gruppe ändern...','Change group...'),3);
+  Item(FavText('Favoriten verwalten...','Manage favorites...'),4);
+  P := TControl(Sender).ClientToScreen(Point(X,Y));
+  FFavoriteMenu.Popup(P.X,P.Y);
+end;
+
+procedure TFreePDFVCLRibbon.FavoriteMenuClick(Sender: TObject);
+var I: Integer; S: string;
+begin
+  I := FFavorites.IndexOfName(IntToStr(FFavoriteSource));
+  case TMenuItem(Sender).Tag of
+    1: if (I<0) and (FFavorites.Count<200) then FFavorites.Add(IntToStr(FFavoriteSource)+'=');
+    2: if I>=0 then FFavorites.Delete(I);
+    3: if I>=0 then
+       begin
+         S := FFavorites.ValueFromIndex[I];
+         if not InputQuery(FavText('Favoritengruppe','Favorite group'),FavText('Gruppenname:','Group name:'),S) then Exit;
+         FFavorites.ValueFromIndex[I] := Trim(S);
+       end;
+    4: begin ManageFavorites(Sender); Exit; end;
+    248,249,250,251: begin
+      S := IntToStr(TMenuItem(Sender).Tag);
+      if (FFavorites.IndexOfName(S)<0) and (FFavorites.Count<200) then
+        FFavorites.Add(S+'=');
+    end;
+  end;
+  SaveFavorites; PostMessage(Handle, WM_APP + 531, 0, 0);
+end;
+
+procedure TFreePDFVCLRibbon.WMRebuildFavorites(var Message: TMessage);
+begin
+  RebuildFavorites;
+  Message.Result := 0;
+end;
+
+procedure TFreePDFVCLRibbon.FavoriteListAction(Sender: TObject);
+var I: Integer; S: string;
+begin
+  I := FFavoriteList.ItemIndex;
+  if I<0 then Exit;
+  case TControl(Sender).Tag of
+    1: FFavorites.Delete(I);
+    2: begin
+      S := FFavorites.ValueFromIndex[I];
+      if not InputQuery(FavText('Favoritengruppe','Favorite group'),FavText('Gruppenname:','Group name:'),S) then Exit;
+      FFavorites.ValueFromIndex[I] := Trim(S);
+    end;
+  end;
+  FavoriteListRefresh;
+  FFavoriteList.ItemIndex := Min(I,FFavorites.Count-1);
+end;
+
+procedure TFreePDFVCLRibbon.FavoriteListRefresh;
+var I: Integer; B: TRibbonSpeedButton; S: string;
+begin
+  FFavoriteList.Items.BeginUpdate;
+  try
+    FFavoriteList.Clear;
+    for I := 0 to FFavorites.Count-1 do
+    begin
+      B := FavoriteOriginal(StrToIntDef(FFavorites.Names[I],0));
+      if B=nil then S := FFavorites.Names[I] else S := StringReplace(B.Caption,#13#10,' ',[rfReplaceAll]);
+      case StrToIntDef(FFavorites.Names[I],0) of
+        248: S := RibbonText('Ganze Seite');
+        249: S := RibbonText('Seitenbreite');
+        250: S := RibbonText('Seitenhöhe');
+        251: S := FavText('Zoom-Dropdown','Zoom drop-down');
+      end;
+      if FFavorites.ValueFromIndex[I]<>'' then S := FFavorites.ValueFromIndex[I]+' | '+S;
+      FFavoriteList.Items.Add(S);
+    end;
+  finally FFavoriteList.Items.EndUpdate; end;
+end;
+
+procedure TFavoriteReorderList.FinishMove(Commit: Boolean);
+var A, B: Integer; WasDragging: Boolean;
+begin
+  if not FPressed then Exit;
+  A := FStart; B := FCurrent; WasDragging := FDragging;
+  FPressed := False; FDragging := False;
+  if Winapi.Windows.GetCapture = Handle then Winapi.Windows.ReleaseCapture;
+  if WasDragging and (A <> B) then
+  begin
+    if Commit then
+    begin
+      Items.Move(A, B);
+      ItemIndex := B;
+      if Assigned(FOnMoved) then FOnMoved(A, B);
+    end
+    else ItemIndex := A;
+  end;
+  Invalidate;
+end;
+
+procedure TFavoriteReorderList.MovePreview(Y: Integer);
+var H, CenterY, Target, OldTop: Integer;
+begin
+  if not FDragging then
+  begin
+    if Abs(Y - FDownY) < Max(2, MulDiv(4, CurrentPPI, 96)) then Exit;
+    FDragging := True;
+  end;
+  if Y = FMouseY then Exit;
+  FMouseY := Y;
+  H := Max(1, ItemHeight);
+  OldTop := TopIndex;
+  if (Y < H div 2) and (OldTop > 0) then TopIndex := OldTop - 1
+  else if (Y > ClientHeight - H div 2) and
+    (OldTop + Max(1, ClientHeight div H) < Items.Count) then
+    TopIndex := OldTop + 1;
+  CenterY := Y - FOffset + H div 2 + TopIndex * H;
+  Target := FCurrent;
+  // Hysterese: Die Gegenbewegung muss einen eigenen Schwellenwert überschreiten.
+  while (Target < Items.Count - 1) and
+    (CenterY > Target*H + H div 2 + (2*H) div 3) do Inc(Target);
+  while (Target > 0) and
+    (CenterY < Target*H + H div 2 - (2*H) div 3) do Dec(Target);
+  FCurrent := Target;
+  Winapi.Windows.InvalidateRect(Handle, nil, False);
+end;
+
+procedure TFavoriteReorderList.ApplySelectionPalette(AColor, AText: TColor);
+begin
+  FSelectionColor := AColor;
+  FSelectionText := AText;
+  Style := lbOwnerDrawFixed;
+  Canvas.Font.Assign(Font);
+  ItemHeight := Max(Canvas.TextHeight('Mg') + MulDiv(6, CurrentPPI, 96), 1);
+  OnDrawItem := DrawFavoriteItem;
+end;
+
+procedure TFavoriteReorderList.DrawFavoriteItem(Control: TWinControl;
+  Index: Integer; Rect: TRect; State: TOwnerDrawState);
+var S: string;
+begin
+  Canvas.Font.Assign(Font);
+  Canvas.Brush.Color := Color;
+  if odSelected in State then
+  begin
+    Canvas.Brush.Color := FSelectionColor;
+    Canvas.Font.Color := FSelectionText;
+  end;
+  Canvas.FillRect(Rect);
+  if (Index >= 0) and (Index < Items.Count) then
+  begin
+    S := Items[Index];
+    Inc(Rect.Left, MulDiv(3, CurrentPPI, 96));
+    Winapi.Windows.DrawText(Canvas.Handle, PChar(S), Length(S), Rect,
+      DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX);
+  end;
+  if odFocused in State then Canvas.DrawFocusRect(Rect);
+end;
+
+procedure TFavoriteReorderList.PaintPreview;
+var PS: TPaintStruct; DC: HDC; Buffer: Vcl.Graphics.TBitmap;
+  R: TRect; H, I, Source, Y, W: Integer; S: string;
+  procedure DrawRow(const ARect: TRect; AIndex: Integer; Selected: Boolean);
+  var T: TRect;
+  begin
+    T := ARect;
+    Buffer.Canvas.Brush.Color := Color;
+    Buffer.Canvas.Font.Color := Font.Color;
+    if Selected then
+    begin
+      Buffer.Canvas.Brush.Color := FSelectionColor;
+      Buffer.Canvas.Font.Color := FSelectionText;
+    end;
+    Buffer.Canvas.FillRect(T);
+    S := Items[AIndex];
+    Inc(T.Left, MulDiv(3, CurrentPPI, 96));
+    Winapi.Windows.DrawText(Buffer.Canvas.Handle, PChar(S), Length(S), T,
+      DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX);
+  end;
+begin
+  DC := BeginPaint(Handle, PS);
+  try
+    W := ClientWidth;
+    if (W <= 0) or (ClientHeight <= 0) then Exit;
+    Buffer := Vcl.Graphics.TBitmap.Create;
+    try
+      Buffer.SetSize(W, ClientHeight);
+      Buffer.Canvas.Font.Assign(Font);
+      Buffer.Canvas.Brush.Color := Color;
+      Buffer.Canvas.FillRect(Rect(0, 0, W, ClientHeight));
+      H := Max(1, ItemHeight);
+      for I := TopIndex to Min(Items.Count-1, TopIndex + ClientHeight div H) do
+      begin
+        if I = FCurrent then Continue;
+        Source := I;
+        if (FStart < FCurrent) and (I >= FStart) and (I < FCurrent) then Inc(Source)
+        else if (FStart > FCurrent) and (I > FCurrent) and (I <= FStart) then Dec(Source);
+        Y := (I-TopIndex)*H;
+        R := Rect(0, Y, W, Y+H);
+        DrawRow(R, Source, False);
+      end;
+      Y := EnsureRange(FMouseY-FOffset, 0, Max(0, ClientHeight-H));
+      DrawRow(Rect(0, Y, W, Y+H), FStart, True);
+      BitBlt(DC, 0, 0, W, ClientHeight, Buffer.Canvas.Handle, 0, 0, SRCCOPY);
+    finally
+      Buffer.Free;
+    end;
+  finally
+    EndPaint(Handle, PS);
+  end;
+end;
+
+procedure TFavoriteReorderList.WndProc(var Message: TMessage);
+var P: TPoint; I: Integer; R: TRect;
+begin
+  case Message.Msg of
+    WM_ERASEBKGND:
+      if FDragging then begin Message.Result := 1; Exit; end;
+    WM_PAINT:
+      if FDragging then begin PaintPreview; Message.Result := 0; Exit; end;
+    WM_LBUTTONDOWN:
+      begin
+        P := Point(SmallInt(LoWord(Message.LParam)), SmallInt(HiWord(Message.LParam)));
+        I := ItemAtPos(P, True);
+        if I >= 0 then
+        begin
+          SetFocus;
+          ItemIndex := I;
+          R := ItemRect(I);
+          FStart := I; FCurrent := I; FDownY := P.Y;
+          FOffset := P.Y - R.Top; FMouseY := P.Y;
+          FPressed := True; FDragging := False;
+          Winapi.Windows.SetCapture(Handle);
+          Message.Result := 0; Exit;
+        end;
+      end;
+    WM_MOUSEMOVE:
+      if FPressed then
+      begin
+        MovePreview(SmallInt(HiWord(Message.LParam)));
+        Message.Result := 0; Exit;
+      end;
+    WM_LBUTTONUP:
+      if FPressed then
+      begin
+        FinishMove(True);
+        Message.Result := 0; Exit;
+      end;
+    WM_KEYDOWN, CM_DIALOGKEY:
+      if FPressed and (Message.WParam = VK_ESCAPE) then
+      begin
+        FinishMove(False);
+        Message.Result := 1; Exit;
+      end;
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_KILLFOCUS:
+      if FPressed then FinishMove(False);
+  end;
+  inherited WndProc(Message);
+end;
+
+procedure TFreePDFVCLRibbon.FavoriteListMoved(A, B: Integer);
+begin
+  if (A >= 0) and (B >= 0) and (A < FFavorites.Count) and
+    (B < FFavorites.Count) and (A <> B) then FFavorites.Move(A, B);
+end;
+
+procedure TFreePDFVCLRibbon.ManageFavorites(Sender: TObject);
+var
+  F: TForm;
+  OwnerForm: TCustomForm;
+  C: TCheckBox;
+  L: TLabel;
+  B: TButton;
+  Backup: TStringList;
+  D, W, H, DesignIndex: Integer;
+  SelectionColor, SelectionText: TColor;
+  function S(Value: Integer): Integer;
+  begin
+    Result := MulDiv(Value, D, 96);
+  end;
+  function AddButton(const ACaption: string; X, Y, AWidth: Integer): TButton;
+  begin
+    Result := TPDFDesignButton.Create(F);
+    Result.Parent := F;
+    TPDFDesignButton(Result).SetDesign(DesignIndex);
+    Result.SetBounds(X, Y, AWidth, S(30));
+    Result.Anchors := [akLeft, akBottom];
+    Result.Caption := ACaption;
+  end;
+begin
+  OwnerForm := GetParentForm(Self);
+  case FSelectedDesign of
+    154: DesignIndex := 1;
+    155: DesignIndex := 3;
+    156: DesignIndex := 5;
+    157: DesignIndex := 6;
+  else DesignIndex := 0;
+  end;
+  SelectionColor := clHighlight;
+  SelectionText := clHighlightText;
+  if DesignIndex <> 0 then
+  begin
+    SelectionColor := FThemeAccent;
+    if GetRValue(ColorToRGB(SelectionColor))*299 +
+       GetGValue(ColorToRGB(SelectionColor))*587 +
+       GetBValue(ColorToRGB(SelectionColor))*114 >= 128000 then
+      SelectionText := clBlack
+    else SelectionText := clWhite;
+  end;
+  D := CurrentPPI;
+  if D <= 0 then D := 96;
+  Backup := TStringList.Create;
+  try
+    Backup.Assign(FFavorites);
+    F := TForm.CreateNew(OwnerForm);
+    try
+      F.Caption := FavText('Favoriten verwalten','Manage favorites');
+      F.Position := poOwnerFormCenter;
+      F.BorderStyle := bsDialog;
+      F.Scaled := True;
+      F.ScaleForPPI(D);
+      F.Font.Name := 'Segoe UI';
+      F.Font.Size := 9;
+      F.ClientWidth := S(520);
+      F.ClientHeight := S(360);
+      W := F.ClientWidth;
+      H := F.ClientHeight;
+      L := TLabel.Create(F);
+      L.Parent := F;
+      L.Left := S(12); L.Top := S(12);
+      L.Caption := FavText('Reihenfolge per Drag && Drop ändern.','Drag && drop to reorder.');
+      FFavoriteList := TFavoriteReorderList.Create(F);
+      FFavoriteList.Parent := F;
+      FFavoriteList.SetBounds(S(12), S(36), W-S(24), H-S(154));
+      FFavoriteList.Anchors := [akLeft, akTop, akRight, akBottom];
+      FFavoriteList.IntegralHeight := False;
+      TFavoriteReorderList(FFavoriteList).OnMoved := FavoriteListMoved;
+      B := AddButton(FavText('Entfernen','Remove'), S(12), H-S(110), S(110));
+      B.Tag := 1; B.OnClick := FavoriteListAction;
+      B := AddButton(FavText('Gruppe ändern...','Change group...'), S(130), H-S(110), S(160));
+      B.Tag := 2; B.OnClick := FavoriteListAction;
+      C := TCheckBox.Create(F);
+      C.Parent := F;
+      C.SetBounds(S(12), H-S(72), W-S(24), S(26));
+      C.Anchors := [akLeft, akRight, akBottom];
+      C.Caption := FavText('Favoriten als Standard-Ribbon','Favorites as default ribbon');
+      C.Checked := FFavoriteDefault;
+      B := AddButton('OK', W-S(200), H-S(40), S(90));
+      B.Anchors := [akRight, akBottom];
+      B.ModalResult := mrOk; B.Default := True;
+      B := AddButton(FavText('Abbrechen','Cancel'), W-S(102), H-S(40), S(90));
+      B.Anchors := [akRight, akBottom];
+      B.ModalResult := mrCancel; B.Cancel := True;
+      ApplyPDFDialogDesign(F);
+      TFavoriteReorderList(FFavoriteList).ApplySelectionPalette(SelectionColor, SelectionText);
+      FavoriteListRefresh;
+      if F.ShowModal=mrOk then
+      begin
+        FFavoriteDefault := C.Checked;
+        SaveFavorites;
+        PostMessage(Handle, WM_APP + 531, 0, 0);
+      end
+      else FFavorites.Assign(Backup);
+    finally
+      FFavoriteList := nil;
+      F.Free;
+    end;
+  finally
+    Backup.Free;
+  end;
 end;
 
 procedure TFreePDFVCLRibbon.BuildRibbon;
@@ -2781,6 +4046,25 @@ begin
   AddCommand(1, 214, '100%', false);
   AddCommand(1, 215, 'Doppelansicht', false);
   AddCommand(1, 216, 'Seitenweise', false);
+  // Bisherige Registerkartenvorschau und zugehörige INI-Einstellung beibehalten.
+  // Dies ist unabhängig von den Seitenminiaturen unter Ansicht.
+  FTabPreviewCheck := TCheckBox.Create(Self);
+  FTabPreviewCheck.Parent := TWinControl(TPanel(FPages[1]).Controls[
+    TPanel(FPages[1]).ControlCount - 1]);
+  FTabPreviewCheck.Tag := 197;
+  FTabPreviewCheck.Caption := RibbonText('Registerkartenvorschau anzeigen');
+  FTabPreviewCheck.Font.Name := 'Segoe UI';
+  FTabPreviewCheck.Font.Size := 8;
+  FTabPreviewCheck.SetBounds(380, 4, 180, 28);
+  FTabPreviewCheck.OnClick := TabPreviewCheckClick;
+  if SameText(PDFLanguage, 'en') then
+    FTabPreviewCheck.Hint := 'Show a preview when you move the pointer over a PDF tab.'
+  else
+    FTabPreviewCheck.Hint := 'Zeigt eine Vorschau, wenn Sie mit der Maus über eine PDF-Registerkarte fahren.';
+  FTabPreviewCheck.ShowHint := True;
+  TPanel(FTabPreviewCheck.Parent).Width := 566;
+  AddGroup(1, 'Navigation');
+  AddCommand(1, 217, 'Handwerkzeug', false);
   AddGroup(1, 'Seiten');
   AddCommand(1, 210, 'Vorherige Seite', false);
   AddCommand(1, 211, 'Nächste Seite', false);
@@ -2799,6 +4083,8 @@ begin
   AddCommand(1, 207, 'Originalgröße', false);
   AddCommand(1, 218, 'TIFF zurück', false);
   AddCommand(1, 219, 'TIFF weiter', false);
+  AddGroup(1, 'Lesezeichen');
+  AddCommand(1, 245, 'Lesezeichen', false);
   AddGroup(1, 'Vergleichen');
   AddCommand(1, 119, 'Ansicht teilen', false);
   AddCommand(1, 120, 'PDFs visuell vergleichen', false);
@@ -2813,62 +4099,38 @@ begin
   AddCommand(2, 133, 'Bild einfügen', false);
   AddGroup(2, 'Verknüpfungen');
   AddCommand(2, 135, 'Hyperlink hinzufügen', false);
-  AddCommand(2, 177, 'Hyperlinks verwalten ...', false);
+  AddCommand(2, 177, 'Hyperlinks verwalten...', false);
   AddGroup(2, 'Anlagen');
   AddCommand(2, 142, 'PDF-Anlagen', false);
   AddGroup(2, 'Wasserzeichen');
   AddCommand(2, 137, 'Textwasserzeichen', false);
   AddCommand(2, 138, 'Bildwasserzeichen', false);
   AddGroup(2, 'Schrift');
-  AddCommand(2, 174, 'Schriftart ...', true);
-  AddCommand(2, 175, 'Schriftgröße ...', true);
-  AddCommand(2, 176, 'Textfarbe ...', false);
-  AddTab('Schützen');
+  AddCommand(2, 174, 'Schriftart...', true);
+  AddCommand(2, 175, 'Schriftgröße...', true);
+  AddCommand(2, 176, 'Textfarbe...', false);
+  AddCommand(2, 252, 'Fett', false);
+  AddCommand(2, 253, 'Kursiv', false);
+  AddCommand(2, 254, 'Unterstrichen', false);
+  AddTab('Schwärzung');
   AddGroup(3, 'Schwärzung');
   AddCommand(3, 184, 'Schwärzen (optisch)', false);
   AddCommand(3, 146, 'Schwärzen', false);
-  AddCommand(3, 194, 'Endgültig schwärzen ...', false);
-  AddTab('Werkzeuge');
+  AddCommand(3, 194, 'Endgültig schwärzen...', false);
+  AddTab('Messen');
   AddGroup(4, 'Messung');
   AddCommand(4, 145, 'Messen', false);
-  AddCommand(4, 178, 'Maßstab ...', false);
-  AddCommand(4, 179, 'Messfarbe ...', false);
-  AddCommand(4, 180, 'Messbericht ...', false);
+  AddCommand(4, 178, 'Maßstab...', false);
+  AddCommand(4, 179, 'Messfarbe...', false);
+  AddCommand(4, 180, 'Messbericht...', false);
   AddGroup(4, 'Einheiten');
   AddCommand(4, 181, 'mm', false);
   AddCommand(4, 182, 'cm', false);
   AddCommand(4, 183, 'Zoll', false);
-  AddGroup(4, 'Registerkarten');
-  // Keep the original tab-hover preview and its existing INI setting.
-  // This is independent of the page thumbnails in Ansicht.
-  FTabPreviewCheck := TCheckBox.Create(Self);
-  FTabPreviewCheck.Parent := TWinControl(TPanel(FPages[4]).Controls[
-    TPanel(FPages[4]).ControlCount - 1]);
-  FTabPreviewCheck.Tag := 197;
-  FTabPreviewCheck.Caption := RibbonText('Registerkartenvorschau anzeigen');
-  FTabPreviewCheck.Font.Name := 'Segoe UI';
-  FTabPreviewCheck.Font.Size := 8;
-  FTabPreviewCheck.SetBounds(9, 12, 222, 28);
-  FTabPreviewCheck.OnClick := TabPreviewCheckClick;
-  if SameText(PDFLanguage, 'en') then
-    FTabPreviewCheck.Hint := 'Show a preview when you move the pointer over a PDF tab.'
-  else
-    FTabPreviewCheck.Hint := 'Zeigt eine Vorschau, wenn Sie mit der Maus über eine PDF-Registerkarte fahren.';
-  FTabPreviewCheck.ShowHint := True;
-  TPanel(FTabPreviewCheck.Parent).Width := 243;
   AddTab('Hilfe');
-  AddGroup(5, 'Design');
-  AddCommand(5, 153, 'Standard', false);
-  AddCommand(5, 154, 'Modern Hell', false);
-  AddCommand(5, 156, 'Klassisch Blau', false);
-  AddCommand(5, 155, 'Klassisch Grau', false);
-  AddCommand(5, 157, 'Eisgrau', false);
-  AddGroup(5, 'Sprache / Language');
-  AddCommand(5, 159, 'Deutsch', false);
-  AddCommand(5, 160, 'English', false);
   AddGroup(5, 'Updates');
-  AddCommand(5, 223, 'Nach Updates suchen ...', false);
-  // Reuse the existing INI-backed weekly update setting.
+  AddCommand(5, 223, 'Nach Updates suchen...', false);
+  // Vorhandene INI-Einstellung für die wöchentliche Aktualisierungsprüfung verwenden.
   FUpdateAutoCheck := TCheckBox.Create(Self);
   FUpdateAutoCheck.Parent := TWinControl(TPanel(FPages[5]).Controls[
     TPanel(FPages[5]).ControlCount - 1]);
@@ -2878,9 +4140,9 @@ begin
   FUpdateAutoCheck.Font.Size := 8;
   FUpdateAutoCheck.SetBounds(9, 41, 146, 29);
   if SameText(PDFLanguage, 'en') then
-    FUpdateAutoCheck.Hint := 'Automatically check for updates every week'
+    FUpdateAutoCheck.Hint := 'Automatically check for updates every week.'
   else
-    FUpdateAutoCheck.Hint := 'Automatisch einmal pro Woche nach Updates suchen';
+    FUpdateAutoCheck.Hint := 'Automatisch einmal pro Woche nach Updates suchen.';
   FUpdateAutoCheck.ShowHint := True;
   FUpdateAutoCheck.OnClick := UpdateAutoCheckClick;
   TPanel(FUpdateAutoCheck.Parent).Width := 166;
@@ -2891,20 +4153,15 @@ begin
   AddTab('Datei');
   AddGroup(6, 'Datei');
   AddCommand(6, 167, 'Home', false);
-  AddCommand(6, 103, 'PDFs und Bilder öffnen ...', false);
+  AddCommand(6, 103, 'PDFs und Bilder öffnen...', false);
   AddCommand(6, 163, 'PDF neu laden (Änderungen verwerfen)', false);
-  // Compact options group directly after the Datei group in the Datei ribbon.
-  AddGroup(6, 'Optionen');
-  AddCommand(6, 225, 'Mit Windows starten', false);
-  AddCommand(6, 226, 'Beim Start minimieren', false);
-  AddCommand(6, 227, 'Beim Schließen in den Infobereich', false);
-  AddCommand(6, 228, 'PDFs verknüpfen ...', false);
-  AddGroup(6, 'Speichern / Export');
-  AddCommand(6, 220, 'PDF speichern unter ...', false);
-  AddCommand(6, -191, 'Seiten als Bilder exportieren ...', false);
-  AddCommand(6, -192, 'Seiten als Text exportieren ...', false);
-  AddCommand(6, 143, 'PDF-Bilder extrahieren ...', false);
-  AddCommand(6, 237, 'Per E-Mail senden ...', false);
+  AddCommand(6, 220, 'PDF speichern unter...', false);
+  AddGroup(6, 'Senden');
+  AddCommand(6, 237, 'Per E-Mail senden...', false);
+  AddGroup(6, 'Export');
+  AddCommand(6, -191, 'Seiten als Bilder exportieren...', false);
+  AddCommand(6, -192, 'Seiten als Text exportieren...', false);
+  AddCommand(6, 143, 'PDF-Bilder extrahieren...', false);
   AddGroup(6, 'Dokument');
   AddCommand(6, 141, 'Dokumenteigenschaften', false);
   AddGroup(6, 'Programm');
@@ -2918,21 +4175,21 @@ begin
   AddCommand(7, 169, 'Linie', false);
   AddCommand(7, 170, 'Rechteck', false);
   AddCommand(7, 171, 'Ellipse', false);
-  AddGroup(7, 'Weitere Zeichenwerkzeuge');
-  AddCommand(7, 172, 'Strichstärke ...', true);
-  AddCommand(7, 173, 'Farbe ...', false);
+  AddGroup(7, 'Zeichenoptionen');
+  AddCommand(7, 172, 'Strichstärke...', true);
+  AddCommand(7, 173, 'Farbe...', false);
   AddGroup(7, 'Verwaltung');
   AddCommand(7, 127, 'Kommentare verwalten', false);
   AddTab('Seite');
-  AddGroup(8, '');
-  AddCommand(8, 217, 'Handwerkzeug', false);
   AddGroup(8, 'Seitenverwaltung');
   AddCommand(8, 233, 'Seite löschen', false);
   AddCommand(8, 234, 'Seite 90° nach rechts', false);
   AddCommand(8, 235, 'Seite 90° nach links', false);
+  AddCommand(8, 238, 'PDF davor einfügen...', false);
+  AddCommand(8, 239, 'PDF danach einfügen...', false);
   AddCommand(8, 236, 'Seite extrahieren', false);
   AddGroup(8, 'Dokument');
-  AddCommand(8, 224, 'PDFs zusammenführen ...', false);
+  AddCommand(8, 224, 'PDFs zusammenführen...', false);
   AddTab('Ausfüllen');
   AddGroup(9, 'Formularnavigation');
   AddCommand(9, 230, 'Vorheriges Feld', false);
@@ -2941,6 +4198,25 @@ begin
   AddCommand(9, 232, 'Pflichtfelder prüfen', false);
   AddGroup(9, 'Unterschriften');
   AddCommand(9, 134, 'Unterschrift hinzufügen', false);
+  AddTab('Optionen');
+  AddGroup(10, 'Standardansicht');
+  AddCommand(10, 244, 'Standardlayout', True);
+  AddCommand(10, 243, 'Standardvergrößerung', True);
+  AddGroup(10, 'Sitzungswiederherstellung');
+  AddCommand(10, 240, 'Erneute Nachfrage', false);
+  AddCommand(10, 241, 'Automatisch wiederherstellen', false);
+  AddCommand(10, 242, 'Startseite ohne Nachfrage', false);
+  AddGroup(10, 'Allgemein');
+  AddCommand(10, 225, 'Mit Windows starten', false);
+  AddCommand(10, 226, 'Beim Start minimieren', false);
+  AddCommand(10, 227, 'Beim Schließen in den Infobereich', false);
+  AddCommand(10, 228, 'PDFs verknüpfen...', false);
+  AddGroup(10, 'Design');
+  AddCommand(10, 153, 'Design', false);
+  AddGroup(10, 'Sprache / Language');
+  AddCommand(10, 159, 'Deutsch', false);
+  AddCommand(10, 160, 'English', false);
+
 
 end;
 

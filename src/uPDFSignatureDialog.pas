@@ -63,8 +63,7 @@ type
     procedure KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
   end;
 
-// Gemeinsame Dialogpalette fuer Quellwahl und Unterschriften-Zeichenfeld.
-// Die bisherigen Farbwerte bleiben fuer jedes Design unveraendert.
+// Gemeinsame Dialogpalette für Quellwahl und Unterschriften-Zeichenfeld.
 procedure GetSignatureDialogPalette(ADesign: Integer;
   out BackColor, TextColor, ButtonColor, AccentColor: TColor);
 begin
@@ -193,7 +192,7 @@ begin
   FStrokeMoved := False;
   FPrevious := Point(MulDiv(X, FBitmap.Width, Width),
     MulDiv(Y, FBitmap.Height, Height));
-  // Noch keinen Kreis zeichnen: ein Anfangspunkt wuerde die erste Linie verdicken.
+  // Anfangspunkt erst bei MouseUp zeichnen, damit die Linie nicht verdickt.
   // Ein einzelner Klick wird erst bei MouseUp als Punkt gezeichnet.
   MouseCapture := True;
 end;
@@ -276,8 +275,9 @@ var
 begin
   Result := 0;
   D := TForm.CreateNew(AOwner);
-  Actions := TSignatureSourceActions.Create;
+  Actions := nil;
   try
+    Actions := TSignatureSourceActions.Create;
     Actions.Form := D;
     D.KeyPreview := True;
     D.OnKeyDown := Actions.KeyDown;
@@ -318,10 +318,10 @@ begin
     DrawButton := NewButton(ACreateText, 20, 108, 267, 52, mrYes);
     ImportButton := NewButton(AImportText, 303, 108, 267, 52, mrNo);
     if IsGerman then
-      SavedButton := NewButton('Gespeicherte Unterschrift auswählen ...',
+      SavedButton := NewButton('Gespeicherte Unterschrift auswählen...',
         20, 172, 550, 44, mrRetry)
     else
-      SavedButton := NewButton('Select saved signature ...',
+      SavedButton := NewButton('Select saved signature...',
         20, 172, 550, 44, mrRetry);
     CancelButton := NewButton(ACancelText, 438, 241, 132, 36, mrCancel);
     ApplyPDFDialogDesign(D);
@@ -381,8 +381,9 @@ begin
   Result := False;
   AFileName := '';
   D := TForm.CreateNew(AOwner);
-  Actions := TSignatureDialogActions.Create;
+  Actions := nil;
   try
+    Actions := TSignatureDialogActions.Create;
     // Die Panel-Buttons rufen Actions.CancelClick/OKClick auf.
     // Ohne diese Zuweisung ist Actions.Form = nil (AV bei ModalResult).
     Actions.Form := D;

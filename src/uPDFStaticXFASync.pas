@@ -1,8 +1,8 @@
 ﻿unit uPDFStaticXFASync;
 
-// Patch 25: conservative synchronization for classic, unencrypted PDFs with
-// an /XFA array and one FlateDecode or uncompressed datasets stream.
-// Unsupported structures are rejected rather than silently corrupted.
+// Konservative Synchronisierung klassischer, unverschlüsselter PDFs mit
+// einem /XFA-Array und einem FlateDecode- oder unkomprimierten datasets-Stream.
+// Nicht unterstützte Strukturen ablehnen, um Beschädigungen zu vermeiden.
 interface
 uses System.SysUtils, System.Classes, System.Generics.Collections;
 procedure SynchronizeStaticXFA(const FileName: string;
@@ -34,8 +34,9 @@ function StreamInflate(const Data: TBytes): TBytes;
 var Input, Output: TMemoryStream; D: TDecompressionStream; CountRead: Integer; Chunk: array[0..8191] of Byte;
 begin
   Input := TMemoryStream.Create;
-  Output := TMemoryStream.Create;
+  Output := nil;
   try
+    Output := TMemoryStream.Create;
     if Length(Data)>0 then Input.WriteBuffer(Data[0], Length(Data));
     Input.Position := 0;
     D := TDecompressionStream.Create(Input);
@@ -71,8 +72,8 @@ begin
   finally Output.Free; end;
 end;
 
-// Find the last *complete* indirect object of a given number.  PDFium can
-// write a newer generation/revision, so an early match is not authoritative.
+// Das letzte vollständige indirekte Objekt der angegebenen Nummer suchen. PDFium kann
+// eine neuere Generation oder Revision schreiben; frühere Treffer sind nicht maßgeblich.
 function LatestIndirectObject(const PDF: string; Number: Integer;
   Generation: Integer = -1): string;
 var
@@ -160,7 +161,7 @@ begin
     All := BytesToLatin(Buf);
     if Pos('/Encrypt', All)>0 then
       raise Exception.Create('XFA-Synchronisation: verschluesselte PDFs nicht unterstuetzt.');
-    // Read the last classic trailer and its preceding xref position.
+    // Letzten klassischen Trailer und die Position der vorhergehenden xref-Tabelle lesen.
     M := TRegEx.Match(All, 'startxref\s*(\d+)\s*%%EOF\s*$', [roSingleLine]);
     if not M.Success then raise Exception.Create('XFA: startxref fehlt.');
     PrevXRef := StrToInt64(M.Groups[1].Value);
@@ -174,8 +175,8 @@ begin
     RootGen := StrToIntDef(Match1(Trailer,'/Root\s+\d+\s+(\d+)\s+R'),0);
     SizeVal := StrToIntDef(Match1(Trailer,'/Size\s+(\d+)'),0);
     if (RootNo=0) or (SizeVal=0) then raise Exception.Create('XFA: PDF-Trailer unvollstaendig.');
-    // PDFium can rewrite the catalog with a different generation than an
-    // older incremental revision. Locate the latest matching object number.
+    // PDFium kann den Katalog mit einer anderen Generation als in einer
+    // älteren inkrementellen Revision schreiben. Das neueste passende Objekt suchen.
     Obj := LatestIndirectObject(All, RootNo, RootGen);
     if Obj = '' then Obj := LatestIndirectObject(All, RootNo);
     if Obj = '' then raise Exception.Create('XFA: Katalog nicht lesbar (Objekt '+IntToStr(RootNo)+').');
@@ -200,9 +201,8 @@ begin
     N := StrToIntDef(Match1(Obj,'/Length\s+(\d+)'),-1);
     if (N<0) or (N>32*1024*1024) then
       raise Exception.Create('XFA: ungueltige datasets-Streamlaenge.');
-    // Locate the exact stream marker in the original byte-preserving
-    // Latin-1 representation. PosEx returns a ONE-based position.
-    // The previous regex-offset calculation could select the wrong byte.
+    // Exakte Stream-Markierung in der ursprünglichen, bytegetreuen
+    // Latin-1-Darstellung suchen. PosEx liefert eine Position ab 1.
     HeaderPattern := Format('(?:^|[\r\n])\s*%d\s+%d\s+obj\b',
       [DatasetNo, DatasetGen]);
     HeaderMatches := TRegEx.Matches(All, HeaderPattern, [roSingleLine]);
@@ -231,8 +231,8 @@ begin
       Move(Buf[Integer(StreamStart)], Data[0], N);
     if IsFlate then
     begin
-      // Validate the RFC1950 zlib header before invoking Delphi's inflater.
-      // This makes malformed extraction distinguishable from an inflate error.
+      // RFC1950-zlib-Header vor dem Dekomprimieren mit Delphi prüfen.
+      // So lassen sich Extraktionsfehler von Dekomprimierungsfehlern unterscheiden.
       if (Length(Data) < 6) or
          ((Integer(Data[0]) * 256 + Integer(Data[1])) mod 31 <> 0) or
          ((Data[0] and $0F) <> 8) then
@@ -265,8 +265,8 @@ begin
         if Node=nil then Node := FindNode(DataNode,Name);
         if Node=nil then
           raise Exception.Create('XFA: keine eindeutige XML-Zuordnung fuer Feld '+Name);
-        // Text nodes are normal children of simple XML elements. Reject
-        // nested elements only, not the existing text value.
+        // Textknoten sind reguläre Kindknoten einfacher XML-Elemente. Nur
+        // verschachtelte Elemente ablehnen, nicht den vorhandenen Textwert.
         for ChildIndex := 0 to Node.ChildNodes.Count - 1 do
           if Node.ChildNodes[ChildIndex].NodeType = ntElement then
             raise Exception.Create('XFA: Feld enthaelt Unterelemente: '+Name);
@@ -278,8 +278,8 @@ begin
     NewXML := Doc.XML.Text;
     NewData := UTF8Bytes(NewXML);
     if IsFlate then NewData := StreamDeflate(NewData);
-    // Incremental update of the same datasets object; all previous PDF
-    // bytes remain untouched. A fresh classic xref points to the new revision.
+    // Inkrementelle Aktualisierung desselben datasets-Objekts; alle bisherigen PDF-
+    // Bytes bleiben unverändert. Eine neue klassische xref-Tabelle verweist auf die Revision.
     FS.Position := FS.Size;
     ObjStart := FS.Position;
     XRefText := Format(#13#10'%d %d obj'#13#10'<< /Length %d',[DatasetNo,DatasetGen,Length(NewData)]);
@@ -293,8 +293,8 @@ begin
     NewXRef := FS.Position;
     XRefText := Format('xref'#13#10'%d 1'#13#10'%.10d %.5d n '#13#10,
       [DatasetNo,ObjStart,DatasetGen]);
-    // Preserve the original trailer dictionary to keep /ID, /Info and
-    // other optional entries, but replace /Prev and /Size explicitly.
+    // Ursprüngliches Trailer-Dictionary mit /ID, /Info und weiteren
+    // optionalen Einträgen erhalten, aber /Prev und /Size gezielt ersetzen.
     M := TRegEx.Match(Trailer,'trailer\s*(<<.*?>>)\s*startxref',[roSingleLine]);
     if not M.Success then raise Exception.Create('XFA: Trailer-Dictionary nicht lesbar.');
     Acro := M.Groups[1].Value;
@@ -324,8 +324,8 @@ begin
   try
     Changed := ApplyStaticXFA(Temp,Values);
     if not Changed then Exit;
-    // Avoid a second PDFium document load inside an active form save.
-    // The caller performs its own saved-document validation.
+    // Während des Speicherns eines Formulars das PDFium-Dokument nicht erneut laden.
+    // Die aufrufende Routine prüft das gespeicherte Dokument selbst.
     if not MoveFileEx(PChar(Temp),PChar(FileName),
        MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
       RaiseLastOSError;
