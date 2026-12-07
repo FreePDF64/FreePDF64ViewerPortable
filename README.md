@@ -4,9 +4,7 @@
 
 # FreePDF64-Viewer Portable
 
-**More than a PDF viewer.**
-
-View, organize, compare and edit your PDFs.<br>
+**More than a PDF viewer.** View, organize, compare and edit your PDFs.<br>
 
 **Workspaces · Personal Bookmarks · Favorites Ribbon**<br>
 **PDF Inspector · Side-by-Side View · PDF Editing**
