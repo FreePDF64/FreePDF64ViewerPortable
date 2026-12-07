@@ -504,6 +504,8 @@ implementation
 uses
   uPDFAttachmentTemp;
 
+{$R ViewerStartbild.res}
+
 // Das PDF-Formular muss nicht Controls[0] sein (z.B. bei Overlays).
 function WorkspaceBrowserInTab(ATab: TTabSheet): TPDFBrowserForm;
 var
@@ -5750,6 +5752,8 @@ var
   Dpi: Integer;
   ButtonHeight: Integer;
   DesignI: Integer;
+  StartImageStream: TResourceStream;
+  StartImagePNG: TPngImage;
 begin
   inherited CreateNew(AOwner);
   FRecentListDirty := True;
@@ -6116,7 +6120,7 @@ begin
   // über das Kontextmenü zur Verfügung.
   FWelcomePanel.PopupMenu := FTabContextMenu;
 
-  // Das Startbild liegt portabel neben der EXE.
+  // Das Startbild ist als Ressource in der EXE eingebettet.
   FWelcomeImage := TImage.Create(Self);
   FWelcomeImage.Parent := FWelcomePanel;
   FWelcomeImage.PopupMenu := FTabContextMenu;
@@ -6124,15 +6128,23 @@ begin
   FWelcomeImage.Stretch := True;
   FWelcomeImage.Center := True;
   FWelcomeImage.Transparent := True;
-  if FileExists(ExtractFilePath(ParamStr(0)) + 'FreePDF64Viewer_Startbild.jpg') then
+  try
+    StartImageStream := TResourceStream.Create(HInstance,
+      'VIEWER_STARTBILD', RT_RCDATA);
     try
-      FWelcomeImage.Picture.LoadFromFile(
-        ExtractFilePath(ParamStr(0)) + 'FreePDF64Viewer_Startbild.jpg');
-    except
-      FWelcomeImage.Visible := False;
-    end
-  else
+      StartImagePNG := TPngImage.Create;
+      try
+        StartImagePNG.LoadFromStream(StartImageStream);
+        FWelcomeImage.Picture.Assign(StartImagePNG);
+      finally
+        StartImagePNG.Free;
+      end;
+    finally
+      StartImageStream.Free;
+    end;
+  except
     FWelcomeImage.Visible := False;
+  end;
 
   FWelcomeTitle := TLabel.Create(Self);
   FWelcomeTitle.Parent := FWelcomePanel;
