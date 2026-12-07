@@ -1,24 +1,26 @@
 <div align="center">
 
-<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="200">
+<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="140">
 
-# FreePDF64-Viewer Portable 3.5.3
+# FreePDF64-Viewer Portable
 
-**Your productive PDF workspace for Windows.**
+Version 3.5.3 · Windows 10 / 11 (64-bit)
 
-**Dein produktiver PDF-Arbeitsplatz für Windows.**
+**More than a PDF viewer. · Mehr als ein PDF-Betrachter.**
 
-Organize PDFs. Manage your projects. Continue where you left off.
+View, organize, compare and edit your PDFs.<br>
+PDFs betrachten, organisieren, vergleichen und bearbeiten.
 
-PDFs organisieren. Projekte verwalten. Dort weitermachen, wo du aufgehört hast.
+**Workspaces · Personal Bookmarks · Favorites Ribbon**<br>
+**PDF Inspector · Side-by-Side View · PDF Editing**
 
-*Free and open source · Portable · PDF and image viewer with editing tools*
+**Open Source · Portable · Offline · No Ads · No AI**
 
-**No ads · No AI features · No subscriptions** | **Werbefrei · Keine KI-Funktionen · Keine Abonnements**
+*No subscriptions · Keine Abonnements*
+
+[**Download – Version 3.5.3**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases)
 
 [English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
-
-[**Download / Releases**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · [**Project page**](https://github.com/FreePDF64/FreePDF64ViewerPortable)
 
 </div>
 
