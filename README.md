@@ -4,8 +4,6 @@
 
 # FreePDF64-Viewer Portable
 
-Version 3.5.3 · Windows 10 / 11 (64-bit)
-
 **More than a PDF viewer.**
 
 View, organize, compare and edit your PDFs.<br>
@@ -15,7 +13,7 @@ View, organize, compare and edit your PDFs.<br>
 
 **Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
 
-[**Download – Version 3.5.3**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases)
+[**Download – Version 3.5.3**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · Windows 10 / 11 (64-bit)
 
 [English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
 
