@@ -5,7 +5,7 @@ interface
 uses
   uPDFPortablePaths,
   uPDFLanguage,
-  System.SysUtils, System.Classes, System.Types, System.Net.HttpClient, System.JSON, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ShellAPI, Winapi.ShlObj,
+  System.SysUtils, System.RegularExpressions, System.Classes, System.Types, System.Net.HttpClient, System.JSON, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ShellAPI, Winapi.ShlObj,
   Vcl.Forms, Vcl.AppEvnts, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Buttons,
   Vcl.Dialogs, uPDFModernDialogs, Vcl.Menus, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, System.IniFiles, System.Win.Registry, Math,
   uPDFBrowserForm, uFreePDF64PDFiumView, uFreePDF64PDFiumCore, uPDFGlobalSearch, uPDFMergeTabs, uPDFVisualCompare,
@@ -27,6 +27,14 @@ type
 
   // Mausrad auch dann an den Hilfetext weitergeben, wenn der Schließen-Button
   // den Tastaturfokus besitzt.
+  THelpShortcutLabel = class(TLabel)
+  public
+    MatchStart, MatchLength: Integer;
+    function LayoutText(APaint: Boolean; AMatchLine: PInteger = nil): Integer;
+  protected
+    procedure Paint; override;
+  end;
+
   TViewerHelpForm = class(TForm)
   public
     HelpScroll: TScrollBox;
@@ -34,6 +42,7 @@ type
     HelpSearch: TEdit;
     HelpSearchIndex: Integer;
     HelpHighlight: TRichEdit;
+    HelpShortcutHighlight: THelpShortcutLabel;
     HelpResizeTimer: TTimer;
     HelpLastWidth: Integer;
     procedure UpdateHelpViewport(Sender: TObject);
@@ -43,6 +52,7 @@ type
     procedure OpenProjectLink(Sender: TObject);
     procedure OpenContactMail(Sender: TObject);
     procedure FindNextHelp(Sender: TObject);
+    procedure FindHelp(Sender: TObject; Backward: Boolean);
     procedure HelpSearchKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HelpFormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure JumpToHelpSection(Sender: TObject);
@@ -502,7 +512,7 @@ implementation
 
 
 uses
-  uPDFAttachmentTemp;
+  uPDFAttachmentTemp, System.IOUtils, uPDFErrorLogger;
 
 {$R ViewerStartbild.res}
 
@@ -1095,6 +1105,8 @@ const
   LOCAL_TAB_SEARCH_HOTKEY_ID = $5A71;
   LOCAL_TEXT_SEARCH_HOTKEY_ID = $5A72;
   PDFTabWindowMarker = 'FreePDF64.Portable.PDFTabs.Window.v1';
+  IntegratedPDFTabWindowMarker = 'FreePDF64.Portable.PDFTabs.Integrated.v1';
+  StandalonePDFTabWindowMarker = 'FreePDF64.Portable.PDFTabs.Standalone.v1';
   PDFTabMessageId = $46504450;
   PDFCreatedMessageId = $46504451;
   MainProgramWindowMarker = 'FreePDF64.MainProgram.Window.v1';
@@ -1136,10 +1148,18 @@ begin
 end;
 
 
+function LocalPDFTabWindowMarker: string;
+begin
+  if RunningAlongsideFreePDF64 then
+    Result := IntegratedPDFTabWindowMarker
+  else
+    Result := StandalonePDFTabWindowMarker;
+end;
+
 function FindTabsWindowCallback(Wnd: HWND; Data: LPARAM): BOOL; stdcall;
 begin
   Result := True;
-  if GetProp(Wnd, PChar(PDFTabWindowMarker)) <> 0 then
+  if GetProp(Wnd, PChar(LocalPDFTabWindowMarker)) <> 0 then
   begin
     PPointer(Data)^ := Pointer(Wnd);
     Result := False;
@@ -1323,6 +1343,7 @@ begin
   SendMessage(Handle, WM_SETICON, ICON_BIG, LPARAM(Icon.Handle));
   SendMessage(Handle, WM_SETICON, ICON_SMALL, LPARAM(Icon.Handle));
   SetProp(Handle, PChar(PDFTabWindowMarker), THandle(1));
+  SetProp(Handle, PChar(LocalPDFTabWindowMarker), THandle(1));
   AlignHelpMenuRight;
 end;
 
@@ -1330,6 +1351,7 @@ procedure TPDFTabsForm.DestroyWnd;
 begin
   if HandleAllocated then
   begin
+    RemoveProp(Handle, PChar(LocalPDFTabWindowMarker));
     RemoveProp(Handle, PChar(PDFTabWindowMarker));
   end;
   inherited DestroyWnd;
@@ -2100,6 +2122,8 @@ begin
   end;
 end;
 
+function IsFreePDFTempAttachment(const AFileName: string): Boolean; forward;
+
 procedure TPDFTabsForm.LoadClosedPDFs;
 var
   Ini: TIniFile;
@@ -2115,7 +2139,8 @@ begin
     for I := Count downto 1 do
     begin
       FileName := Trim(Ini.ReadString('ClosedPDFs', 'File' + IntToStr(I), ''));
-      if (FileName <> '') and (FClosedPDFs.IndexOf(FileName) < 0) then
+      if (FileName <> '') and not IsFreePDFTempAttachment(FileName) and
+         (FClosedPDFs.IndexOf(FileName) < 0) then
         FClosedPDFs.Add(FileName);
     end;
   finally
@@ -2138,7 +2163,8 @@ begin
     for I := 1 to N do
     begin
       S := Trim(Ini.ReadString('PDFSession', 'File' + IntToStr(I), ''));
-      if (S <> '') and (FSessionPDFs.IndexOf(S) < 0) then
+      if (S <> '') and not IsFreePDFTempAttachment(S) and
+         (FSessionPDFs.IndexOf(S) < 0) then
         FSessionPDFs.Add(S);
     end;
   finally
@@ -2146,9 +2172,92 @@ begin
   end;
 end;
 
+// Nur einzelne Vorschau-Dateien in einem direkten ZIP-GUID-Ordner.
+// Kopier-Staging-Unterordner und Verzeichnisverknuepfungen bleiben unberuehrt.
+function FreePDFZipPreviewRoot(const AFileName: string): string;
+var
+  Root, Name, Temp: string;
+  G: TGUID;
+  Attr: DWORD;
+  Stream: TFileStream;
+  Bytes: TBytes;
+const
+  Consent = 'FreePDF64 ZIP preview delete v1';
+begin
+  Result := '';
+  if not RunningAlongsideFreePDF64 then Exit;
+  if not IsSupportedViewerFile(AFileName) then Exit;
+  Root := ExtractFileDir(ExpandFileName(AFileName));
+  Temp := ExcludeTrailingPathDelimiter(ExpandFileName(TPath.GetTempPath));
+  if not SameText(ExtractFileDir(Root), Temp) then Exit;
+  Name := ExtractFileName(Root);
+  if not SameText(Copy(Name, 1, 14), 'FreePDF64-ZIP-') then Exit;
+  Name := Copy(Name, 15, MaxInt);
+  if Length(Name) <> 38 then Exit;
+  try
+    G := StringToGUID(Name);
+  except
+    Exit;
+  end;
+  Attr := GetFileAttributes(PChar(Root));
+  if (Attr <> INVALID_FILE_ATTRIBUTES) and
+     ((Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then Exit;
+  if Attr = INVALID_FILE_ATTRIBUTES then Exit;
+  Attr := GetFileAttributes(PChar(AFileName));
+  if (Attr = INVALID_FILE_ATTRIBUTES) or
+     ((Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0) then Exit;
+  // Der Ordnername allein ist niemals eine Löschfreigabe.
+  try
+    Stream := TFileStream.Create(AFileName + ':FreePDF64ZipPreview',
+      fmOpenRead or fmShareDenyNone);
+    try
+      if Stream.Size <> Length(Consent) then Exit;
+      SetLength(Bytes, Length(Consent));
+      Stream.ReadBuffer(Bytes[0], Length(Bytes));
+      if TEncoding.ASCII.GetString(Bytes) <> Consent then Exit;
+    finally
+      Stream.Free;
+    end;
+  except
+    Exit;
+  end;
+  Result := Root;
+end;
+
 function IsFreePDFTempAttachment(const AFileName: string): Boolean;
 begin
-  Result := Pos('FreePDF64_Attachment_', ExtractFileName(AFileName)) = 1;
+  Result := (Pos('FreePDF64_Attachment_', ExtractFileName(AFileName)) = 1) or
+    (FreePDFZipPreviewRoot(AFileName) <> '');
+end;
+
+procedure ReleaseFreePDFZipPreview(const AFileName: string);
+var
+  Root: string;
+  Logger: TPDFErrorLogger;
+  Attr: DWORD;
+begin
+  Root := FreePDFZipPreviewRoot(AFileName);
+  if Root = '' then Exit;
+  try
+    Attr := GetFileAttributes(PChar(AFileName));
+    if Attr <> INVALID_FILE_ATTRIBUTES then
+    begin
+      if (Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0 then Exit;
+      if not Winapi.Windows.DeleteFile(PChar(AFileName)) then RaiseLastOSError;
+    end;
+    // Niemals rekursiv loeschen: nur den jetzt leeren Vorschauordner.
+    if DirectoryExists(Root) and not RemoveDir(Root) then RaiseLastOSError;
+  except
+    on E: Exception do
+    begin
+      Logger := TPDFErrorLogger.Create;
+      try
+        Logger.LogException('ZIP preview cleanup: ' + AFileName, E);
+      finally
+        Logger.Free;
+      end;
+    end;
+  end;
 end;
 
 procedure TPDFTabsForm.SaveWorkspace;
@@ -2263,7 +2372,9 @@ begin
       end;
     end;
     Ini.WriteInteger('PDFs', 'Count', N);
-    if ASession and (FSplitHost <> nil) then
+    if ASession and (FSplitHost <> nil) and
+       not IsFreePDFTempAttachment(FSplitLeftTab.Hint) and
+       not IsFreePDFTempAttachment(FSplitRightTab.Hint) then
     begin
       Ini.WriteString('Session', 'Left', FSplitLeftTab.Hint);
       Ini.WriteString('Session', 'Right', FSplitRightTab.Hint);
@@ -2271,7 +2382,8 @@ begin
       Ini.WriteBool('Session', 'SyncZoom', FSyncZoomEnabled);
       Ini.WriteBool('Session', 'ActiveRight', FSplitActiveRight);
     end;
-    if FTabs.ActivePage <> nil then
+    if (FTabs.ActivePage <> nil) and
+       not IsFreePDFTempAttachment(FTabs.ActivePage.Hint) then
       Ini.WriteString('PDFs', 'ActiveFile', FTabs.ActivePage.Hint);
   finally
     Ini.Free;
@@ -3059,6 +3171,136 @@ begin
   end;
 end;
 
+// Gemischte Schriftstaerken mit gemeinsamer Umbruch- und Trefferberechnung.
+function THelpShortcutLabel.LayoutText(APaint: Boolean; AMatchLine: PInteger): Integer;
+const
+  Pattern = '(?<![\p{L}\p{N}])(?:(?:Strg|Ctrl|Alt|Umschalt|Shift)\s*\+\s*)+(?:arrow keys|Pfeiltasten?|Klick|Click|Enter|F(?:1[0-2]|[1-9])|[A-Z])\b|\b(?:Page Up / Down|Page Up|Page Down|Bild hoch / runter|Bild hoch|Bild runter|Pos1 / Ende|Pos1|Esc|Enter|F(?:1[0-2]|[1-9])|Tab-Taste|Pfeiltasten?|arrow keys|Ctrl|Strg|Shift|Umschalt)\b|\b(?:Home(?= jumps)|End(?= jumps)|Ende(?= zum)|Tab(?= wechseln| to change))\b';
+var
+  Marks: TArray<Boolean>;
+  M: TMatch;
+  S, W, C: string;
+  I, J, K, X, Y, H, WW, CW: Integer;
+  procedure SetFace(AIndex: Integer);
+  begin
+    Canvas.Font.Assign(Font);
+    if Marks[AIndex] then Canvas.Font.Name := 'Segoe UI Semibold';
+  end;
+begin
+  if AMatchLine <> nil then AMatchLine^ := -1;
+  S := Caption;
+  SetLength(Marks, Length(S) + 1);
+  for M in TRegEx.Matches(S, Pattern, [roIgnoreCase]) do
+    for I := M.Index to M.Index + M.Length - 1 do Marks[I] := True;
+  Canvas.Font.Assign(Font);
+  H := Canvas.TextHeight('Ag');
+  Canvas.Font.Name := 'Segoe UI Semibold';
+  H := Max(H, Canvas.TextHeight('Ag'));
+  X := 0; Y := 0; I := 1;
+  Canvas.Brush.Style := bsClear;
+  while I <= Length(S) do
+  begin
+    if S[I] in [#13, #10] then
+    begin
+      if (S[I] = #13) and (I < Length(S)) and (S[I+1] = #10) then Inc(I);
+      X := 0; Inc(Y, H); Inc(I); Continue;
+    end;
+    J := I + 1;
+    if S[I] <> ' ' then
+      while (J <= Length(S)) and not (S[J] in [' ', #13, #10]) do Inc(J);
+    WW := 0;
+    for K := I to J - 1 do
+    begin
+      SetFace(K);
+      Inc(WW, Canvas.TextWidth(S[K]));
+    end;
+    if (X > 0) and (X + WW > Width) then
+    begin
+      X := 0; Inc(Y, H);
+    end;
+    if (X = 0) and (S[I] = ' ') then begin I := J; Continue; end;
+    for K := I to J - 1 do
+    begin
+      SetFace(K);
+      C := S[K]; CW := Canvas.TextWidth(C);
+      if (X > 0) and (X + CW > Width) then begin X := 0; Inc(Y, H); end;
+      if (AMatchLine <> nil) and (AMatchLine^ < 0) and
+         (K >= MatchStart) and (K < MatchStart + MatchLength) then
+        AMatchLine^ := Y + H div 2;
+      if APaint then
+      begin
+        if (K >= MatchStart) and (K < MatchStart + MatchLength) then
+        begin
+          Canvas.Brush.Color := RGB(255,235,90);
+          Canvas.Brush.Style := bsSolid;
+          Canvas.FillRect(Rect(X,Y,X+CW,Y+H));
+          Canvas.Brush.Style := bsClear;
+          Canvas.Font.Color := clBlack;
+        end;
+        Canvas.TextOut(X,Y,C);
+      end;
+      Inc(X,CW);
+    end;
+    I := J;
+  end;
+  Result := Y + H;
+end;
+
+procedure THelpShortcutLabel.Paint;
+begin
+  LayoutText(True);
+end;
+
+function HelpLabelHeight(L: TLabel): Integer;
+begin
+  if L is THelpShortcutLabel then
+    Result := THelpShortcutLabel(L).LayoutText(False)
+  else
+  begin
+    L.AutoSize := True;
+    Result := L.Height;
+    L.AutoSize := False;
+  end;
+end;
+
+// Ribbon-Namen und Beschreibungen gemeinsam mit haengendem Einzug anordnen.
+procedure LayoutHelpRibbonNames(Card: TPanel; TextWidth, Scale: Integer);
+var
+  I, Y, X, H, PrefixWidth: Integer;
+  L: TLabel;
+begin
+  X := MulDiv(18, Scale, 96);
+  Y := MulDiv(38, Scale, 96);
+  PrefixWidth := 0;
+  H := 0;
+  for I := 0 to Card.ControlCount - 1 do
+    if Card.Controls[I] is TLabel then
+    begin
+      L := TLabel(Card.Controls[I]);
+      case L.Tag of
+        101: begin
+          L.SetBounds(X, Y, TextWidth, L.Height);
+          H := HelpLabelHeight(L);
+          L.Height := H;
+          Inc(Y, H + MulDiv(12, Scale, 96));
+        end;
+        102: begin
+          L.AutoSize := True;
+          L.Left := X;
+          L.Top := Y;
+          PrefixWidth := L.Width + MulDiv(5, Scale, 96);
+          H := L.Height;
+        end;
+        103: begin
+          L.SetBounds(X + PrefixWidth, Y, Max(1, TextWidth - PrefixWidth), L.Height);
+          H := Max(H, HelpLabelHeight(L));
+          L.Height := H;
+          Inc(Y, H + MulDiv(12, Scale, 96));
+        end;
+      end;
+    end;
+  Card.Height := Y + MulDiv(6, Scale, 96);
+end;
+
 procedure TViewerHelpForm.ResizeHelpContents(Sender: TObject);
 var
   I, J, NewY, Margin, CardWidth, TextWidth, BodyHeight, CardHeight,
@@ -3109,6 +3351,11 @@ begin
           end;
         CardHeight := Card.Height;
       end
+      else if (Card.ControlCount > 1) and (Card.Controls[1] is TLabel) and
+        (Card.Controls[1].Tag = 101) then
+      begin
+        LayoutHelpRibbonNames(Card, TextWidth, Scale);
+      end
       else
       begin
         CardHeight := MulDiv(47, Scale, 96);
@@ -3119,11 +3366,9 @@ begin
             L.Width := TextWidth;
             if L.WordWrap then
             begin
-              L.AutoSize := True;
-              BodyHeight := Max(MulDiv(19, Scale, 96), L.Height);
-              L.AutoSize := False;
+              BodyHeight := Max(MulDiv(19, Scale, 96), HelpLabelHeight(L));
               L.Height := BodyHeight;
-              CardHeight := Max(CardHeight, L.Top + BodyHeight + MulDiv(8, Scale, 96));
+              CardHeight := Max(CardHeight, L.Top + BodyHeight + MulDiv(18, Scale, 96));
             end;
           end;
         Card.Height := CardHeight;
@@ -3165,17 +3410,30 @@ begin
 end;
 
 procedure TViewerHelpForm.FindNextHelp(Sender: TObject);
+begin
+  FindHelp(Sender, False);
+end;
+
+procedure TViewerHelpForm.FindHelp(Sender: TObject; Backward: Boolean);
 var
-  I, J, K, Count, MatchPos, TargetTop, CurrentTop, ScrollDelta: Integer;
+  I, J, K, Count, MatchPos, TargetTop, CurrentTop, ScrollDelta, MatchLine: Integer;
   L: TLabel;
   Matches, Positions: TList;
   S, LowerCaption: string;
   CF: TCharFormat2;
+  MatchPoint: TPoint;
+  MatchCharIndex: Integer;
 begin
   if (HelpScroll = nil) or (HelpSearch = nil) then Exit;
   // Die vorherige Markierung entfernen, auch wenn das Suchfeld geleert wird.
   if HelpHighlight <> nil then
     FreeAndNil(HelpHighlight);
+  if HelpShortcutHighlight <> nil then
+  begin
+    HelpShortcutHighlight.MatchLength := 0;
+    HelpShortcutHighlight.Invalidate;
+    HelpShortcutHighlight := nil;
+  end;
   S := Trim(HelpSearch.Text);
   if S = '' then
   begin
@@ -3214,15 +3472,39 @@ begin
       Exit;
     end;
     if Sender = HelpSearch then HelpSearchIndex := -1;
-    HelpSearchIndex := (HelpSearchIndex + 1) mod Count;
+    if Backward then
+    begin
+      if HelpSearchIndex <= 0 then HelpSearchIndex := Count - 1
+      else Dec(HelpSearchIndex);
+    end
+    else HelpSearchIndex := (HelpSearchIndex + 1) mod Count;
     L := TLabel(Matches[HelpSearchIndex]);
     MatchPos := NativeInt(Positions[HelpSearchIndex]);
 
     // Ein RichEdit liegt nur während der Suche über dem betreffenden Label.
     // Dadurch wird ausschließlich das gefundene Wort gelb markiert;
     // Layout und die übrigen Labels bleiben unverändert.
-    if HelpVirtualBar <> nil then
-      SetHelpPosition(Integer(TPanel(L.Parent).Tag) + L.Top - HelpScroll.ClientHeight div 3);
+    if L is THelpShortcutLabel then
+    begin
+      HelpShortcutHighlight := THelpShortcutLabel(L);
+      HelpShortcutHighlight.MatchStart := MatchPos;
+      HelpShortcutHighlight.MatchLength := Length(S);
+      // Die Trefferzeile mit demselben Umbruch wie beim Zeichnen ermitteln.
+      MatchLine := -1;
+      HelpShortcutHighlight.LayoutText(False, @MatchLine);
+      if HelpVirtualBar <> nil then
+        SetHelpPosition(Integer(TPanel(L.Parent).Tag) + L.Top +
+          Max(0, MatchLine) - HelpScroll.ClientHeight div 2)
+      else
+      begin
+        ScrollDelta := L.Parent.ClientToScreen(Point(0, L.Top + Max(0, MatchLine))).Y -
+          HelpScroll.ClientToScreen(Point(0, HelpScroll.ClientHeight div 2)).Y;
+        SetHelpPosition(EnsureRange(HelpScroll.VertScrollBar.Position + ScrollDelta,
+          0, Max(0, HelpScroll.VertScrollBar.Range - HelpScroll.ClientHeight)));
+      end;
+      HelpShortcutHighlight.Invalidate;
+      Exit;
+    end;
     HelpHighlight := TRichEdit.Create(Self);
     HelpHighlight.Parent := L.Parent;
     HelpHighlight.SetBounds(L.Left, L.Top, L.Width, L.Height);
@@ -3237,7 +3519,11 @@ begin
     HelpHighlight.PlainText := True;
     HelpHighlight.Text := L.Caption;
     HelpHighlight.HideSelection := False;
-    HelpHighlight.SelStart := MatchPos - 1;
+    // RichEdit counts CRLF as one character, unlike the label caption.
+    // Convert the prefix to native RichEdit character positions.
+    MatchCharIndex := Length(StringReplace(
+      Copy(L.Caption, 1, MatchPos - 1), #13#10, #13, [rfReplaceAll]));
+    HelpHighlight.SelStart := MatchCharIndex;
     HelpHighlight.SelLength := Length(S);
     FillChar(CF, SizeOf(CF), 0);
     CF.cbSize := SizeOf(CF);
@@ -3251,11 +3537,21 @@ begin
     // ScrollBox nicht stabil. Deshalb die tatsaechliche Bildschirmposition
     // des markierten Textfelds relativ zum sichtbaren ScrollBox-Bereich
     // bestimmen und nur um diese Differenz scrollen.
-    if HelpVirtualBar <> nil then Exit;
     HelpScroll.HandleNeeded;
     HelpHighlight.HandleNeeded;
-    CurrentTop := HelpHighlight.ClientToScreen(Point(0, 0)).Y;
-    TargetTop := HelpScroll.ClientToScreen(Point(0, HelpScroll.ClientHeight div 3)).Y;
+    // Die Mitte der tatsächlichen Trefferzeile statt des Textblockanfangs verwenden.
+    MatchPoint := Point(0, 0);
+    SendMessage(HelpHighlight.Handle, EM_POSFROMCHAR, WPARAM(@MatchPoint), MatchCharIndex);
+    L.Canvas.Font.Assign(L.Font);
+    MatchLine := Max(0, MatchPoint.Y) + L.Canvas.TextHeight('Ag') div 2;
+    if HelpVirtualBar <> nil then
+    begin
+      SetHelpPosition(Integer(TPanel(L.Parent).Tag) + L.Top + MatchLine -
+        HelpScroll.ClientHeight div 2);
+      Exit;
+    end;
+    CurrentTop := HelpHighlight.ClientToScreen(Point(0, MatchLine)).Y;
+    TargetTop := HelpScroll.ClientToScreen(Point(0, HelpScroll.ClientHeight div 2)).Y;
     ScrollDelta := CurrentTop - TargetTop;
     HelpScroll.VertScrollBar.Position := EnsureRange(
       HelpScroll.VertScrollBar.Position + ScrollDelta,
@@ -3269,9 +3565,10 @@ end;
 procedure TViewerHelpForm.HelpFormKeyDown(Sender: TObject;
   var Key: Word; Shift: TShiftState);
 begin
-  if (Key = VK_F3) and (Shift = []) and Assigned(HelpSearch) then
+  if (Key = VK_F3) and ((Shift = []) or (Shift = [ssShift])) and
+     Assigned(HelpSearch) then
   begin
-    FindNextHelp(nil);
+    FindHelp(nil, ssShift in Shift);
     Key := 0;
   end;
 end;
@@ -3343,7 +3640,25 @@ var
     Head, Body: TLabel;
     BodyHeight, CardHeight, ContentWidth: Integer;
     ContactHead, ContactLink: TLabel;
-    I: Integer;
+    I, P, Q: Integer;
+    Remaining, Paragraph: string;
+    procedure AddRibbonLabel(const AText: string; ATag: Integer);
+    var
+      R: TLabel;
+    begin
+      if ATag = 102 then R := TLabel.Create(D)
+      else R := THelpShortcutLabel.Create(D);
+      R.Parent := Card;
+      R.Tag := ATag;
+      R.AutoSize := False;
+      R.ShowAccelChar := False;
+      R.WordWrap := ATag <> 102;
+      R.Font.Name := 'Segoe UI';
+      if ATag = 102 then R.Font.Name := 'Segoe UI Semibold';
+      R.Font.Size := 10;
+      R.Font.Color := RGB(44, 55, 70);
+      R.Caption := AText;
+    end;
   begin
     if (ABody = '') and not (AAbout or AMergeHelp) then
       for I := 0 to TOCCount - 1 do
@@ -3385,7 +3700,33 @@ var
       Exit;
     end;
 
-    Body := TLabel.Create(D);
+    if SameText(ATitle, 'Ribbon-Registerkarten und Befehle') or
+       SameText(ATitle, 'Ribbon tabs and commands') then
+    begin
+      Remaining := ABody;
+      I := 0;
+      while Remaining <> '' do
+      begin
+        P := Pos(sLineBreak + sLineBreak, Remaining);
+        if P = 0 then P := Length(Remaining) + 1;
+        Paragraph := Copy(Remaining, 1, P - 1);
+        Delete(Remaining, 1, P - 1 + 2 * Length(sLineBreak));
+        Q := Pos(':', Paragraph);
+        if (I > 0) and (Q > 0) then
+        begin
+          AddRibbonLabel(Copy(Paragraph, 1, Q), 102);
+          AddRibbonLabel(Trim(Copy(Paragraph, Q + 1, MaxInt)), 103);
+        end
+        else AddRibbonLabel(Paragraph, 101);
+        Inc(I);
+      end;
+      LayoutHelpRibbonNames(Card, ContentWidth - Px(36), Scale);
+      Inc(Y, Card.Height + Px(7));
+      Exit;
+    end;
+
+    if AAbout or AMergeHelp then Body := TLabel.Create(D)
+    else Body := THelpShortcutLabel.Create(D);
     Body.Parent := Card;
     Body.AutoSize := False;
     Body.WordWrap := True;
@@ -3394,6 +3735,11 @@ var
     Body.Font.Size := 10;
     Body.Font.Color := RGB(44, 55, 70);
     Body.SetBounds(Px(18), Px(32), ContentWidth - Px(36), Px(30));
+    if not (AAbout or AMergeHelp) then
+    begin
+      Body.Font.Size := 10;
+      Body.Top := Px(38);
+    end;
     Body.Caption := ABody;
     if SameText(ABody, 'https://github.com/FreePDF64/FreePDF64ViewerPortable') then
     begin
@@ -3405,12 +3751,13 @@ var
       Body.OnClick := TViewerHelpForm(D).OpenProjectLink;
     end;
     // Zeilenumbruch anhand der bevorzugten Höhe des Labels berechnen.
-    Body.AutoSize := True;
     Body.Width := ContentWidth - Px(36);
-    BodyHeight := Max(Px(19), Body.Height);
-    Body.AutoSize := False;
+    BodyHeight := Max(Px(19), HelpLabelHeight(Body));
     Body.Height := BodyHeight;
-    CardHeight := Px(36) + BodyHeight + Px(8);
+    if not (AAbout or AMergeHelp) then
+      CardHeight := Body.Top + BodyHeight + Px(18)
+    else
+      CardHeight := Px(36) + BodyHeight + Px(8);
     if AAbout and (SameText(ATitle, 'Projektseite') or
        SameText(ATitle, 'Project page')) then
     begin
@@ -3577,6 +3924,7 @@ begin
         HelpVirtualBar.Parent := BodyPanel;
         HelpVirtualBar.Kind := sbVertical;
         HelpVirtualBar.Align := alRight;
+        HelpVirtualBar.Width := Px(21);
         HelpVirtualBar.OnChange := UpdateHelpViewport;
       end;
     Scroll := TScrollBox.Create(D);
@@ -3649,6 +3997,8 @@ begin
           'are provided in the accompanying PDFium subfolder (LICENSE file and licenses folder).' + sLineBreak +
           'PDFium: https://pdfium.googlesource.com/pdfium/' + sLineBreak +
           'V8: https://v8.dev/' + sLineBreak +
+          'qpdf – PDF processing and AES-256 encryption, Apache License 2.0.' + sLineBreak +
+          'qpdf: https://github.com/qpdf/qpdf' + sLineBreak +
           'FreePDF64-Viewer Portable is not an official PDFium, V8 or Google product.');
         AddSection('Tabler Icons – MIT License',
           'Copyright (c) 2020-2026 Paweł Kuna' + sLineBreak +
@@ -3679,6 +4029,8 @@ begin
           'Drittanbieter-Bibliotheken befinden sich im mitgelieferten Unterordner PDFium (Datei LICENSE und Ordner licenses).' + sLineBreak +
           'PDFium: https://pdfium.googlesource.com/pdfium/' + sLineBreak +
           'V8: https://v8.dev/' + sLineBreak +
+          'qpdf – PDF-Verarbeitung und AES-256-Verschlüsselung, Apache License 2.0.' + sLineBreak +
+          'qpdf: https://github.com/qpdf/qpdf' + sLineBreak +
           'FreePDF64-Viewer Portable ist kein offizielles Produkt von PDFium, V8 oder Google.');
         AddSection('Tabler Icons – MIT-Lizenz',
           'Copyright (c) 2020-2026 Paweł Kuna' + sLineBreak +
@@ -3718,176 +4070,166 @@ begin
       AddSection('Installation and startup',
         'Extract the complete ZIP edition to a writable folder and start the viewer executable.');
       AddSection('Ribbon commands and high-DPI icons',
-        'The VCL Ribbon organizes commands by task. Use the File tab for saving and '
-        + 'exporting PDFs, pages and embedded images. The Edit tab contains object editing, text, images, links, attachments and watermarks. '
-        + 'The Help tab contains theme selection, language settings and program information. '
-        + 'Ribbon icons use Tabler Icons SVG artwork rendered for high-DPI displays. '
-        + ''
-        + 'The image and PDF commands are integrated into the Ribbon.');
+        'The VCL Ribbon organizes commands by task. Use the File tab for saving and exporting PDFs, pages and embedded images. The Edit tab contains object editing, text, images, links, attachments and watermarks.' + sLineBreak + sLineBreak +
+        'The Help tab contains theme selection, language settings and program information. Ribbon icons use Tabler Icons SVG artwork rendered for high-DPI displays.' + sLineBreak + sLineBreak +
+        'The image and PDF commands are integrated into the Ribbon.');
       AddSection('Ribbon tabs and commands',
-        'The first PDF selects View. Image tools are shown only for image documents. ' +
-        'File: file actions (including Save PDF as...), Send (email), Export, document properties (Ctrl+D) and exit. Home: open, save, print, workspaces and search. View: zoom, layout, navigation, hand tool, tab previews, images and comparison. Annotations: highlighting, comments and drawing. Edit: PDF objects, undo/redo, text, images, links, attachments, watermarks and fonts. Fill: field navigation, required fields and signatures. Page: delete, rotate, extract and merge pages. Redaction: visual and permanent redaction. Measure: measurements. Options: themes, language, default zoom and startup settings. Help: updates and feature overview (F1).');
+        'The first PDF selects View. Image tools are shown only for image documents.' + sLineBreak + sLineBreak +
+        'File: file actions (including Save PDF as...), Export (including email), document properties (Ctrl+D) and exit.' + sLineBreak + sLineBreak +
+        'Home: open, save, print, workspaces and search.' + sLineBreak + sLineBreak +
+        'View: zoom, layout, navigation, hand tool, tab previews, images and comparison.' + sLineBreak + sLineBreak +
+        'Annotations: highlighting, comments and drawing.' + sLineBreak + sLineBreak +
+        'Edit: PDF objects, undo/redo, text, images, links, attachments, watermarks and fonts.' + sLineBreak + sLineBreak +
+        'Fill: field navigation, required fields and signatures.' + sLineBreak + sLineBreak +
+        'Page: delete, rotate, extract and merge pages.' + sLineBreak + sLineBreak +
+        'Redaction: visual and permanent redaction.' + sLineBreak + sLineBreak +
+        'Measure: measurements.' + sLineBreak + sLineBreak +
+        'Options: themes, language, default zoom and startup settings.' + sLineBreak + sLineBreak +
+        'Help: updates and feature overview (F1).');
       AddSection('3. Open and organize documents', '');
       AddSection('Open PDF files',
         'Use File → Open PDF…, Ctrl+O, or drag and drop. Each PDF opens in its own tab.');
       AddSection('Open image files',
-        'Open JPG, JPEG, PNG, BMP, TIF and TIFF files alongside PDFs. Each file appears in its own tab. '
-        + 'Opening an image selects the View ribbon tab. The Compare group is hidden for images and available for PDFs. Switching between image and PDF tabs does not require reopening the files.');
+        'Open JPG, JPEG, PNG, BMP, TIF and TIFF files alongside PDFs. Each file appears in its own tab. Opening an image selects the View ribbon tab. The Compare group is hidden for images and available for PDFs.' + sLineBreak + sLineBreak +
+        'Switching between image and PDF tabs does not require reopening the files.');
       AddSection('Recently opened PDFs on the start page',
-        'When no PDF is open, the scrollable start page shows the 15 most recently opened PDFs. '
-        + 'Entries are arranged in two columns, or one column in a narrow window. A thumbnail of the first page appears beside the file name and path. '
-        + 'Click an entry or thumbnail to open the PDF. Right-click an entry to remove it or open its folder. '
-        + 'Use Clear history to remove the whole list after confirmation and delete all cached start-page thumbnails. The history is stored in FreePDFViewer.ini; thumbnail BMP files are stored in the Thumbnails folder in the settings directory and are automatically deleted at startup if older than 30 days.');
+        'When no PDF is open, the scrollable start page shows the 15 most recently opened PDFs. Entries are arranged in two columns, or one column in a narrow window.' + sLineBreak + sLineBreak +
+        'A thumbnail of the first page appears beside the file name and path. Click an entry or thumbnail to open the PDF. Right-click an entry to remove it or open its folder.' + sLineBreak + sLineBreak +
+        'Use Clear history to remove the whole list after confirmation and delete all cached start-page thumbnails. The history is stored in FreePDFViewer.ini; thumbnail BMP files are stored in the Thumbnails folder in the settings directory and are automatically deleted at startup if older than 30 days.');
       AddSection('Reopen closed PDFs',
         'Right-click the empty start page. Recently closed documents are listed under Reopen closed PDFs. Unavailable entries are greyed out.');
       AddSection('Manage tabs',
         'Click × on a tab, use the middle mouse button, or press Ctrl+W to close a PDF. Unsaved changes trigger a confirmation. '
         + 'Drag a tab to reorder it; adjacent tabs slide aside. Release to apply the order or press Esc to cancel.');
       AddSection('Named PDF workspaces',
-        'Use Workspaces > Manage workspaces... to manage saved workspaces, or Workspaces > Save workspace... to save the current PDF collection. '
-        + 'The workspace button opens management with the left mouse button and saves a workspace with the right mouse button. '
-        + 'The management window is centered over the viewer and shows each workspace name, save date and PDF count. '
-        + 'Use the search field to filter workspaces by name. Click the Name, Saved date or Contained files column header to sort; click again to reverse the order. '
-        + 'The last selected sort column and direction are stored in FreePDFViewer.ini and restored the next time the window opens. '
-        + 'Use Ctrl+Click to select or deselect individual workspaces, Shift+Click to select a range, or Ctrl+A to select all displayed workspaces. '
-        + 'Use Show contents... to inspect the saved PDF file paths of a single workspace without opening it. '
-        + 'Double-click a workspace or press Enter to open it, or use Open to load all selected workspaces. '
-        + 'Restore workspace closes existing PDFs after checking for unsaved changes, then loads all selected workspaces. '
-        + 'You can rename one workspace at a time or delete multiple selected workspaces together after a confirmation. '
-        + 'Already open PDFs remain open when using Open, and duplicates are not opened again. Missing files are reported. '
-        + 'Workspaces are stored as local INI files in the workspace folder beside the EXE; the PDF files themselves are not modified. '
-        + 'Each workspace stores the PDFs in tab order, their page, zoom, scroll positions and thumbnail sidebar width, and the last active tab.');
+        'Use Workspaces > Manage workspaces... to manage saved workspaces, or Workspaces > Save workspace... to save the current PDF collection. The workspace button opens management with the left mouse button and saves a workspace with the right mouse button.' + sLineBreak + sLineBreak +
+        'The management window is centered over the viewer and shows each workspace name, save date and PDF count. Use the search field to filter workspaces by name.' + sLineBreak + sLineBreak +
+        'Click the Name, Saved date or Contained files column header to sort; click again to reverse the order. The last selected sort column and direction are stored in FreePDFViewer.ini and restored the next time the window opens.' + sLineBreak + sLineBreak +
+        'Use Ctrl+Click to select or deselect individual workspaces, Shift+Click to select a range, or Ctrl+A to select all displayed workspaces. Use Show contents... to inspect the saved PDF file paths of a single workspace without opening it.' + sLineBreak + sLineBreak +
+        'Double-click a workspace or press Enter to open it, or use Open to load all selected workspaces. Restore workspace closes existing PDFs after checking for unsaved changes, then loads all selected workspaces.' + sLineBreak + sLineBreak +
+        'You can rename one workspace at a time or delete multiple selected workspaces together after a confirmation. Already open PDFs remain open when using Open, and duplicates are not opened again.' + sLineBreak + sLineBreak +
+        'Missing files are reported. Workspaces are stored as local INI files in the workspace folder beside the EXE; the PDF files themselves are not modified.' + sLineBreak + sLineBreak +
+        'Each workspace stores the PDFs in tab order, their page, zoom, scroll positions and thumbnail sidebar width, and the last active tab.');
       AddSection('Restore last session',
-        'When closing the viewer, open documents and their view settings, including thumbnail sidebar widths, are saved locally. '
-        + 'At the next normal start, choose Yes to restore them or No (Esc) to show the start page. '
-        + 'Clear Always ask to remember Yes or No. Under Options > Session restoration, choose Ask again, Restore automatically or Open home page without asking. '
-        + 'Opening a file directly skips the prompt. Saved workspaces are unaffected.');
-      AddSection('Ribbon favorites', 'Right-click a ribbon button to add or remove a favorite or change its group. In Favorites > Manage, drag entries to reorder them and optionally select Favorites as the default ribbon. Favorites are stored locally. The Fit Page button and the complete zoom drop-down can also be added to Favorites by right-clicking. Zoom settings are automatically synchronized between the drop-downs in View and Favorites.');
+        'When closing the viewer, open documents and their view settings, including thumbnail sidebar widths, are saved locally. At the next normal start, choose Yes to restore them or No (Esc) to show the start page.' + sLineBreak + sLineBreak +
+        'When running from the FreePDF64 folder, explicitly authorised temporary ZIP previews (PDFs and images) are deleted after closing and are not restored. Ordinary files and standalone operation are unaffected.' + sLineBreak + sLineBreak +
+        'Clear Always ask to remember Yes or No. Under Options > Session restoration, choose Ask again, Restore automatically or Open home page without asking.' + sLineBreak + sLineBreak +
+        'Opening a file directly skips the prompt. Saved workspaces are unaffected.');
+      AddSection('Ribbon favorites',
+        'Right-click a ribbon button to add or remove a favorite or change its group. In Favorites > Manage, drag entries to reorder them and optionally select Favorites as the default ribbon.' + sLineBreak + sLineBreak +
+        'Favorites are stored locally. The Fit Page button and the complete zoom drop-down can also be added to Favorites by right-clicking. Zoom settings are automatically synchronized between the drop-downs in View and Favorites.');
       AddSection('4. Navigate documents', '');
       AddSection('Go to a page',
         'Use the page navigation controls on View or click a page thumbnail.');
       AddSection('Keyboard navigation',
         'Home jumps to the beginning of the PDF; End jumps to the end. Page Up and Page Down scroll smoothly by one viewport in continuous mode or switch to the previous or next page (spread in two-page view).');
       AddSection('Hand Tool and panning',
-        'Click Hand tool on the View tab to move a zoomed PDF page by dragging with the left mouse button. ' +
-        'The button is highlighted in orange while the Hand Tool is active. The pointer changes to a hand when the tool is active and to a closed hand while dragging. ' +
-        'Release the mouse button to stop panning. Alt + left mouse drag also pans the page without selecting Hand Tool. ' +
-        'Hold the middle mouse button (mouse wheel) and drag to pan horizontally or vertically, regardless of the selected tool. Release it to resume normal tool behavior. Choose another tool to turn off Hand Tool. In continuous view, mouse wheel scrolling uses the Windows scroll-line setting, DPI-scaled steps and smooth movement.');
+        'Click Hand tool on the View tab to move a zoomed PDF page by dragging with the left mouse button. The button is highlighted in orange while the Hand Tool is active.' + sLineBreak + sLineBreak +
+        'The pointer changes to a hand when the tool is active and to a closed hand while dragging. Release the mouse button to stop panning. Alt + left mouse drag also pans the page without selecting Hand Tool.' + sLineBreak + sLineBreak +
+        'Hold the middle mouse button (mouse wheel) and drag to pan horizontally or vertically, regardless of the selected tool. Release it to resume normal tool behavior.' + sLineBreak + sLineBreak +
+        'Choose another tool to turn off Hand Tool. In continuous view, mouse wheel scrolling uses the Windows scroll-line setting, DPI-scaled steps and smooth movement.');
       AddSection('Table of contents and loading',
         'Use Contents to display embedded PDF bookmarks. The first PDF page is prioritized; “Opening PDF…” disappears as soon as the first page has rendered. Visible toolbars are not unnecessarily redrawn while loading.');
-      AddSection('Personal bookmarks', 'Open View > Personal bookmarks and choose Add bookmark or Show bookmarks. The page and thumbnail context menus also offer both commands for the clicked page. Right-click the bookmark list to add, rename or delete a bookmark; single-click a bookmark to jump to its page. Drag bookmarks to reorder them, or use the context menu to sort by name or page, filter the list and delete multiple selected bookmarks. New bookmarks also restore the saved zoom and page-relative scroll position; bookmarks created for another page start at its top. Older bookmarks retain page-only navigation. One named bookmark per page is stored in Bookmarks.ini in the portable settings folder. The PDF remains unchanged.');
+      AddSection('Personal bookmarks',
+        'Open View > Personal bookmarks and choose Add bookmark or Show bookmarks. The page and thumbnail context menus also offer both commands for the clicked page.' + sLineBreak + sLineBreak +
+        'Right-click the bookmark list to add, rename or delete a bookmark; single-click a bookmark to jump to its page. Drag bookmarks to reorder them, or use the context menu to sort by name or page, filter the list and delete multiple selected bookmarks.' + sLineBreak + sLineBreak +
+        'New bookmarks also restore the saved zoom and page-relative scroll position; bookmarks created for another page start at its top. Older bookmarks retain page-only navigation.' + sLineBreak + sLineBreak +
+        'One named bookmark per page is stored in Bookmarks.ini in the portable settings folder. The PDF remains unchanged.');
       AddSection('5. Adjust the view', '');
       AddSection('Full screen',
         'Press F11 to toggle full screen. Esc exits full screen.');
       AddSection('Display and navigation',
         'Use the arrow buttons to change pages. Zoom in predefined steps or click 100 % for original size. '
-        + 'Fit page adjusts the current page to the viewport. Switch between one/two pages and continuous/page-by-page scrolling.');
+        + 'Fit page adjusts the current page to the viewport. Switch between one/two pages and continuous/page-by-page scrolling. The View ribbon and matching Favorites commands reflect the active PDF view; the layout buttons show the current mode and their hints describe the switch.');
       AddSection('Zoom levels and default zoom',
-        'The zoom drop-down and the plus/minus buttons use the same predefined levels: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800 and 1000 %. '
-        + 'Choose Page width, Page height, Fit page or a percentage to adjust the view. '
-        + 'Under Options > Default view > Default zoom, select the initial zoom for newly opened PDFs, including files opened from Windows Explorer. '
-        + 'Last zoom uses the last remembered zoom setting. The default zoom is saved locally in the INI file. '
-        + 'For oversized pages, zoom is limited to the supported rendering size. Restored workspaces and sessions retain their saved view settings.');
+        'The zoom drop-down and the plus/minus buttons use the same predefined levels: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800 and 1000 %.' + sLineBreak + sLineBreak +
+        'Choose Page width, Page height, Fit page or a percentage to adjust the view. Under Options > Default view > Default zoom, select the initial zoom for newly opened PDFs, including files opened from Windows Explorer.' + sLineBreak + sLineBreak +
+        'Last zoom uses the last remembered zoom setting. The default zoom is saved locally in the INI file. For oversized pages, zoom is limited to the supported rendering size.' + sLineBreak + sLineBreak +
+        'Restored workspaces and sessions retain their saved view settings.');
       AddSection('Split view and thumbnails',
-        'Select two PDF tabs with Ctrl+Click, then choose Split view to display them side by side. '
-        + 'Drag the divider to adjust the pane widths. Click inside a PDF or press Tab to change the active pane; '
-        + 'a blue border identifies it. Each pane has three small buttons at the top left: '
-        + 'close split view, search within that pane''s PDF, and show or hide its page thumbnails. '
-        + 'In normal view, the thumbnail state (on or off) is saved permanently in FreePDFViewer.ini and applies to all currently open and subsequently opened PDFs, including after restarting the viewer. Split view always starts without thumbnails; each pane can show or hide its thumbnails independently. Returning to normal view restores the saved setting. '
-        + 'The thumbnail button disappears when its sidebar is open and reappears when the sidebar is closed. '
-        + 'F3 finds the next match in the active pane; Shift+F3 finds the previous match. '
-        + 'Choose Split view again or use a split button to return to the single-pane view. '
-        + 'The split button is available when two tabs are selected or split view is active. '
-        + 'In split view, S toggles synchronized scrolling from the left PDF to the right PDF; '
-        + 'Z toggles synchronized zoom. Both functions can be switched on or off independently. '
-        + 'Split view is a comparison-only mode: editing, saving, printing and document properties are disabled in the ribbon. Page navigation and zoom act on the active pane.');
+        'Select two PDF tabs with Ctrl+Click, then choose Split view to display them side by side. Drag the divider to adjust the pane widths. Click inside a PDF or press Tab to change the active pane; a blue border identifies it.' + sLineBreak + sLineBreak +
+        'Each pane has three small buttons at the top left: close split view, search within that pane''s PDF, and show or hide its page thumbnails.' + sLineBreak + sLineBreak +
+        'In normal view, the thumbnail state (on or off) is saved permanently in FreePDFViewer.ini and applies to all currently open and subsequently opened PDFs, including after restarting the viewer.' + sLineBreak + sLineBreak +
+        'Split view always starts without thumbnails; each pane can show or hide its thumbnails independently. Returning to normal view restores the saved setting.' + sLineBreak + sLineBreak +
+        'The thumbnail button disappears when its sidebar is open and reappears when the sidebar is closed. F3 finds the next match in the active pane; Shift+F3 finds the previous match.' + sLineBreak + sLineBreak +
+        'Choose Split view again or use a split button to return to the single-pane view. The split button is available when two tabs are selected or split view is active.' + sLineBreak + sLineBreak +
+        'In split view, S toggles synchronized scrolling from the left PDF to the right PDF; Z toggles synchronized zoom. Both functions can be switched on or off independently.' + sLineBreak + sLineBreak +
+        'Split view is a comparison-only mode: editing, saving, printing and document properties are disabled in the ribbon. Page navigation and zoom act on the active pane.');
       AddSection('Image tools in the ribbon and zoom',
-        'Use the Images ribbon group to zoom in or out, show the image at 100%, fit the entire image to the viewing area, '
-        + 'or fit it to the available width. Fit to page centers the image in the viewing area. '
-        + 'Hold Ctrl and turn the mouse wheel to zoom; without Ctrl, the wheel scrolls normally.');
+        'Use the Images ribbon group to zoom in or out, show the image at 100%, fit the entire image to the viewing area, or fit it to the available width. Fit to page centers the image in the viewing area.' + sLineBreak + sLineBreak +
+        'Hold Ctrl and turn the mouse wheel to zoom; without Ctrl, the wheel scrolls normally.');
       AddSection('Multipage TIFF navigation',
-        'Open a multipage TIFF and use Previous TIFF / Next TIFF in the Images ribbon group to navigate its pages. '
-        + 'Zoom and rotation are available for TIFF pages. '
-        + 'Use Save as to export all pages as a new multipage TIFF, including individual page rotations. The original file is preserved.');
+        'Open a multipage TIFF and use Previous TIFF / Next TIFF in the Images ribbon group to navigate its pages. Zoom and rotation are available for TIFF pages.' + sLineBreak + sLineBreak +
+        'Use Save as to export all pages as a new multipage TIFF, including individual page rotations. The original file is preserved.');
       AddSection('6. Search documents', '');
       AddSection('Search features on Home',
         'Local text search (Ctrl+F) and global PDF search (Ctrl+Shift+F) are available on the Home tab. '
         + 'These commands are disabled when no PDF is open. F3 finds the next match in the current PDF.');
       AddSection('Search modes and highlights',
-        'Search open tabs (Ctrl+Shift+A) locates open PDF tabs by document name; it does not jump to a text match. '
-        + 'Search PDF (Ctrl+F) finds text in the current PDF; Search all PDFs (Ctrl+Shift+F) searches across all open PDFs. '
-        + 'Click inside the PDF page to clear temporary search highlights.');
+        'Search open tabs (Ctrl+Shift+A) locates open PDF tabs by document name; it does not jump to a text match. Search PDF (Ctrl+F) finds text in the current PDF; Search all PDFs (Ctrl+Shift+F) searches across all open PDFs.' + sLineBreak + sLineBreak +
+        'Click inside the PDF page to clear temporary search highlights.');
       AddSection('Search PDF and Search all PDFs',
-        'Search PDF searches the current PDF. Both search dialogs offer Match case and Whole words. The options are saved separately for each dialog and restored when the viewer is restarted. Only one search dialog can be open at a time. Press F3 for the next match and Shift+F3 for the previous one. Search all PDFs or press Ctrl+Shift+F to search all open PDF tabs. The button is available directly after opening PDFs from FreePDF64 without switching tabs. The search handler is also assigned to all tabs when PDFs are opened directly. A single click on a result displays the relevant PDF page and highlights the match. The global search window is hidden so the PDF can be viewed. Click Search all PDFs again to bring the search window back without starting a new search.');
+        'Search PDF searches the current PDF. Both search dialogs offer Match case and Whole words. The options are saved separately for each dialog and restored when the viewer is restarted.' + sLineBreak + sLineBreak +
+        'Only one search dialog can be open at a time. Press F3 for the next match and Shift+F3 for the previous one. Search all PDFs or press Ctrl+Shift+F to search all open PDF tabs.' + sLineBreak + sLineBreak +
+        'The button is available directly after opening PDFs from FreePDF64 without switching tabs. The search handler is also assigned to all tabs when PDFs are opened directly.' + sLineBreak + sLineBreak +
+        'A single click on a result displays the relevant PDF page and highlights the match. The global search window is hidden so the PDF can be viewed. Click Search all PDFs again to bring the search window back without starting a new search.');
       AddSection('Select and copy text with the mouse',
-        'Drag the left mouse button over PDF text to select it with a light-blue highlight and outline. ' +
-        'Double-click to select a word, then press Ctrl+C to copy the selection to the clipboard. ' +
-        'Alt + drag pans a zoomed page. The PDF file is not modified. ' +
-        'Scanned pages without a text layer cannot be selected this way.');
+        'Drag the left mouse button over PDF text to select it with a light-blue highlight and outline. Double-click to select a word, then press Ctrl+C to copy the selection to the clipboard.' + sLineBreak + sLineBreak +
+        'Alt + drag pans a zoomed page. The PDF file is not modified. Scanned pages without a text layer cannot be selected this way.');
       AddSection('7. Comments and highlights', '');
       AddSection('Highlight text and rectangular areas',
-        'In Edit mode, enable Highlight text and drag the left mouse button over the desired words or text passages. '
-        + 'For selections across multiple lines, the highlighted areas follow the selected text. '
-        + 'Hold Shift while dragging with the left mouse button to select a freely sized rectangular area, including image areas. '
-        + 'A blue outline shows the selected rectangle while dragging and disappears when the mouse button is released. '
-        + 'Choose the highlight color using Color.... Highlights are saved as PDF annotations; save changes with Save As.');
+        'In Edit mode, enable Highlight text and drag the left mouse button over the desired words or text passages. For selections across multiple lines, the highlighted areas follow the selected text.' + sLineBreak + sLineBreak +
+        'Hold Shift while dragging with the left mouse button to select a freely sized rectangular area, including image areas. A blue outline shows the selected rectangle while dragging and disappears when the mouse button is released.' + sLineBreak + sLineBreak +
+        'Choose the highlight color using Color.... Highlights are saved as PDF annotations; save changes with Save As.');
       AddSection('Text comments on PDF pages',
-        'Enable Add comment on the Annotations tab, click a position on the PDF page and enter your comment '
-        + 'in the multiline text field. A yellow speech-bubble icon marks the comment. '
-        + 'Move the mouse over the icon to display your comment, including line breaks. '
-        + 'Right-click the icon for Edit comment or Delete comment. '
-        + 'To move a comment, hold Ctrl, grab the yellow comment icon with the left mouse button and drag it. '
-        + 'The icon follows the mouse pointer immediately, with the pointer centered on the icon. '
-        + 'Release the mouse button to place the comment at its new position. '
-        + 'Comments are stored as PDF annotations when you save the PDF and can be '
-        + 'edited again after reopening, provided the document permissions allow it.');
+        'Enable Add comment on the Annotations tab, click a position on the PDF page and enter your comment in the multiline text field. A yellow speech-bubble icon marks the comment.' + sLineBreak + sLineBreak +
+        'Move the mouse over the icon to display your comment, including line breaks. Right-click the icon for Edit comment or Delete comment. To move a comment, hold Ctrl, grab the yellow comment icon with the left mouse button and drag it.' + sLineBreak + sLineBreak +
+        'The icon follows the mouse pointer immediately, with the pointer centered on the icon. Release the mouse button to place the comment at its new position.' + sLineBreak + sLineBreak +
+        'Comments are stored as PDF annotations when you save the PDF and can be edited again after reopening, provided the document permissions allow it.');
       AddSection('Comment overview',
         'Right-click a PDF page or a thumbnail and choose Manage comments to list all PDF notes with their page numbers. '
         + 'Double-click a comment to jump to its page. Edit and Delete use the existing PDF annotation functions.');
       AddSection('Undo and redo text and highlights',
-        'Use Undo and Redo on the Edit tab to undo or redo inserted text and highlights '
-        + 'in the order they were created. This does not apply to other drawings or page operations. '
-        + 'The editing history belongs to the open document and is reset when the document is closed or saved.');
+        'Use Undo and Redo on the Edit tab to undo or redo inserted text and highlights in the order they were created. This does not apply to other drawings or page operations.' + sLineBreak + sLineBreak +
+        'The editing history belongs to the open document and is reset when the document is closed or saved.');
       AddSection('8. Edit PDF pages', '');
       AddSection('Thumbnails and editing PDF pages',
-        'At high DPI the initial sidebar is more compact; saved workspace widths take precedence. ' +
-        'Click the thumbnail icon at the top left to open the PDF file’s thumbnail view. A normal left-click clears previous selections, selects only the clicked thumbnail and displays that page. Use Ctrl+Click to add or remove individual pages from the selection and Shift+Click to select a range. A blue border indicates the currently displayed page; a red border indicates a selected thumbnail. If the current page is also selected, both borders appear (blue outside, red inside). Press Esc to clear the thumbnail selection without closing the thumbnail view. Right-click to delete or rotate selected pages together, use Extract page(s)… to save them as a separate PDF, or choose Insert PDF before page… / Insert PDF after page… to insert all pages of another PDF at the selected position. The Page ribbon also provides Insert PDF before / after; without a thumbnail selection, the current page is used. ' +
-        'Use “Extract page...” in the PDF page context menu to save the clicked page as a separate PDF file. The thumbnail selection remains unchanged. '
-        + 'Drag a thumbnail with the left mouse button held down to change the PDF page order. Drag one or more selected thumbnails onto another loaded PDF tab to append pages. Choose Yes to copy, No to move, or Cancel. Save both documents after moving. Forms, JavaScript PDFs and pending edits are excluded. Page thumbnails automatically resize when you widen or narrow the left sidebar with the mouse. Save the modified PDF with Save As…. The original remains unchanged when extracting pages.');
+        'At high DPI the initial sidebar is more compact; saved workspace widths take precedence. Click the thumbnail icon at the top left to open the PDF file’s thumbnail view.' + sLineBreak + sLineBreak +
+        'A normal left-click clears previous selections, selects only the clicked thumbnail and displays that page. Use Ctrl+Click to add or remove individual pages from the selection and Shift+Click to select a range.' + sLineBreak + sLineBreak +
+        'A blue border indicates the currently displayed page; a red border indicates a selected thumbnail. If the current page is also selected, both borders appear (blue outside, red inside).' + sLineBreak + sLineBreak +
+        'Press Esc to clear the thumbnail selection without closing the thumbnail view. Right-click to delete or rotate selected pages together, use Extract page(s)… to save them as a separate PDF, or choose Insert PDF before page… / Insert PDF after page… to insert all pages of another PDF at the selected position.' + sLineBreak + sLineBreak +
+        'The Page ribbon also provides Insert PDF before / after; without a thumbnail selection, the current page is used. Use “Extract page...” in the PDF page context menu to save the clicked page as a separate PDF file.' + sLineBreak + sLineBreak +
+        'The thumbnail selection remains unchanged. Drag a thumbnail with the left mouse button held down to change the PDF page order. Drag one or more selected thumbnails onto another loaded PDF tab to append pages.' + sLineBreak + sLineBreak +
+        'Choose Yes to copy, No to move, or Cancel. Save both documents after moving. Forms, JavaScript PDFs and pending edits are excluded. Page thumbnails automatically resize when you widen or narrow the left sidebar with the mouse.' + sLineBreak + sLineBreak +
+        'Save the modified PDF with Save As…. The original remains unchanged when extracting pages.');
       AddSection('Fast rotation without a temporary PDF file',
         'Pages are rotated directly in the open PDFium document in memory. The original file is not overwritten immediately; changes become permanent only when saved.');
-      AddSection('Copy and move pages between PDF tabs', 'Select one or more thumbnails and drag them onto another PDF tab. Choose Copy or Move. Pages are appended in their original order. Moving requires confirmation; source pages are removed only after successful import. Save the modified documents. Safety checks may prevent transfers involving interactive forms, JavaScript or pending edits.');
+      AddSection('Copy and move pages between PDF tabs',
+        'Select one or more thumbnails and drag them onto another PDF tab. Choose Copy or Move. Pages are appended in their original order. Moving requires confirmation; source pages are removed only after successful import.' + sLineBreak + sLineBreak +
+        'Save the modified documents. Safety checks may prevent transfers involving interactive forms, JavaScript or pending edits.');
       AddSection('Merge PDF files and selected pages',
-        'Choose File > Merge PDFs... (below Extract PDF images...) to combine PDF files already open in tabs. '
-        + 'Tick the files to include and enter pages separately for each PDF: All, 3, 2-5, '
-        + '1, 4, 8 or 1-3, 7, 10-12. Select a row and use the arrow buttons to change '
-        + 'the PDF order; its page selection moves with it. Click the question-mark '
-        + 'button in the merge dialog for help. Save the result as a new PDF. '
-        + 'Original PDFs are not modified; unsaved changes in open tabs are not included.');
+        'Choose File > Merge PDFs... (below Extract PDF images...) to combine PDF files already open in tabs. Tick the files to include and enter pages separately for each PDF: All, 3, 2-5, 1, 4, 8 or 1-3, 7, 10-12.' + sLineBreak + sLineBreak +
+        'Select a row and use the arrow buttons to change the PDF order; its page selection moves with it. Click the question-mark button in the merge dialog for help.' + sLineBreak + sLineBreak +
+        'Save the result as a new PDF. Original PDFs are not modified; unsaved changes in open tabs are not included.');
       AddSection('9. Objects and watermarks', '');
       AddSection('Insert text into PDF pages',
-        'In Edit mode, enable Insert text and click the desired position on a PDF page. '
-        + 'Type in the input field displayed over the page. Hold Ctrl and drag with the left mouse button to move the input field; '
-        + 'drag its bottom-right resize handle to adjust its width and height. '
-        + 'Press Enter to insert the text or Esc to cancel. '
-        + 'Choose the font, font size, text color, bold, italic and underline in the ribbon for text and hyperlinks. The font list contains the installed Windows fonts in alphabetical order. '
-        + 'The text is inserted into the PDF page content; save changes with Save As.');
+        'In Edit mode, enable Insert text and click the desired position on a PDF page. Type in the input field displayed over the page. Hold Ctrl and drag with the left mouse button to move the input field; drag its bottom-right resize handle to adjust its width and height.' + sLineBreak + sLineBreak +
+        'Press Enter to insert the text or Esc to cancel. Choose the font, font size, text color, bold, italic and underline in the ribbon for text and hyperlinks.' + sLineBreak + sLineBreak +
+        'The font list contains the installed Windows fonts in alphabetical order. The text is inserted into the PDF page content; save changes with Save As.');
       AddSection('Insert images into PDF pages',
-        'Choose "Insert image..." from the Insert tools menu, the PDF page context menu or the PDF thumbnail context menu. '
-        + 'Select a PNG, JPEG, BMP or TIFF image (.tif/.tiff). For multi-page TIFF files, select the page to insert. A preview appears on the PDF page; click with the left mouse button to place it. '
-        + 'Drag with the left mouse button to move the placed image until saving. Drag a corner handle to resize it visually. '
-        + 'Press Esc to discard the preview. Saving embeds the placed image; no Enter confirmation is required. Use Undo and Redo before saving to undo or restore placement, movement and resizing. '
-        + 'Save the PDF and reopen it to check the result. The image is embedded in the PDF page content.');
+        'Choose "Insert image..." from the Insert tools menu, the PDF page context menu or the PDF thumbnail context menu. Select a PNG, JPEG, BMP or TIFF image (.tif/.tiff).' + sLineBreak + sLineBreak +
+        'For multi-page TIFF files, select the page to insert. A preview appears on the PDF page; click with the left mouse button to place it. Drag with the left mouse button to move the placed image until saving.' + sLineBreak + sLineBreak +
+        'Drag a corner handle to resize it visually. Press Esc to discard the preview. Saving embeds the placed image; no Enter confirmation is required. Use Undo and Redo before saving to undo or restore placement, movement and resizing.' + sLineBreak + sLineBreak +
+        'Save the PDF and reopen it to check the result. The image is embedded in the PDF page content.');
       AddSection('Edit existing PDF objects: move, resize and rotate',
-        'Choose Edit > Edit PDF objects to enable the object editing mode. '
-        + 'Click existing text, an image or a vector path to select it. '
-        + 'Drag the selected object to move it; drag the lower-right selection handle to resize it. '
-        + 'Use the rotation handle above the selection to rotate the object with live preview and angle display; hold Shift to snap to 15-degree increments. The cursor shows a fixed left-right arrow. '
-        + 'The selection frame stays visible after a transformation. Use arrow keys for 1-pixel steps or Shift+arrow keys for 10-pixel steps. '
-        + 'Press Esc once to exit object editing. Use Undo and Redo for object transformations, '
-        + 'then save the PDF and reopen it to verify the changes. '
-        + 'Complex drawings may contain multiple independent PDF objects.');
-      AddSection('Object placement and formatting', 'Move inserted text, images and hyperlinks before confirming with OK; Esc cancels pending placement. Text and hyperlinks share font, size, bold, italic and underline controls. Hyperlinks are blue; text color remains selectable for normal text.');
+        'Choose Edit > Edit PDF objects to enable the object editing mode. Click existing text, an image or a vector path to select it. Drag the selected object to move it; drag the lower-right selection handle to resize it.' + sLineBreak + sLineBreak +
+        'Use the rotation handle above the selection to rotate the object with live preview and angle display; hold Shift to snap to 15-degree increments. The cursor shows a fixed left-right arrow.' + sLineBreak + sLineBreak +
+        'The selection frame stays visible after a transformation. Use arrow keys for 1-pixel steps or Shift+arrow keys for 10-pixel steps. Press Esc once to exit object editing.' + sLineBreak + sLineBreak +
+        'Pages containing unsupported special objects (such as shadings) are blocked in object editing mode to protect page content. Document properties (Ctrl+D) report blocked pages separately. Selection is not a guarantee of successful editing.' + sLineBreak + sLineBreak +
+        'Use Undo and Redo for object transformations, then save the PDF and reopen it to verify the changes. Complex drawings may contain multiple independent PDF objects.');
+      AddSection('Object placement and formatting',
+        'Move inserted text, images and hyperlinks before confirming with OK; Esc cancels pending placement. Text and hyperlinks share font, size, bold, italic and underline controls.' + sLineBreak + sLineBreak +
+        'Hyperlinks are blue; text color remains selectable for normal text.');
       AddSection('Text watermarks',
         'Right-click in the PDF thumbnail pane and select Add text watermark. Enter the text, '
         + 'then choose font size, opacity, rotation angle and whether to apply it to the current page '
@@ -3900,31 +4242,25 @@ begin
         'are accessible. A watermark applied to all pages can be undone or restored as one action. ' +
         'Check the result before saving the PDF.');
       AddSection('Add and move hyperlinks',
-        'Choose Add hyperlink in the PDF thumbnail context menu, then drag a rectangle on the PDF page. '
-        + 'Enter the visible text and a web or email link target. The link appears blue and underlined. '
-        + 'Hover to see the link target and a hand cursor. Hold Ctrl and drag with the left mouse button '
-        + 'to move the hyperlink text, underline and clickable area together. Save the PDF to keep the changes. '
-        + 'These editing features are available for PDF files only, not images.');
+        'Choose Add hyperlink in the PDF thumbnail context menu, then drag a rectangle on the PDF page. Enter the visible text and a web or email link target. The link appears blue and underlined.' + sLineBreak + sLineBreak +
+        'Hover to see the link target and a hand cursor. Hold Ctrl and drag with the left mouse button to move the hyperlink text, underline and clickable area together.' + sLineBreak + sLineBreak +
+        'Save the PDF to keep the changes. These editing features are available for PDF files only, not images.');
       AddSection('Automatic HTTPS for hyperlinks',
-        'When adding a hyperlink, a web address without http:// or https:// automatically receives https://. '
-        + 'Existing http:// and https:// prefixes remain unchanged. Email addresses use mailto:. '
-        + 'For example, example.com becomes https://example.com.');
+        'When adding a hyperlink, a web address without http:// or https:// automatically receives https://. Existing http:// and https:// prefixes remain unchanged.' + sLineBreak + sLineBreak +
+        'Email addresses use mailto:. For example, example.com becomes https://example.com.');
       AddSection('Correct an invalid hyperlink target',
         'If a hyperlink address is invalid, the input dialog remains available for correction. ' +
         'The entered display text is retained and the link target can be edited.');
       AddSection('Manage hyperlinks',
-        'Right-click the PDF thumbnail pane and choose Manage hyperlinks to list URI links ' +
-        'with page number, display text and destination. Select a link to jump to its page, ' +
-        'change its destination or delete the clickable link annotation. When deleting a link, ' +
-        'the visible text remains. Save the PDF to preserve your changes.');
+        'Right-click the PDF thumbnail pane and choose Manage hyperlinks to list URI links with page number, display text and destination. Select a link to jump to its page, change its destination or delete the clickable link annotation.' + sLineBreak + sLineBreak +
+        'When deleting a link, the visible text remains. Save the PDF to preserve your changes.');
       AddSection('10. Forms and signatures', '');
       AddSection('Interactive PDF forms (AcroForm)',
-        'Fill in text fields and multiline notes directly in the PDF. Supported forms include checkboxes, radio buttons, drop-down lists and PDF list boxes. '
-        + 'Use Tab to move between editable fields. Hidden, invisible and non-viewable fields are skipped.');
+        'Fill in text fields and multiline notes directly in the PDF. Supported forms include checkboxes, radio buttons, drop-down lists and PDF list boxes. Use Tab to move between editable fields.' + sLineBreak + sLineBreak +
+        'Hidden, invisible and non-viewable fields are skipped.');
       AddSection('Form choices, required fields and Unicode',
-        'Select a single entry or multiple entries in supported list boxes (Ctrl for multiple selection). '
-        + 'Field labels and values may contain Unicode characters, including accented letters and German umlauts. '
-        + 'Required fields and read-only field properties are respected where supported by the PDF form.');
+        'Select a single entry or multiple entries in supported list boxes (Ctrl for multiple selection). Field labels and values may contain Unicode characters, including accented letters and German umlauts.' + sLineBreak + sLineBreak +
+        'Required fields and read-only field properties are respected where supported by the PDF form.');
       AddSection('Multiline form editing',
         'Press Enter or Shift+Enter to insert line breaks in multiline form fields. '
         + 'The editor uses a readable font size while typing.');
@@ -3932,14 +4268,11 @@ begin
         'Interactive form fields can be highlighted for easier identification. '
         + 'The temporary text editor scales with the PDF zoom level, including during active editing.');
       AddSection('JavaScript (V8) and automatic calculations',
-        'Supported AcroForm JavaScript actions can validate field entries and update calculated values, '
-        + 'including totals affected by checkboxes and radio buttons. Calculated results on other pages '
-        + 'are refreshed when displayed without having to save and reopen the PDF. '
-        + 'JavaScript compatibility depends on the form and the PDFium/V8 implementation.');
+        'Supported AcroForm JavaScript actions can validate field entries and update calculated values, including totals affected by checkboxes and radio buttons.' + sLineBreak + sLineBreak +
+        'Calculated results on other pages are refreshed when displayed without having to save and reopen the PDF. JavaScript compatibility depends on the form and the PDFium/V8 implementation.');
       AddSection('Static XFA forms',
-        'Supported static XFA forms can be edited using their interactive fields. When saving, '
-        + 'the corresponding XFA datasets are synchronized with the AcroForm field values where '
-        + 'the form structure allows it. Dynamic XFA and every possible XFA form are not guaranteed to work.');
+        'Supported static XFA forms can be edited using their interactive fields. When saving, the corresponding XFA datasets are synchronized with the AcroForm field values where the form structure allows it.' + sLineBreak + sLineBreak +
+        'Dynamic XFA and every possible XFA form are not guaranteed to work.');
       AddSection('Save completed PDF forms',
         'Save the completed PDF and reopen it to check the entered values and selections. '
         + 'Use Save As to preserve the original document when needed. Some forms may depend on PDF features not supported by this viewer.');
@@ -3948,88 +4281,72 @@ begin
         + 'Draw with the mouse, import a PNG file, or select a previously saved signature. '
         + 'The signature can be stored locally in the portable Signaturen folder as an unencrypted PNG.');
       AddSection('Place and adjust a signature',
-        'Choose the width in millimetres (5–200) using the number field or slider. '
-        + 'Click the slider track for 10 mm steps or use the arrow keys for 1 mm steps. '
-        + 'Before confirming, move the signature by dragging or with the arrow keys '
-        + '(Shift plus arrow keys moves 10 pixels); resize proportionally using the corner handles. '
-        + 'Press Enter to insert it into the PDF, or Esc to cancel. '
-        + 'The transparent background is retained; save the PDF to preserve the signature.');
+        'Choose the width in millimetres (5–200) using the number field or slider. Click the slider track for 10 mm steps or use the arrow keys for 1 mm steps.' + sLineBreak + sLineBreak +
+        'Before confirming, move the signature by dragging or with the arrow keys (Shift plus arrow keys moves 10 pixels); resize proportionally using the corner handles.' + sLineBreak + sLineBreak +
+        'Press Enter to insert it into the PDF, or Esc to cancel. The transparent background is retained; save the PDF to preserve the signature.');
       AddSection('Manage saved signatures',
         'Open Saved signatures to select, rename or delete local signatures. '
         + 'The thumbnail grid rearranges when the window is resized. '
         + 'Local PNG files are not encrypted and should be protected accordingly.');
       AddSection('11. Privacy and redaction', '');
       AddSection('Secure redaction: preview and finalization',
-        'Choose Mark for redaction on the Redaction tab and drag rectangles over the content to be removed. '
-        + 'These rectangles are only a preview: the underlying PDF content remains intact and searchable until finalization. '
-        + 'Use Undo and Redo to adjust pending rectangles, or Esc to discard them. '
-        + 'The orange Apply redaction button is located on the Redaction tab. '
-        + 'It is enabled once at least one redaction rectangle has been marked. '
-        + 'Click the button, review the confirmation and save the result as a new PDF file. '
-        + 'Affected pages are fully rasterized at 300 DPI with the black redactions applied permanently. '
-        + 'Text selection and text search are no longer available on those pages. Bookmarks are not retained. '
-        + 'The original PDF is not overwritten. Inspect the saved PDF before sharing it.');
+        'Choose Mark for redaction on the Redaction tab and drag rectangles over the content to be removed. These rectangles are only a preview: the underlying PDF content remains intact and searchable until finalization.' + sLineBreak + sLineBreak +
+        'Use Undo and Redo to adjust pending rectangles, or Esc to discard them. The orange Apply redaction button is located on the Redaction tab. It is enabled once at least one redaction rectangle has been marked.' + sLineBreak + sLineBreak +
+        'Click the button, review the confirmation and save the result as a new PDF file. Affected pages are fully rasterized at 300 DPI with the black redactions applied permanently.' + sLineBreak + sLineBreak +
+        'Text selection and text search are no longer available on those pages. Bookmarks are not retained. The original PDF is not overwritten. Inspect the saved PDF before sharing it.');
       AddSection('Redaction inspection report',
-        'With Edit and Redaction (Preview) active and at least one rectangle marked, press Ctrl+Shift+R to display the inspection report. '
-        + 'The report counts marked, analyzed and failed regions and intersecting page objects: text, images, paths/vectors and other objects. '
-        + 'It distinguishes fully contained from partially intersecting objects, lists partial counts by object type and reports objects with unknown bounds. '
-        + 'It also counts affected annotations, including comments/markup, form/signature widgets and other annotations, plus duplicate hits across rectangles. '
-        + 'The report is an analysis of the marked areas, not proof that content has already been removed. '
-        + 'If any region fails inspection, finalization is blocked and no output file is created.');
+        'With Edit and Redaction (Preview) active and at least one rectangle marked, press Ctrl+Shift+R to display the inspection report. The report counts marked, analyzed and failed regions and intersecting page objects: text, images, paths/vectors and other objects.' + sLineBreak + sLineBreak +
+        'It distinguishes fully contained from partially intersecting objects, lists partial counts by object type and reports objects with unknown bounds. It also counts affected annotations, including comments/markup, form/signature widgets and other annotations, plus duplicate hits across rectangles.' + sLineBreak + sLineBreak +
+        'The report is an analysis of the marked areas, not proof that content has already been removed. If any region fails inspection, finalization is blocked and no output file is created.');
       AddSection('Secure redaction: button and saved result',
-        'The Apply redaction button is on the Redaction tab. It is highlighted orange only while Redaction (Preview) is selected; '
-        + 'when another drawing tool is selected, the orange highlight disappears and the button is disabled. '
-        + 'The finalization command first checks all marked regions, asks for confirmation and opens a Save As dialog. '
-        + 'The original file cannot be selected as the output. Affected pages are rasterized at 300 DPI with the black regions applied; '
-        + 'the generated PDF is checked again. Review the output visually and verify that confidential content is no longer searchable or extractable before sharing. '
-        + 'The security check does not provide a complete forensic guarantee. An additional independent review is recommended for highly confidential documents.');
+        'The Apply redaction button is on the Redaction tab. It is highlighted orange only while Redaction (Preview) is selected; when another drawing tool is selected, the orange highlight disappears and the button is disabled.' + sLineBreak + sLineBreak +
+        'The finalization command first checks all marked regions, asks for confirmation and opens a Save As dialog. The original file cannot be selected as the output.' + sLineBreak + sLineBreak +
+        'Affected pages are rasterized at 300 DPI with the black regions applied; the generated PDF is checked again. Review the output visually and verify that confidential content is no longer searchable or extractable before sharing.' + sLineBreak + sLineBreak +
+        'The security check does not provide a complete forensic guarantee. An additional independent review is recommended for highly confidential documents.');
       AddSection('12. Manage documents', '');
       AddSection('Print',
         'Choose Home > Print for the active PDF.');
       AddSection('Editing and saving',
-        'Edit opens the annotation and drawing tools. Visual redaction draws black rectangles over text, but the underlying text is NOT removed and can still be extracted. Do not use this for secure redaction of confidential information. Save changes with Save As….');
+        'Edit opens the annotation and drawing tools. Visual redaction draws black rectangles over text, but the underlying text is NOT removed and can still be extracted.' + sLineBreak + sLineBreak +
+        'Do not use this for secure redaction of confidential information. Save changes with Save As….');
+      AddSection('Save encrypted PDF',
+        'File > Security > Save encrypted creates an AES-256 encrypted copy. The original remains unchanged. Set an optional user password and a required owner password. Choose printing, modifying, content copying, commenting, form filling and document assembly permissions. Accessibility remains allowed. Save pending changes first. Already encrypted source PDFs are not supported by this command. PDF permissions depend on reader enforcement.');
       AddSection('Save As and unsaved changes',
         'Save As suggests the source PDF folder. When closing modified PDFs, the confirmation lists '
         + 'the affected file names and offers Save all, Do not save or Cancel.');
       AddSection('Rotate, save and print images',
-        'Rotate images 90 degrees left or right using the Images ribbon group. A changed image is indicated by an orange Save button. '
-        + 'Zooming, scrolling and fitting do not mark an image as changed. '
-        + 'Use Save as to save a supported single-page image; cancelling keeps the change indicator. '
-        + 'Printing is available from the Images ribbon group.');
+        'Rotate images 90 degrees left or right using the Images ribbon group. A changed image is indicated by an orange Save button. Zooming, scrolling and fitting do not mark an image as changed.' + sLineBreak + sLineBreak +
+        'Use Save as to save a supported single-page image; cancelling keeps the change indicator. Printing is available from the Images ribbon group.');
       AddSection('Send PDF and image files by email',
-        'Choose Send by email under File > Send. The current file is preselected in the file dialog; use Ctrl or Shift to select multiple PDFs and images. On the start page, right-click a recent file to attach it directly. Save changes first. A compatible Simple MAPI email application is required; the message opens for editing and is not sent automatically.');
-      AddSection('PDF inspector', 'Document information, PDF object editing, Font overview, Page analysis and Image analysis are available via Ctrl+D. The font overview shows embedding status and recognizable embedded font program formats. Page analysis includes page formats and rotation. Image analysis lists nested images individually, with pixel dimensions, DPI and color space where available.');
+        'Choose Send by email under File > Export. The current file is preselected in the file dialog; use Ctrl or Shift to select multiple PDFs and images. On the start page, right-click a recent file to attach it directly.' + sLineBreak + sLineBreak +
+        'Save changes first. A compatible Simple MAPI email application is required; the message opens for editing and is not sent automatically.');
+      AddSection('PDF inspector',
+        'Document information, PDF object editing, Font overview, Page analysis and Image analysis are available via Ctrl+D. The font overview shows embedding status and recognizable embedded font program formats.' + sLineBreak + sLineBreak +
+        'Page analysis includes page formats and rotation. Image analysis lists nested images individually, with pixel dimensions, DPI and color space where available.');
       AddSection('Editing PDF metadata',
-        'Open Document Properties and choose Edit metadata. You can edit Title, Author, Subject, Keywords and Creator. '
-        + 'Select Save As and enter a destination filename. You can create a new PDF or confirm replacement of an existing destination PDF. '
-        + 'The viewer first writes a temporary PDF, checks the result with PDFium and only then publishes it. '
-        + 'If saving fails or you cancel the Save As dialog, your entries remain in the metadata editor. '
-        + 'The currently open source PDF cannot be overwritten directly; choose a different filename. '
-        + 'The writer supports selected classic, stream-based and hybrid cross-reference structures and selected XMP packets, including supported FlateDecode variants. '
-        + 'Some complex XMP structures, filters and PDF variants may still be rejected. '
-        + 'Encrypted and digitally signed PDFs are deliberately protected. '
-        + 'After saving, open the output PDF and check its document properties.');
+        'Open Document Properties and choose Edit metadata. You can edit Title, Author, Subject, Keywords and Creator. Select Save As and enter a destination filename.' + sLineBreak + sLineBreak +
+        'You can create a new PDF or confirm replacement of an existing destination PDF. The viewer first writes a temporary PDF, checks the result with PDFium and only then publishes it.' + sLineBreak + sLineBreak +
+        'If saving fails or you cancel the Save As dialog, your entries remain in the metadata editor. The currently open source PDF cannot be overwritten directly; choose a different filename.' + sLineBreak + sLineBreak +
+        'The writer supports selected classic, stream-based and hybrid cross-reference structures and selected XMP packets, including supported FlateDecode variants.' + sLineBreak + sLineBreak +
+        'Some complex XMP structures, filters and PDF variants may still be rejected. Encrypted and digitally signed PDFs are deliberately protected. After saving, open the output PDF and check its document properties.');
       AddSection('Font embedding', 'The font overview reports embedding status where supported by PDFium, including fonts in nested form objects. Embedded font program formats are identified where available; nested text, vector and image objects are counted separately.');
       AddSection('Attachments and document properties',
-        'PDF attachments are files embedded in a PDF, such as invoices, spreadsheets or supplementary documents. This lets related files be shared and archived together. A small asterisk (*) on the paperclip indicates that the currently displayed PDF contains embedded attachments. Without an asterisk, no embedded attachments have been detected. The tooltip always reads “Show PDF attachments” regardless of whether attachments are available. Click the paperclip to show or hide the attachment list and view or extract embedded files. The attachment window opens near the upper left edge of the document area. Document properties provide information about the PDF and its security settings.');
+        'PDF attachments are files embedded in a PDF, such as invoices, spreadsheets or supplementary documents. This lets related files be shared and archived together.' + sLineBreak + sLineBreak +
+        'A small asterisk (*) on the paperclip indicates that the currently displayed PDF contains embedded attachments. Without an asterisk, no embedded attachments have been detected.' + sLineBreak + sLineBreak +
+        'The tooltip always reads “Show PDF attachments” regardless of whether attachments are available. Click the paperclip to show or hide the attachment list and view or extract embedded files.' + sLineBreak + sLineBreak +
+        'The attachment window opens near the upper left edge of the document area. Document properties provide information about the PDF and its security settings.');
       AddSection('13. Tools and export', '');
       AddSection('Visual comparison of two PDFs',
-        'Select two open PDF tabs and choose "Visually compare PDFs..." from the split-view menu. '
-        + 'A separate comparison window displays both pages side by side with a centered divider. '
-        + 'Differences are highlighted in color. Use Previous and Next to navigate between difference regions; '
-        + 'Show marks and Hide marks toggle the colored outlines without hiding either PDF. '
-        + 'Page navigation changes the compared page pair. The comparison runs in the background, '
-        + 'shows progress and can be cancelled. Small text changes are detected while minor rendering '
-        + 'and anti-aliasing variations are filtered to reduce false highlights. '
-        + 'The comparison window remembers its last size. Both original PDF files remain unchanged.');
+        'Select two open PDF tabs and choose "Visually compare PDFs..." from the split-view menu. A separate comparison window displays both pages side by side with a centered divider.' + sLineBreak + sLineBreak +
+        'Differences are highlighted in color. Use Previous and Next to navigate between difference regions; Show marks and Hide marks toggle the colored outlines without hiding either PDF.' + sLineBreak + sLineBreak +
+        'Page navigation changes the compared page pair. The comparison runs in the background, shows progress and can be cancelled. Small text changes are detected while minor rendering and anti-aliasing variations are filtered to reduce false highlights.' + sLineBreak + sLineBreak +
+        'The comparison window remembers its last size. Both original PDF files remain unchanged.');
       AddSection('Active editing and measurement tools',
         'When an editing or measurement tool is active, its toolbar button is shown in bold with an orange accent. '
         + 'The highlighting disappears when the tool is deactivated or another tool takes over.');
       AddSection('Measure rectangles on PDF pages',
-        'Choose Measure on the Tools tab. '
-        + 'Drag a rectangle on a PDF page with the left mouse button. '
-        + 'Its width is displayed above the rectangle and its height beside the left edge. '
-        + 'You can create multiple measurement rectangles on a document. Press Esc to exit measurement mode.');
+        'Choose Measure on the Tools tab. Drag a rectangle on a PDF page with the left mouse button. Its width is displayed above the rectangle and its height beside the left edge.' + sLineBreak + sLineBreak +
+        'You can create multiple measurement rectangles on a document. Press Esc to exit measurement mode.');
       AddSection('Measurement units and drawing scale',
         'Select millimetres (mm), centimetres (cm) or inches (in) on the Tools tab. '
         + 'Use Drawing scale to enter a ratio such as 1:1 or 1:50. '
@@ -4040,70 +4357,73 @@ begin
         + 'When the Tools toolbar is hidden, measurement overlays are hidden temporarily; '
         + 'select Measure again to display them.');
       AddSection('Measurement report and CSV export',
-        'Open Measurement report from the Measure drop-down. '
-        + 'The report lists the page, measurement number, width, height, unit and scale. '
-        + 'Use Copy report to copy the table or Save as CSV to export it. '
-        + 'Close returns to the PDF without changing the measurements.');
+        'Open Measurement report from the Measure drop-down. The report lists the page, measurement number, width, height, unit and scale. Use Copy report to copy the table or Save as CSV to export it.' + sLineBreak + sLineBreak +
+        'Close returns to the PDF without changing the measurements.');
       AddSection('Save measurements and manage comments',
-        'Save the PDF with Save As to retain measurement rectangles and their dimensions '
-        + 'as PDF annotations. Saved measurements can also be displayed in compatible '
-        + 'PDF readers such as Adobe Reader. After reopening the PDF, '
-        + 'choose Manage comments to find the saved measurements; '
-        + 'double-click an entry to jump to its page.');
+        'Save the PDF with Save As to retain measurement rectangles and their dimensions as PDF annotations. Saved measurements can also be displayed in compatible PDF readers such as Adobe Reader.' + sLineBreak + sLineBreak +
+        'After reopening the PDF, choose Manage comments to find the saved measurements; double-click an entry to jump to its page.');
       AddSection('Export PDF pages as images',
-        'On the File tab, in the Export group, select Export pages as images... '
-        + 'Choose PNG, JPEG or TIFF, the current page, all pages or a page range, '
-        + 'and 150, 300 or 600 DPI. Each page is exported as a separate image. '
-        + 'Ctrl+S opens the regular PDF Save As dialog.');
+        'On the File tab, in the Export group, select Export pages as images... Choose PNG, JPEG or TIFF, the current page, all pages or a page range, and 150, 300 or 600 DPI.' + sLineBreak + sLineBreak +
+        'Each page is exported as a separate image. Ctrl+S opens the regular PDF Save As dialog.');
       AddSection('Export PDF pages as text',
-        'On the File tab, in the Export group, select Export pages as text... The viewer extracts the available PDF text '
-        + 'into a UTF-8 .txt file and suggests the folder of the current PDF. The completion dialog can be closed with Esc. '
-        + 'Scanned pages without a text layer require OCR, which is not part of this export.');
+        'On the File tab, in the Export group, select Export pages as text... The viewer extracts the available PDF text into a UTF-8 .txt file and suggests the folder of the current PDF.' + sLineBreak + sLineBreak +
+        'The completion dialog can be closed with Esc. Scanned pages without a text layer require OCR, which is not part of this export.');
       AddSection('Extract embedded PDF images',
-        'Choose “Extract PDF images...” to list image objects embedded in the PDF, including their page number, image number, pixel dimensions and original JPEG information when available. '
-        + 'Select an image to see its preview; use Ctrl for multiple selection or the Select all and Clear selection buttons. '
-        + 'Export selected image objects as original data where supported (JPEG, otherwise PNG), or convert them to PNG, JPEG or TIFF. '
-        + 'The Entire page (PNG/JPEG/TIFF) options render complete PDF pages, including all visible content, rather than extracting only individual embedded image objects. '
-        + 'Some PDFs store one visible picture as multiple horizontal image strips. The preview may display the complete assembled page, while individual-image export still saves the separate strips. '
-        + 'Choose Entire page to save the complete appearance. The dialog remembers its window size in FreePDFViewer.ini and closes with Esc.');
+        'Choose “Extract PDF images...” to list image objects embedded in the PDF, including their page number, image number, pixel dimensions and original JPEG information when available.' + sLineBreak + sLineBreak +
+        'Select an image to see its preview; use Ctrl for multiple selection or the Select all and Clear selection buttons. Export selected image objects as original data where supported (JPEG, otherwise PNG), or convert them to PNG, JPEG or TIFF.' + sLineBreak + sLineBreak +
+        'The Entire page (PNG/JPEG/TIFF) options render complete PDF pages, including all visible content, rather than extracting only individual embedded image objects.' + sLineBreak + sLineBreak +
+        'Some PDFs store one visible picture as multiple horizontal image strips. The preview may display the complete assembled page, while individual-image export still saves the separate strips.' + sLineBreak + sLineBreak +
+        'Choose Entire page to save the complete appearance. The dialog remembers its window size in FreePDFViewer.ini and closes with Esc.');
       AddSection('Export document properties', 'Export any selection of the five inspector views as PDF, UTF-8 text or CSV without changing the original document. PDF and text reports use aligned property and value columns, section headings and wrapped values.');
       AddSection('14. Settings', '');
       AddSection('Language and default view',
         'Use the Options tab for language, theme and default view.');
       AddSection('Select a theme',
-        'Five themes are available: Standard, Modern Light, Classic Gray, Classic Blue and '
-        + 'Ice Gray. The VCL Ribbon is color-matched to the selected '
-        + 'theme as far as the selected design permits. The File button and some surfaces '
-        + 'retain their native Windows appearance. Choose a theme from the Theme drop-down on the Options tab.');
+        'Five themes are available: Standard, Modern Light, Classic Gray, Classic Blue and Ice Gray. The VCL Ribbon is color-matched to the selected theme as far as the selected design permits.' + sLineBreak + sLineBreak +
+        'The File button and some surfaces retain their native Windows appearance. Choose a theme from the Theme drop-down on the Options tab.');
       AddSection('Default layout',
-        'Under Options, choose Automatic, Single-page view, Two-page view, Page by page or Continuous. Automatic uses the PDF page layout when available; otherwise single-page continuous view is used. The setting is saved in the INI file. Restored workspaces and sessions take precedence.');
+        'Under Options > Default view, choose the default layout (Automatic, Single page or Two-page view) and default page display (Automatic, Continuous or Single page scrolling) independently. For example, choose Two-page view and Single page scrolling for page-by-page spreads. Automatic uses the corresponding PDF layout setting; if absent, single-page continuous view is used.' + sLineBreak + sLineBreak +
+        'The setting is saved in the INI file. Restored workspaces and sessions take precedence.');
       if not RunningAlongsideFreePDF64 then
       AddSection('Options: standalone viewer',
-          'On the File ribbon tab, the Options group is located next to the File group. '
-          + 'Start with Windows launches the viewer when the current Windows user signs in; a check mark indicates the current state. '
-          + 'Start minimized starts the viewer minimized when no PDF is opened. If Minimize to notification area on close is also enabled, it starts in the Windows notification area. '
-          + 'The minimized-start setting is stored in FreePDFViewer.ini. If you move the portable EXE, configure the Windows startup path again. '
-          + 'Associate PDFs... opens the Windows PDF file-association setup. Windows 10/11 require you to confirm the default PDF app yourself.');
+        'On the File ribbon tab, the Options group is located next to the File group. Start with Windows launches the viewer when the current Windows user signs in; a check mark indicates the current state.' + sLineBreak + sLineBreak +
+        'Start minimized starts the viewer minimized when no PDF is opened. If Minimize to notification area on close is also enabled, it starts in the Windows notification area.' + sLineBreak + sLineBreak +
+        'The minimized-start setting is stored in FreePDFViewer.ini. If you move the portable EXE, configure the Windows startup path again. Associate PDFs... opens the Windows PDF file-association setup.' + sLineBreak + sLineBreak +
+        'Windows 10/11 require you to confirm the default PDF app yourself.');
       AddSection('Options: notification area',
-        'Minimize to notification area on close is available both in standalone mode and when the viewer runs from the FreePDF64 folder. '
-        + 'When enabled, closing the window minimizes the viewer to the Windows notification area instead of exiting. '
-        + 'The ZIP edition stores settings beside the EXE. The setting is saved in FreePDFViewer.ini in the settings directory. File > Exit closes the viewer; unsaved changes may still trigger a save prompt.');
+        'Minimize to notification area on close is available both in standalone mode and when the viewer runs from the FreePDF64 folder. When enabled, closing the window minimizes the viewer to the Windows notification area instead of exiting.' + sLineBreak + sLineBreak +
+        'The ZIP edition stores settings beside the EXE. The setting is saved in FreePDFViewer.ini in the settings directory. File > Exit closes the viewer; unsaved changes may still trigger a save prompt.');
       AddSection('4K and high-DPI dialogs',
         'Global PDF search and saved workspace management use DPI-aware spacing, line heights and buttons. '
         + 'Workspace dialogs for saving, renaming, deleting and displaying messages also scale their window sizes and wrap text.');
       AddSection('15. Keyboard shortcuts', '');
       AddSection('Files and search',
-        'Ctrl+O: Open; Ctrl+S: Save; Ctrl+W: Close tab; Ctrl+D: Document properties; Ctrl+F: Search PDF; Ctrl+Shift+F: Search all PDFs; Ctrl+Shift+A: Search open tabs; F3 / Shift+F3: Next / previous match; Ctrl+C: Copy selected text.');
+        'Ctrl+O: Open' + sLineBreak +
+        'Ctrl+S: Save' + sLineBreak +
+        'Ctrl+W: Close tab' + sLineBreak +
+        'Ctrl+D: Document properties' + sLineBreak +
+        'Ctrl+F: Search PDF' + sLineBreak +
+        'Ctrl+Shift+F: Search all PDFs' + sLineBreak +
+        'Ctrl+Shift+A: Search open tabs' + sLineBreak +
+        'F3 / Shift+F3: Next / previous match' + sLineBreak +
+        'Ctrl+C: Copy selected text.');
       AddSection('Navigation, forms and help',
-        'Home / End: Start / end of document; Page Up / Down: Scroll or change pages; F11: Full screen; F7: Required fields report; F8 / Shift+F8: Next / previous form field; F1: Feature overview; Alt+F4: Close window. Esc exits a tool, dialog or active tab depending on context.');
+        'Home / End: Start / end of document' + sLineBreak +
+        'Page Up / Down: Scroll or change pages' + sLineBreak +
+        'F11: Full screen' + sLineBreak +
+        'F7: Required fields report' + sLineBreak +
+        'F8 / Shift+F8: Next / previous form field' + sLineBreak +
+        'F1: Feature overview' + sLineBreak +
+        'Alt+F4: Close window.' + sLineBreak +
+        'Esc exits a tool, dialog or active tab depending on context.');
       AddSection('16. Troubleshooting and support', '');
       AddSection('Frequently asked questions',
-        'Cannot find text? Scanned pages without a text layer require OCR. Missing edits? Save the edited document. Incomplete workspace? Check that the saved file paths still exist.');
+        'Cannot find text? Scanned pages without a text layer require OCR.' + sLineBreak + sLineBreak +
+        'Missing edits? Save the edited document.' + sLineBreak + sLineBreak +
+        'Incomplete workspace? Check that the saved file paths still exist.');
       AddSection('Error logging',
-        'The viewer automatically records handled program errors in FreePDF_Error.log beside the EXE. ' +
-        'Each entry contains the date and time, thread ID, error context, exception type and message. ' +
-        'The error message is still displayed in the viewer. The EXE folder must be writable for the log to be saved. ' +
-        'This error log is separate from FreePDF64ViewerLog.txt, which records attachment-management actions.');
+        'The viewer automatically records handled program errors in FreePDF_Error.log beside the EXE. Each entry contains the date and time, thread ID, error context, exception type and message.' + sLineBreak + sLineBreak +
+        'The error message is still displayed in the viewer. The EXE folder must be writable for the log to be saved. This error log is separate from FreePDF64ViewerLog.txt, which records attachment-management actions.');
       AddSection('Log file',
         'The viewer logs attachment-management actions in FreePDF64ViewerLog.txt. The file is stored beside the EXE and is created or appended as needed. The folder must be writable.');
       AddSection('Project page and more information',
@@ -4112,12 +4432,8 @@ begin
       AddSection('Glossary and version information',
         'AcroForm: interactive PDF form fields. DPI: dots per inch. Workspace: saved document collection with view settings. Find the current version under Help > About and release information on the project page.');
       AddSection('Tabler Icons: license and redistribution',
-        'The Ribbon icon artwork is from Tabler Icons by Paweł Kuna and contributors, '
-        + 'distributed under the MIT License. The complete original license text is '
-        + 'included in TablerIcons/LICENSE.txt and must accompany redistributed copies '
-        + 'that include these icons. The project itself remains licensed under GNU GPL v3. '
-        + 'See Help → About for third-party notices and the official project link: '
-        + 'https://github.com/tabler/tabler-icons');
+        'The Ribbon icon artwork is from Tabler Icons by Paweł Kuna and contributors, distributed under the MIT License. The complete original license text is included in TablerIcons/LICENSE.txt and must accompany redistributed copies that include these icons.' + sLineBreak + sLineBreak +
+        'The project itself remains licensed under GNU GPL v3. See Help → About for third-party notices and the official project link: https://github.com/tabler/tabler-icons');
     end
     else
     begin
@@ -4146,250 +4462,216 @@ begin
       AddSection('Installation und Programmstart',
         'Entpacken Sie die ZIP-Ausgabe vollständig in einen beschreibbaren Ordner und starten Sie die Viewer-EXE.');
       AddSection('Ribbon-Befehle und hochauflösende Symbole',
-        'Das VCL-Ribbon ordnet die Befehle nach Aufgaben. Unter Datei finden Sie '
-        + 'das Speichern und den Export von PDFs, Seiten und eingebetteten Bildern. '
-        + 'Unter Bearbeiten finden Sie Objektbearbeitung, Text, Bilder, Hyperlinks, Anlagen und Wasserzeichen. Unter Hilfe stehen '
-        + 'Design, Sprache und Programminformationen zur Verfügung. '
-        + 'Die Ribbon-Symbole basieren auf originalen Tabler-SVGs und sind für hohe '
-        + 'Bildschirmauflösungen aufbereitet. PDF- und Bildwerkzeuge sind im Ribbon integriert.');
+        'Das VCL-Ribbon ordnet die Befehle nach Aufgaben. Unter Datei finden Sie das Speichern und den Export von PDFs, Seiten und eingebetteten Bildern. Unter Bearbeiten finden Sie Objektbearbeitung, Text, Bilder, Hyperlinks, Anlagen und Wasserzeichen.' + sLineBreak + sLineBreak +
+        'Unter Hilfe stehen Design, Sprache und Programminformationen zur Verfügung. Die Ribbon-Symbole basieren auf originalen Tabler-SVGs und sind für hohe Bildschirmauflösungen aufbereitet.' + sLineBreak + sLineBreak +
+        'PDF- und Bildwerkzeuge sind im Ribbon integriert.');
       AddSection('Ribbon-Registerkarten und Befehle',
-        'Beim Öffnen der ersten PDF wird Ansicht gewählt. Bildwerkzeuge erscheinen ausschließlich bei Bilddateien. ' +
-        'Datei: Dateifunktionen (einschließlich PDF speichern unter...), Senden (E-Mail), Export, Dokumenteigenschaften (Strg+D) und Beenden. Start: Öffnen, Speichern, Drucken, Arbeitsbereiche und Suche. Ansicht: Zoom, Layout, Navigation, Handwerkzeug, Registerkartenvorschau, Bilder und Vergleich. Anmerkungen: Hervorhebungen, Kommentare und Zeichnen. Bearbeiten: PDF-Objekte, Rückgängig/Wiederholen, Text, Bilder, Hyperlinks, Anlagen, Wasserzeichen und Schrift. Ausfüllen: Feldnavigation, Pflichtfelder und Unterschriften. Seite: Löschen, Drehen, Extrahieren und Zusammenführen. Schwärzung: optische und endgültige Schwärzung. Messen: Messung. Optionen: Designs, Sprache, Standardlayout, Standardvergrößerung und Startoptionen. Hilfe: Updates und Funktionsübersicht (F1).');
+        'Beim Öffnen der ersten PDF wird Ansicht gewählt. Bildwerkzeuge erscheinen ausschließlich bei Bilddateien.' + sLineBreak + sLineBreak +
+        'Datei: Dateifunktionen (einschließlich PDF speichern unter...), Export (einschließlich E-Mail), Dokumenteigenschaften (Strg+D) und Beenden.' + sLineBreak + sLineBreak +
+        'Start: Öffnen, Speichern, Drucken, Arbeitsbereiche und Suche.' + sLineBreak + sLineBreak +
+        'Ansicht: Zoom, Layout, Navigation, Handwerkzeug, Registerkartenvorschau, Bilder und Vergleich.' + sLineBreak + sLineBreak +
+        'Anmerkungen: Hervorhebungen, Kommentare und Zeichnen.' + sLineBreak + sLineBreak +
+        'Bearbeiten: PDF-Objekte, Rückgängig/Wiederholen, Text, Bilder, Hyperlinks, Anlagen, Wasserzeichen und Schrift.' + sLineBreak + sLineBreak +
+        'Ausfüllen: Feldnavigation, Pflichtfelder und Unterschriften.' + sLineBreak + sLineBreak +
+        'Seite: Löschen, Drehen, Extrahieren und Zusammenführen.' + sLineBreak + sLineBreak +
+        'Schwärzung: optische und endgültige Schwärzung.' + sLineBreak + sLineBreak +
+        'Messen: Messung.' + sLineBreak + sLineBreak +
+        'Optionen: Designs, Sprache, Standardlayout, Standardvergrößerung und Startoptionen.' + sLineBreak + sLineBreak +
+        'Hilfe: Updates und Funktionsübersicht (F1).');
       AddSection('3. Dokumente öffnen und organisieren', '');
       AddSection('PDF-Dateien öffnen',
-        'Über „Datei → PDF öffnen …“, Strg+O oder per Drag&Drop. Mehrere PDFs werden in eigenen Tabs geöffnet.');
+        'Über „Datei → PDF öffnen …“, Strg+O oder per Drag&Drop. Mehrere PDFs werden in eigenen Tabs geöffnet.' + sLineBreak + sLineBreak +
+        'Beim Start aus dem FreePDF64-Programmordner werden ausdrücklich freigegebene temporäre ZIP-Vorschauen (PDFs und Bilder) nach dem Schließen gelöscht und nicht wiederhergestellt. Normale Dateien und der Standalone-Betrieb bleiben unberührt.');
       AddSection('Bilddateien öffnen',
-        'JPG-, JPEG-, PNG-, BMP-, TIF- und TIFF-Dateien können zusammen mit PDFs geöffnet werden. '
-        + 'Jede Datei erhält eine eigene Registerkarte. Beim Wechsel zwischen Bild- und PDF-Registerkarten '
-        + 'müssen die Dateien nicht erneut geöffnet werden. Beim Öffnen eines Bildes wird die Ribbon-Registerkarte „Ansicht“ gewählt. Die Gruppe „Vergleichen“ wird bei Bildern ausgeblendet und steht bei PDFs zur Verfügung.');
+        'JPG-, JPEG-, PNG-, BMP-, TIF- und TIFF-Dateien können zusammen mit PDFs geöffnet werden. Jede Datei erhält eine eigene Registerkarte. Beim Wechsel zwischen Bild- und PDF-Registerkarten müssen die Dateien nicht erneut geöffnet werden.' + sLineBreak + sLineBreak +
+        'Beim Öffnen eines Bildes wird die Ribbon-Registerkarte „Ansicht“ gewählt. Die Gruppe „Vergleichen“ wird bei Bildern ausgeblendet und steht bei PDFs zur Verfügung.');
       AddSection('Zuletzt geöffnete PDF-Dateien auf der Startseite',
-        'Wenn kein PDF geöffnet ist, zeigt die scrollbar gestaltete Startseite die letzten 15 geöffneten PDF-Dateien. '
-        + 'Die Einträge erscheinen platzsparend in zwei Spalten nebeneinander; bei schmalem Fenster in einer Spalte. '
-        + 'Neben dem Dateinamen und Dateipfad wird ein kleines Vorschaubild der ersten PDF-Seite angezeigt. '
-        + 'Ein Klick auf den Eintrag oder das Vorschaubild öffnet die PDF-Datei. '
-        + 'Per Rechtsklick können Sie einen Eintrag aus der Liste entfernen oder den Dateiordner öffnen. '
-        + 'Mit „Verlauf löschen“ entfernen Sie die gesamte Liste nach einer Bestätigung. '
-        + 'Der Verlauf wird in FreePDFViewer.ini gespeichert. Vorschaubilder liegen als BMP-Dateien im Ordner Thumbnails im Einstellungsverzeichnis. Beim Start werden Vorschaubilder gelöscht, die älter als 30 Tage sind; „Verlauf löschen“ entfernt zusätzlich alle gespeicherten Vorschaubilder.');
+        'Wenn kein PDF geöffnet ist, zeigt die scrollbar gestaltete Startseite die letzten 15 geöffneten PDF-Dateien. Die Einträge erscheinen platzsparend in zwei Spalten nebeneinander; bei schmalem Fenster in einer Spalte.' + sLineBreak + sLineBreak +
+        'Neben dem Dateinamen und Dateipfad wird ein kleines Vorschaubild der ersten PDF-Seite angezeigt. Ein Klick auf den Eintrag oder das Vorschaubild öffnet die PDF-Datei.' + sLineBreak + sLineBreak +
+        'Per Rechtsklick können Sie einen Eintrag aus der Liste entfernen oder den Dateiordner öffnen. Mit „Verlauf löschen“ entfernen Sie die gesamte Liste nach einer Bestätigung.' + sLineBreak + sLineBreak +
+        'Der Verlauf wird in FreePDFViewer.ini gespeichert. Vorschaubilder liegen als BMP-Dateien im Ordner Thumbnails im Einstellungsverzeichnis. Beim Start werden Vorschaubilder gelöscht, die älter als 30 Tage sind; „Verlauf löschen“ entfernt zusätzlich alle gespeicherten Vorschaubilder.');
       AddSection('Geschlossene PDFs wieder öffnen',
         'Klicken Sie auf der leeren Startseite mit der rechten Maustaste. '
         + 'Unter „Geschlossene PDFs wieder öffnen“ finden Sie zuletzt geschlossene Dokumente. '
         + 'Nicht verfügbare Einträge sind ausgegraut.');
       AddSection('Tabs verwalten',
-        'Das × im Tab, die mittlere Maustaste oder Strg+W schließen ein PDF. Bei ungespeicherten Änderungen erscheint eine Rückfrage. '
-        + 'Ziehen Sie eine Registerkarte, um sie zu verschieben. Benachbarte Registerkarten gleiten zur Seite. Loslassen übernimmt die Reihenfolge, Esc bricht ab.');
+        'Das × im Tab, die mittlere Maustaste oder Strg+W schließen ein PDF. Bei ungespeicherten Änderungen erscheint eine Rückfrage. Ziehen Sie eine Registerkarte, um sie zu verschieben.' + sLineBreak + sLineBreak +
+        'Benachbarte Registerkarten gleiten zur Seite. Loslassen übernimmt die Reihenfolge, Esc bricht ab.');
       AddSection('Benannte PDF-Arbeitsbereiche',
-        'Über „Arbeitsbereiche > Arbeitsbereiche verwalten...“ verwalten Sie Ihre gespeicherten Arbeitsbereiche. '
-        + 'Mit „Arbeitsbereiche > Arbeitsbereich speichern...“ speichern Sie die aktuelle PDF-Sammlung. '
-        + 'Das Arbeitsbereiche-Symbol öffnet die Verwaltung mit der linken Maustaste und speichert einen Arbeitsbereich mit der rechten Maustaste. '
-        + 'Das Verwaltungsfenster erscheint mittig über dem Viewer und zeigt Name, Speicherdatum und PDF-Anzahl. '
-        + 'Über das Suchfeld filtern Sie Arbeitsbereiche nach ihrem Namen. Klicken Sie auf die Spaltenüberschriften „Name“, „Speicherdatum“ oder „Enthaltene Dateien“, um zu sortieren; ein weiterer Klick kehrt die Reihenfolge um. '
-        + 'Die zuletzt gewählte Sortierspalte und Sortierrichtung werden in der FreePDFViewer.ini gespeichert und beim nächsten Öffnen wiederhergestellt. '
-        + 'Mit Strg+Klick wählen Sie mehrere Arbeitsbereiche einzeln aus oder ab, mit Umschalt+Klick markieren Sie einen zusammenhängenden Bereich und mit Strg+A alle angezeigten Arbeitsbereiche. '
-        + 'Mit „Inhalt anzeigen...“ sehen Sie die gespeicherten PDF-Dateipfade eines einzelnen Arbeitsbereichs, ohne ihn zu öffnen. '
-        + 'Ein Doppelklick oder Enter öffnet einen Arbeitsbereich; mit „Öffnen“ laden Sie alle ausgewählten Arbeitsbereiche. '
-        + 'Mit „Arbeitsbereich wiederherstellen“ werden nach Prüfung ungespeicherter Änderungen die bisher geöffneten PDFs geschlossen und anschließend alle ausgewählten Arbeitsbereiche geladen. '
-        + 'Einzelne Arbeitsbereiche können umbenannt werden; mehrere markierte Arbeitsbereiche lassen sich nach einer gemeinsamen Sicherheitsabfrage löschen. '
-        + 'Beim normalen Öffnen bleiben bereits geöffnete PDFs erhalten; doppelte Dateien werden nicht erneut geöffnet. Fehlende Dateien werden gemeldet. '
-        + 'Arbeitsbereiche liegen als lokale INI-Dateien im Arbeitsbereichsordner neben der EXE; die PDF-Dateien selbst bleiben unverändert. '
-        + 'Gespeichert werden die PDFs in Tab-Reihenfolge, je PDF Seite, Zoomstufe, Scrollposition und Breite der Miniaturansicht sowie der zuletzt aktive Tab.');
+        'Über „Arbeitsbereiche > Arbeitsbereiche verwalten...“ verwalten Sie Ihre gespeicherten Arbeitsbereiche. Mit „Arbeitsbereiche > Arbeitsbereich speichern...“ speichern Sie die aktuelle PDF-Sammlung.' + sLineBreak + sLineBreak +
+        'Das Arbeitsbereiche-Symbol öffnet die Verwaltung mit der linken Maustaste und speichert einen Arbeitsbereich mit der rechten Maustaste. Das Verwaltungsfenster erscheint mittig über dem Viewer und zeigt Name, Speicherdatum und PDF-Anzahl.' + sLineBreak + sLineBreak +
+        'Über das Suchfeld filtern Sie Arbeitsbereiche nach ihrem Namen. Klicken Sie auf die Spaltenüberschriften „Name“, „Speicherdatum“ oder „Enthaltene Dateien“, um zu sortieren; ein weiterer Klick kehrt die Reihenfolge um.' + sLineBreak + sLineBreak +
+        'Die zuletzt gewählte Sortierspalte und Sortierrichtung werden in der FreePDFViewer.ini gespeichert und beim nächsten Öffnen wiederhergestellt.' + sLineBreak + sLineBreak +
+        'Mit Strg+Klick wählen Sie mehrere Arbeitsbereiche einzeln aus oder ab, mit Umschalt+Klick markieren Sie einen zusammenhängenden Bereich und mit Strg+A alle angezeigten Arbeitsbereiche.' + sLineBreak + sLineBreak +
+        'Mit „Inhalt anzeigen...“ sehen Sie die gespeicherten PDF-Dateipfade eines einzelnen Arbeitsbereichs, ohne ihn zu öffnen. Ein Doppelklick oder Enter öffnet einen Arbeitsbereich; mit „Öffnen“ laden Sie alle ausgewählten Arbeitsbereiche.' + sLineBreak + sLineBreak +
+        'Mit „Arbeitsbereich wiederherstellen“ werden nach Prüfung ungespeicherter Änderungen die bisher geöffneten PDFs geschlossen und anschließend alle ausgewählten Arbeitsbereiche geladen.' + sLineBreak + sLineBreak +
+        'Einzelne Arbeitsbereiche können umbenannt werden; mehrere markierte Arbeitsbereiche lassen sich nach einer gemeinsamen Sicherheitsabfrage löschen. Beim normalen Öffnen bleiben bereits geöffnete PDFs erhalten; doppelte Dateien werden nicht erneut geöffnet.' + sLineBreak + sLineBreak +
+        'Fehlende Dateien werden gemeldet. Arbeitsbereiche liegen als lokale INI-Dateien im Arbeitsbereichsordner neben der EXE; die PDF-Dateien selbst bleiben unverändert.' + sLineBreak + sLineBreak +
+        'Gespeichert werden die PDFs in Tab-Reihenfolge, je PDF Seite, Zoomstufe, Scrollposition und Breite der Miniaturansicht sowie der zuletzt aktive Tab.');
       AddSection('Letzte Sitzung wiederherstellen',
-        'Beim Beenden werden geöffnete Dokumente und ihre Ansichtseinstellungen einschließlich der Breite der Miniaturansichten lokal gespeichert. '
-        + 'Beim nächsten normalen Start stellt Ja die Sitzung wieder her; Nein (Esc) öffnet die Startseite. '
-        + 'Ohne Immer nachfragen wird Ja oder Nein gespeichert. Unter Optionen > Sitzungswiederherstellung stehen Erneute Nachfrage, Automatisch wiederherstellen und Startseite ohne Nachfrage zur Auswahl. '
-        + 'Beim direkten Öffnen einer Datei entfällt die Nachfrage. Gespeicherte Arbeitsbereiche bleiben unverändert.');
-      AddSection('Ribbon-Favoriten', 'Per Rechtsklick auf eine Ribbon-Schaltfläche Favoriten hinzufügen, entfernen oder die Gruppe ändern. Unter Favoriten > Verwalten die Reihenfolge per Drag & Drop ändern und optional Favoriten als Standard-Ribbon wählen. Die Favoriten werden lokal gespeichert. Auch die Schaltfläche „Seite anpassen“ und das vollständige Zoom-Dropdown „Ganze Seite“ können per Rechtsklick zu den Favoriten hinzugefügt werden. Die Zoom-Einstellungen werden automatisch zwischen den Dropdowns in Ansicht und Favoriten synchronisiert.');
+        'Beim Beenden werden geöffnete Dokumente und ihre Ansichtseinstellungen einschließlich der Breite der Miniaturansichten lokal gespeichert. Beim nächsten normalen Start stellt Ja die Sitzung wieder her; Nein (Esc) öffnet die Startseite.' + sLineBreak + sLineBreak +
+        'Ohne Immer nachfragen wird Ja oder Nein gespeichert. Unter Optionen > Sitzungswiederherstellung stehen Erneute Nachfrage, Automatisch wiederherstellen und Startseite ohne Nachfrage zur Auswahl.' + sLineBreak + sLineBreak +
+        'Beim direkten Öffnen einer Datei entfällt die Nachfrage. Gespeicherte Arbeitsbereiche bleiben unverändert.');
+      AddSection('Ribbon-Favoriten',
+        'Per Rechtsklick auf eine Ribbon-Schaltfläche Favoriten hinzufügen, entfernen oder die Gruppe ändern. Unter Favoriten > Verwalten die Reihenfolge per Drag & Drop ändern und optional Favoriten als Standard-Ribbon wählen.' + sLineBreak + sLineBreak +
+        'Die Favoriten werden lokal gespeichert. Auch die Schaltfläche „Seite anpassen“ und das vollständige Zoom-Dropdown „Ganze Seite“ können per Rechtsklick zu den Favoriten hinzugefügt werden.' + sLineBreak + sLineBreak +
+        'Die Zoom-Einstellungen werden automatisch zwischen den Dropdowns in Ansicht und Favoriten synchronisiert.');
       AddSection('4. Navigation im Dokument', '');
       AddSection('Direkt zu einer Seite wechseln',
         'Verwenden Sie unter Ansicht die Seitennavigation oder klicken Sie auf eine Seitenminiatur.');
       AddSection('Tastaturnavigation',
         'Pos1 springt zum Dokumentanfang, Ende zum Dokumentende. Bild hoch und Bild runter scrollen in der durchgehenden Ansicht flüssig um eine Bildschirmhöhe oder wechseln in der seitenweisen Ansicht zur vorherigen bzw. nächsten Seite (Doppelseite in der Doppelansicht).');
       AddSection('Hand-Werkzeug und Seiten verschieben',
-        'Klicken Sie unter „Ansicht“ auf „Handwerkzeug“, um eine vergrößerte PDF-Seite mit gedrückter linker Maustaste zu verschieben. ' +
-        'Der Button ist bei aktiviertem Hand-Werkzeug orange hervorgehoben. Der Mauszeiger zeigt eine Hand und während des Ziehens eine geschlossene Hand. ' +
-        'Beim Loslassen endet das Verschieben. Mit Alt + linker Maustaste können Sie die Seite auch ohne ausgewähltes Hand-Werkzeug verschieben. ' +
-        'Halten Sie die mittlere Maustaste (Mausrad) gedrückt und ziehen Sie die PDF horizontal oder vertikal, unabhängig vom ausgewählten Werkzeug. Nach dem Loslassen gilt wieder dessen normale Mausbedienung. Beim Werkzeugwechsel wird das Handwerkzeug ausgeschaltet. In der fortlaufenden Ansicht berücksichtigt das Mausrad die Windows-Einstellung für Scrollzeilen, DPI-skalierte Schritte und eine sanfte Scrollbewegung.');
+        'Klicken Sie unter „Ansicht“ auf „Handwerkzeug“, um eine vergrößerte PDF-Seite mit gedrückter linker Maustaste zu verschieben. Der Button ist bei aktiviertem Hand-Werkzeug orange hervorgehoben.' + sLineBreak + sLineBreak +
+        'Der Mauszeiger zeigt eine Hand und während des Ziehens eine geschlossene Hand. Beim Loslassen endet das Verschieben. Mit Alt + linker Maustaste können Sie die Seite auch ohne ausgewähltes Hand-Werkzeug verschieben.' + sLineBreak + sLineBreak +
+        'Halten Sie die mittlere Maustaste (Mausrad) gedrückt und ziehen Sie die PDF horizontal oder vertikal, unabhängig vom ausgewählten Werkzeug. Nach dem Loslassen gilt wieder dessen normale Mausbedienung.' + sLineBreak + sLineBreak +
+        'Beim Werkzeugwechsel wird das Handwerkzeug ausgeschaltet. In der fortlaufenden Ansicht berücksichtigt das Mausrad die Windows-Einstellung für Scrollzeilen, DPI-skalierte Schritte und eine sanfte Scrollbewegung.');
       AddSection('Inhaltsverzeichnis und Laden',
-        'Über „Inhalte“ zeigen Sie die eingebetteten PDF-Lesezeichen an. ' +
-        'Die erste PDF-Seite wird bevorzugt geladen; „PDF wird geöffnet...“ ' +
-        'verschwindet, sobald die erste Seite gerendert ist. ' +
+        'Über „Inhalte“ zeigen Sie die eingebetteten PDF-Lesezeichen an. Die erste PDF-Seite wird bevorzugt geladen; „PDF wird geöffnet...“ verschwindet, sobald die erste Seite gerendert ist.' + sLineBreak + sLineBreak +
         'Beim Laden werden bereits sichtbare Symbolleisten nicht unnötig neu gezeichnet.');
-      AddSection('Persönliche Lesezeichen', 'Öffnen Sie Ansicht > Persönliche Lesezeichen und wählen Sie Lesezeichen hinzufügen oder Lesezeichen anzeigen. Beide Befehle stehen auch im Kontextmenü der PDF-Seite und der Miniaturansicht für die angeklickte Seite zur Verfügung. Über das Kontextmenü der Lesezeichenliste können Sie Lesezeichen hinzufügen, umbenennen oder löschen. Ein einfacher Linksklick auf ein Lesezeichen springt zur entsprechenden Seite. Lesezeichen lassen sich per Drag & Drop anordnen, über das Kontextmenü nach Namen oder Seitenzahl sortieren, filtern und bei Mehrfachauswahl löschen. Neue Lesezeichen stellen auch die gespeicherte Zoomstufe und seitenrelative Scrollposition wieder her; Lesezeichen für eine andere Seite beginnen am Seitenanfang. Ältere Lesezeichen springen weiterhin nur zur Seite. Pro Seite wird ein benanntes Lesezeichen in Bookmarks.ini im portablen Einstellungsordner gespeichert. Die PDF bleibt unverändert.');
+      AddSection('Persönliche Lesezeichen',
+        'Öffnen Sie Ansicht > Persönliche Lesezeichen und wählen Sie Lesezeichen hinzufügen oder Lesezeichen anzeigen. Beide Befehle stehen auch im Kontextmenü der PDF-Seite und der Miniaturansicht für die angeklickte Seite zur Verfügung.' + sLineBreak + sLineBreak +
+        'Über das Kontextmenü der Lesezeichenliste können Sie Lesezeichen hinzufügen, umbenennen oder löschen. Ein einfacher Linksklick auf ein Lesezeichen springt zur entsprechenden Seite.' + sLineBreak + sLineBreak +
+        'Lesezeichen lassen sich per Drag & Drop anordnen, über das Kontextmenü nach Namen oder Seitenzahl sortieren, filtern und bei Mehrfachauswahl löschen. Neue Lesezeichen stellen auch die gespeicherte Zoomstufe und seitenrelative Scrollposition wieder her; Lesezeichen für eine andere Seite beginnen am Seitenanfang.' + sLineBreak + sLineBreak +
+        'Ältere Lesezeichen springen weiterhin nur zur Seite. Pro Seite wird ein benanntes Lesezeichen in Bookmarks.ini im portablen Einstellungsordner gespeichert.' + sLineBreak + sLineBreak +
+        'Die PDF bleibt unverändert.');
       AddSection('5. Ansicht anpassen', '');
       AddSection('Vollbild',
         'Drücken Sie F11 zum Ein- oder Ausschalten des Vollbildmodus. ESC beendet den Vollbildmodus.');
       AddSection('Anzeige und Navigation',
-        'Mit der PDF-Werkzeugleiste Seiten wechseln, zoomen, Seiten einpassen, zwei Seiten oder die durchgehende Anzeige wählen.');
+        'Mit der PDF-Werkzeugleiste Seiten wechseln, zoomen, Seiten einpassen, zwei Seiten oder die durchgehende Anzeige wählen. Das Ribbon „Ansicht“ und entsprechende Favoriten zeigen den aktuellen PDF-Ansichtsstatus; die Layout-Schaltflächen zeigen den aktuellen Modus, ihre Hinweise die Umschaltaktion.');
       AddSection('Zoom, 100 % und Seitennavigation',
         'Mit den Pfeiltasten zur vorherigen oder nächsten Seite wechseln. Der direkte 100-%-Button zeigt die Originalgröße; '
         + 'die Zoomtasten verwenden feste Stufen. „Seite anpassen“ passt die aktuelle Seite an den sichtbaren Bereich an.');
       AddSection('Zoomstufen und Standardvergrößerung',
-        'Das Zoom-Dropdown und die Plus-/Minus-Schaltflächen verwenden dieselben festen Zoomstufen: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800 und 1000 %. '
-        + 'Wählen Sie „Seitenbreite“, „Seitenhöhe“, „Ganze Seite“ oder einen Prozentwert, um die Ansicht anzupassen. '
-        + 'Unter „Optionen > Standardansicht > Standardvergrößerung“ legen Sie die Vergrößerung beim Öffnen neuer PDFs fest, auch beim Öffnen über den Windows-Explorer. '
-        + '„Letzte Vergrößerung“ verwendet die zuletzt gemerkte Vergrößerung. Die Standardvergrößerung wird lokal in der INI-Datei gespeichert. '
-        + 'Bei zu großen Seiten wird die Vergrößerung auf die technisch darstellbare Größe begrenzt. Wiederhergestellte Arbeitsbereiche und Sitzungen behalten ihre gespeicherten Ansichtseinstellungen.');
+        'Das Zoom-Dropdown und die Plus-/Minus-Schaltflächen verwenden dieselben festen Zoomstufen: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800 und 1000 %.' + sLineBreak + sLineBreak +
+        'Wählen Sie „Seitenbreite“, „Seitenhöhe“, „Ganze Seite“ oder einen Prozentwert, um die Ansicht anzupassen. Unter „Optionen > Standardansicht > Standardvergrößerung“ legen Sie die Vergrößerung beim Öffnen neuer PDFs fest, auch beim Öffnen über den Windows-Explorer.' + sLineBreak + sLineBreak +
+        '„Letzte Vergrößerung“ verwendet die zuletzt gemerkte Vergrößerung. Die Standardvergrößerung wird lokal in der INI-Datei gespeichert. Bei zu großen Seiten wird die Vergrößerung auf die technisch darstellbare Größe begrenzt.' + sLineBreak + sLineBreak +
+        'Wiederhergestellte Arbeitsbereiche und Sitzungen behalten ihre gespeicherten Ansichtseinstellungen.');
       AddSection('Zweifensteransicht und Miniaturen',
-        'Mit Strg+Klick zwei PDF-Registerkarten auswählen und über „Ansicht teilen“ nebeneinander anzeigen. '
-        + 'Den Mitteltrenner mit der Maus verschieben, um die Fensterbreiten anzupassen. '
-        + 'Mit einem Klick in ein PDF oder mit der Tab-Taste zwischen den Teilfenstern wechseln; '
-        + 'ein blauer Rahmen kennzeichnet das aktive Fenster. Links oben in jedem Teilfenster befinden sich '
-        + 'drei kleine Schaltflächen: Teilung beenden, Text im jeweiligen PDF suchen und dessen '
-        + 'Seitenminiaturen ein- oder ausblenden. Bei geöffneter Seitenleiste verschwindet der '
-        + 'Miniaturbutton und erscheint nach dem Schließen wieder. '
-        + 'In der normalen Ansicht wird der Zustand der Miniaturansicht (eingeschaltet oder ausgeschaltet) dauerhaft in FreePDFViewer.ini gespeichert und gilt für alle bereits geöffneten sowie später geöffneten PDF-Dateien, auch nach einem Neustart. Die Zweifensteransicht startet immer ohne Miniaturansichten; diese lassen sich für beide Teilfenster unabhängig voneinander ein- und ausschalten. Nach dem Beenden der Zweifensteransicht wird die gespeicherte Einstellung der normalen Ansicht wiederhergestellt. '
-        + 'F3 sucht im aktiven Teilfenster weiter, Umschalt+F3 rückwärts. '
-        + 'Über „Ansicht teilen“ oder einen Teilungsbutton zur Einfensteransicht zurückkehren. '
-        + 'Der Teilungsbutton ist bei zwei ausgewählten Registerkarten oder aktiver Teilung verfügbar. '
-        + 'In der Zweifensteransicht schaltet S das synchrone Scrollen vom linken zum rechten PDF ein oder aus. '
-        + 'Mit Z lässt sich der Zoomfaktor des rechten PDFs an den linken koppeln. '
-        + 'Beide Funktionen sind unabhängig voneinander zuschaltbar.');
+        'Mit Strg+Klick zwei PDF-Registerkarten auswählen und über „Ansicht teilen“ nebeneinander anzeigen. Den Mitteltrenner mit der Maus verschieben, um die Fensterbreiten anzupassen.' + sLineBreak + sLineBreak +
+        'Mit einem Klick in ein PDF oder mit der Tab-Taste zwischen den Teilfenstern wechseln; ein blauer Rahmen kennzeichnet das aktive Fenster. Links oben in jedem Teilfenster befinden sich drei kleine Schaltflächen: Teilung beenden, Text im jeweiligen PDF suchen und dessen Seitenminiaturen ein- oder ausblenden.' + sLineBreak + sLineBreak +
+        'Bei geöffneter Seitenleiste verschwindet der Miniaturbutton und erscheint nach dem Schließen wieder.' + sLineBreak + sLineBreak +
+        'In der normalen Ansicht wird der Zustand der Miniaturansicht (eingeschaltet oder ausgeschaltet) dauerhaft in FreePDFViewer.ini gespeichert und gilt für alle bereits geöffneten sowie später geöffneten PDF-Dateien, auch nach einem Neustart.' + sLineBreak + sLineBreak +
+        'Die Zweifensteransicht startet immer ohne Miniaturansichten; diese lassen sich für beide Teilfenster unabhängig voneinander ein- und ausschalten. Nach dem Beenden der Zweifensteransicht wird die gespeicherte Einstellung der normalen Ansicht wiederhergestellt.' + sLineBreak + sLineBreak +
+        'F3 sucht im aktiven Teilfenster weiter, Umschalt+F3 rückwärts. Über „Ansicht teilen“ oder einen Teilungsbutton zur Einfensteransicht zurückkehren. Der Teilungsbutton ist bei zwei ausgewählten Registerkarten oder aktiver Teilung verfügbar.' + sLineBreak + sLineBreak +
+        'In der Zweifensteransicht schaltet S das synchrone Scrollen vom linken zum rechten PDF ein oder aus. Mit Z lässt sich der Zoomfaktor des rechten PDFs an den linken koppeln.' + sLineBreak + sLineBreak +
+        'Beide Funktionen sind unabhängig voneinander zuschaltbar.');
       AddSection('Bildwerkzeuge im Ribbon und Zoom',
-        'Über die Ribbon-Gruppe „Bilder“ können Sie vergrößern, verkleinern, 100 % wählen, das ganze Bild '
-        + 'an den Anzeigebereich oder an dessen Breite anpassen. Beim Einpassen wird das Bild zentriert. '
-        + 'Mit Strg + Mausrad zoomen Sie das Bild; ohne Strg wird wie gewohnt gescrollt.');
+        'Über die Ribbon-Gruppe „Bilder“ können Sie vergrößern, verkleinern, 100 % wählen, das ganze Bild an den Anzeigebereich oder an dessen Breite anpassen.' + sLineBreak + sLineBreak +
+        'Beim Einpassen wird das Bild zentriert. Mit Strg + Mausrad zoomen Sie das Bild; ohne Strg wird wie gewohnt gescrollt.');
       AddSection('Mehrseitige TIFF-Dateien',
-        'Bei mehrseitigen TIFFs wechseln Sie im Ribbon über „TIFF zurück“ und „TIFF weiter“ zwischen den Seiten; '
-        + 'die Seitenanzeige zeigt die aktuelle Position. Zoomen und Drehen sind auch hier möglich. '
-        + 'Über „Speichern unter...“ werden alle Seiten einschließlich ihrer individuellen Drehungen '
-        + 'als neue mehrseitige TIFF-Datei gespeichert. Das Original bleibt unverändert.');
+        'Bei mehrseitigen TIFFs wechseln Sie im Ribbon über „TIFF zurück“ und „TIFF weiter“ zwischen den Seiten; die Seitenanzeige zeigt die aktuelle Position.' + sLineBreak + sLineBreak +
+        'Zoomen und Drehen sind auch hier möglich. Über „Speichern unter...“ werden alle Seiten einschließlich ihrer individuellen Drehungen als neue mehrseitige TIFF-Datei gespeichert.' + sLineBreak + sLineBreak +
+        'Das Original bleibt unverändert.');
       AddSection('6. Dokumente durchsuchen', '');
       AddSection('Suchfunktionen unter Start',
         'Die lokale Textsuche (Strg+F) und die globale PDF-Suche (Strg+Umschalt+F) ' +
         'finden Sie unter „Start“. Ohne geöffnete PDF sind die Befehle deaktiviert. ' +
         'F3 sucht die nächste Fundstelle innerhalb der aktuellen PDF.');
       AddSection('Sucharten und Markierungen',
-        '„Geöffnete Registerkarten suchen“ (Strg+Umschalt+A) sucht nach geöffneten PDF-Tabs, nicht nach Textstellen. '
-        + '„PDF durchsuchen“ (Strg+F) durchsucht die aktuelle PDF, „Alle PDFs durchsuchen“ (Strg+Umschalt+F) alle geöffneten PDFs. '
-        + 'Ein Klick in die PDF-Seite entfernt die temporären Suchmarkierungen.');
+        '„Geöffnete Registerkarten suchen“ (Strg+Umschalt+A) sucht nach geöffneten PDF-Tabs, nicht nach Textstellen. „PDF durchsuchen“ (Strg+F) durchsucht die aktuelle PDF, „Alle PDFs durchsuchen“ (Strg+Umschalt+F) alle geöffneten PDFs.' + sLineBreak + sLineBreak +
+        'Ein Klick in die PDF-Seite entfernt die temporären Suchmarkierungen.');
       AddSection('PDF durchsuchen und Alle PDFs durchsuchen',
-        '„PDF durchsuchen“ durchsucht die aktuelle PDF. Beide Suchdialoge bieten die Optionen „Groß-/Kleinschreibung beachten“ und „Ganze Wörter“. Die Einstellungen werden für beide Dialoge getrennt gespeichert und nach einem Programmneustart wiederhergestellt. Es kann jeweils nur ein Suchdialog geöffnet sein. Mit F3 springen Sie zum nächsten Treffer, mit Umschalt+F3 zum vorherigen Treffer. ' +
-        '„Alle PDFs durchsuchen“ oder Strg+Umschalt+F durchsucht alle geöffneten PDF-Registerkarten. Die Schaltfläche ist direkt nach dem Öffnen der PDFs aus FreePDF64 verfügbar, ohne Registerwechsel. Auch beim direkten Start mit PDF-Dateien wird der Such-Handler für alle Registerkarten gesetzt. ' +
-        'Ein einfacher Klick auf einen Treffer zeigt die entsprechende PDF-Seite an und hebt die Fundstelle hervor. Das globale Suchfenster wird dabei ausgeblendet. Über „Alle PDFs durchsuchen“ lässt es sich wieder in den Vordergrund holen, ohne die Suche erneut auszuführen.');
+        '„PDF durchsuchen“ durchsucht die aktuelle PDF. Beide Suchdialoge bieten die Optionen „Groß-/Kleinschreibung beachten“ und „Ganze Wörter“. Die Einstellungen werden für beide Dialoge getrennt gespeichert und nach einem Programmneustart wiederhergestellt.' + sLineBreak + sLineBreak +
+        'Es kann jeweils nur ein Suchdialog geöffnet sein. Mit F3 springen Sie zum nächsten Treffer, mit Umschalt+F3 zum vorherigen Treffer. „Alle PDFs durchsuchen“ oder Strg+Umschalt+F durchsucht alle geöffneten PDF-Registerkarten.' + sLineBreak + sLineBreak +
+        'Die Schaltfläche ist direkt nach dem Öffnen der PDFs aus FreePDF64 verfügbar, ohne Registerwechsel. Auch beim direkten Start mit PDF-Dateien wird der Such-Handler für alle Registerkarten gesetzt.' + sLineBreak + sLineBreak +
+        'Ein einfacher Klick auf einen Treffer zeigt die entsprechende PDF-Seite an und hebt die Fundstelle hervor. Das globale Suchfenster wird dabei ausgeblendet.' + sLineBreak + sLineBreak +
+        'Über „Alle PDFs durchsuchen“ lässt es sich wieder in den Vordergrund holen, ohne die Suche erneut auszuführen.');
       AddSection('Text mit der Maus auswählen und kopieren',
-        'Mit gedrückter linker Maustaste über den Text ziehen, um ihn hellblau mit einem Rahmen zu markieren. ' +
-        'Ein Doppelklick wählt ein Wort aus. Mit Strg+C kopieren Sie die Auswahl in die Zwischenablage. ' +
-        'Alt + Ziehen verschiebt eine vergrößerte Seite. Die PDF-Datei bleibt unverändert. ' +
-        'Bei gescannten Seiten ohne Textebene ist keine Textauswahl möglich.');
+        'Mit gedrückter linker Maustaste über den Text ziehen, um ihn hellblau mit einem Rahmen zu markieren. Ein Doppelklick wählt ein Wort aus. Mit Strg+C kopieren Sie die Auswahl in die Zwischenablage.' + sLineBreak + sLineBreak +
+        'Alt + Ziehen verschiebt eine vergrößerte Seite. Die PDF-Datei bleibt unverändert. Bei gescannten Seiten ohne Textebene ist keine Textauswahl möglich.');
       AddSection('7. Kommentare und Markierungen', '');
       AddSection('Text und rechteckige Bereiche hervorheben',
-        'Im Bearbeitungsmodus „Text hervorheben“ aktivieren und mit gedrückter linker Maustaste '
-        + 'über einzelne Wörter oder Textabschnitte ziehen. Bei mehrzeiliger Auswahl folgen die Markierungen dem ausgewählten Text. '
-        + 'Mit gedrückter Umschalttaste und linker Maustaste lässt sich auch ein beliebiger rechteckiger Bereich '
-        + 'aufziehen, beispielsweise über Bildern. Während des Ziehens zeigt ein blauer Rahmen den gewählten Bereich; '
-        + 'beim Loslassen verschwindet er. Die Hervorhebungsfarbe über „Farbe...“ auswählen. '
-        + 'Hervorhebungen werden als PDF-Annotationen gespeichert; Änderungen über „Speichern unter...“ sichern.');
+        'Im Bearbeitungsmodus „Text hervorheben“ aktivieren und mit gedrückter linker Maustaste über einzelne Wörter oder Textabschnitte ziehen. Bei mehrzeiliger Auswahl folgen die Markierungen dem ausgewählten Text.' + sLineBreak + sLineBreak +
+        'Mit gedrückter Umschalttaste und linker Maustaste lässt sich auch ein beliebiger rechteckiger Bereich aufziehen, beispielsweise über Bildern. Während des Ziehens zeigt ein blauer Rahmen den gewählten Bereich; beim Loslassen verschwindet er.' + sLineBreak + sLineBreak +
+        'Die Hervorhebungsfarbe über „Farbe...“ auswählen. Hervorhebungen werden als PDF-Annotationen gespeichert; Änderungen über „Speichern unter...“ sichern.');
       AddSection('Textkommentare auf PDF-Seiten',
-        'In der Werkzeugleiste „Kommentar“ aktivieren, auf die gewünschte Stelle der PDF-Seite klicken '
-        + 'und den Kommentar mehrzeilig eingeben. Eine gelbe Sprechblase kennzeichnet die Notiz. '
-        + 'Beim Überfahren des Symbols mit der Maus erscheint der eigene Kommentartext einschließlich Zeilenumbrüchen. '
-        + 'Per Rechtsklick stehen „Kommentar bearbeiten“ und „Kommentar löschen“ zur Verfügung. '
-        + 'Zum Verschieben Strg gedrückt halten, das gelbe Kommentarsymbol mit der linken Maustaste greifen und ziehen. '
-        + 'Das Symbol folgt unmittelbar dem Mauszeiger, der mittig auf dem Symbol liegt. '
-        + 'Beim Loslassen der Maustaste wird der Kommentar an der neuen Position abgelegt. '
-        + 'Beim Speichern werden Kommentare als echte PDF-Anmerkungen übernommen und können nach erneutem Öffnen '
-        + 'weiter bearbeitet werden, sofern die Dokumentberechtigungen dies zulassen.');
+        'In der Werkzeugleiste „Kommentar“ aktivieren, auf die gewünschte Stelle der PDF-Seite klicken und den Kommentar mehrzeilig eingeben. Eine gelbe Sprechblase kennzeichnet die Notiz.' + sLineBreak + sLineBreak +
+        'Beim Überfahren des Symbols mit der Maus erscheint der eigene Kommentartext einschließlich Zeilenumbrüchen. Per Rechtsklick stehen „Kommentar bearbeiten“ und „Kommentar löschen“ zur Verfügung.' + sLineBreak + sLineBreak +
+        'Zum Verschieben Strg gedrückt halten, das gelbe Kommentarsymbol mit der linken Maustaste greifen und ziehen. Das Symbol folgt unmittelbar dem Mauszeiger, der mittig auf dem Symbol liegt.' + sLineBreak + sLineBreak +
+        'Beim Loslassen der Maustaste wird der Kommentar an der neuen Position abgelegt. Beim Speichern werden Kommentare als echte PDF-Anmerkungen übernommen und können nach erneutem Öffnen weiter bearbeitet werden, sofern die Dokumentberechtigungen dies zulassen.');
       AddSection('Kommentarübersicht',
-        'Über das Kontextmenü einer PDF-Seite oder der Miniaturansicht → „Kommentare verwalten...“ werden alle PDF-Notizen mit Seitenzahl und Text angezeigt. '
-        + 'Ein einfacher Linksklick auf ein Lesezeichen springt zur entsprechenden Seite. Bearbeiten und Löschen verwenden die vorhandene Kommentarfunktion.');
+        'Über das Kontextmenü einer PDF-Seite oder der Miniaturansicht → „Kommentare verwalten...“ werden alle PDF-Notizen mit Seitenzahl und Text angezeigt. Ein einfacher Linksklick auf ein Lesezeichen springt zur entsprechenden Seite.' + sLineBreak + sLineBreak +
+        'Bearbeiten und Löschen verwenden die vorhandene Kommentarfunktion.');
       AddSection('Text und Hervorhebungen rückgängig machen und wiederholen',
-        'Mit den gebogenen Pfeilsymbolen „Rückgängig“ und „Wiederholen“ in der Textwerkzeugleiste '
-        + 'lassen sich eingefügter PDF-Text und Hervorhebungen in ihrer Bearbeitungsreihenfolge '
-        + 'zurücknehmen und wiederherstellen. Andere Zeichnungen und Seitenbearbeitungen sind nicht enthalten. '
-        + 'Der Verlauf gehört zum geöffneten Dokument und wird beim Schließen oder Speichern zurückgesetzt.');
+        'Mit den gebogenen Pfeilsymbolen „Rückgängig“ und „Wiederholen“ in der Textwerkzeugleiste lassen sich eingefügter PDF-Text und Hervorhebungen in ihrer Bearbeitungsreihenfolge zurücknehmen und wiederherstellen.' + sLineBreak + sLineBreak +
+        'Andere Zeichnungen und Seitenbearbeitungen sind nicht enthalten. Der Verlauf gehört zum geöffneten Dokument und wird beim Schließen oder Speichern zurückgesetzt.');
       AddSection('8. PDF-Seiten bearbeiten', '');
       AddSection('Miniaturansicht und PDF-Seiten bearbeiten',
-        'Bei hoher DPI-Skalierung ist die Seitenleiste beim Öffnen kompakter; gespeicherte Arbeitsbereichsbreiten haben Vorrang. ' +
-        'Über Klick auf das Miniaturansicht-Symbol links oben öffnen Sie die Miniaturansicht der PDF-Datei. Ein einfacher Linksklick hebt bisherige Markierungen auf, markiert nur die angeklickte Miniatur und zeigt die entsprechende Seite an. Mit Strg+Klick fügen Sie einzelne Seiten zur Auswahl hinzu oder entfernen sie daraus; mit Umschalt+Klick wählen Sie einen zusammenhängenden Seitenbereich aus. Ein blauer Rahmen kennzeichnet die aktuell angezeigte Seite, ein roter Rahmen eine markierte Miniatur. Ist die aktuelle Seite zugleich markiert, erscheinen beide Rahmen (blau außen, rot innen). Mit Esc heben Sie die Markierung auf, ohne die Miniaturansicht zu schließen. ' +
-        'Per Rechtsklick lassen sich mehrere markierte Seiten gemeinsam löschen, drehen oder über „Seite(n) extrahieren...“ ' +
-        'als eigenständige neue PDF-Datei speichern. Mit „PDF einfügen vor Seite...“ oder „PDF einfügen nach Seite...“ fügen Sie alle Seiten einer anderen PDF-Datei an der ausgewählten Position ein. Im Ribbon „Seite“ unter „Seitenverwaltung“ stehen „PDF davor einfügen...“ und „PDF danach einfügen...“ ebenfalls zur Verfügung; ohne Miniaturauswahl gilt die aktuelle Seite. Über das Kontextmenü der PDF-Seite können Sie mit „Seite extrahieren...“ die angeklickte Seite als eigenständige PDF-Datei speichern. Die Miniaturauswahl bleibt unverändert. ' +
-        'Per Ziehen mit gedrückter linker Maustaste können Sie Seiten in der PDF-Reihenfolge verschieben. Ziehen Sie eine oder mehrere markierte Miniaturen auf eine andere vollständig geladene PDF-Registerkarte, um Seiten anzuhängen. Ja kopiert, Nein verschiebt, Abbrechen verwirft die Aktion. Nach dem Verschieben beide Dokumente speichern. Formulare, JavaScript-PDFs und offene Bearbeitungen sind ausgeschlossen. ' +
-        'Die Größe der Seitenminiaturen passt sich automatisch an, wenn Sie die linke Seitenleiste mit der Maus verbreitern oder verkleinern. ' +
-        'Die geänderte PDF können Sie über „Speichern unter...“ sichern. ' +
+        'Bei hoher DPI-Skalierung ist die Seitenleiste beim Öffnen kompakter; gespeicherte Arbeitsbereichsbreiten haben Vorrang. Über Klick auf das Miniaturansicht-Symbol links oben öffnen Sie die Miniaturansicht der PDF-Datei.' + sLineBreak + sLineBreak +
+        'Ein einfacher Linksklick hebt bisherige Markierungen auf, markiert nur die angeklickte Miniatur und zeigt die entsprechende Seite an. Mit Strg+Klick fügen Sie einzelne Seiten zur Auswahl hinzu oder entfernen sie daraus; mit Umschalt+Klick wählen Sie einen zusammenhängenden Seitenbereich aus.' + sLineBreak + sLineBreak +
+        'Ein blauer Rahmen kennzeichnet die aktuell angezeigte Seite, ein roter Rahmen eine markierte Miniatur. Ist die aktuelle Seite zugleich markiert, erscheinen beide Rahmen (blau außen, rot innen).' + sLineBreak + sLineBreak +
+        'Mit Esc heben Sie die Markierung auf, ohne die Miniaturansicht zu schließen. Per Rechtsklick lassen sich mehrere markierte Seiten gemeinsam löschen, drehen oder über „Seite(n) extrahieren...“ als eigenständige neue PDF-Datei speichern.' + sLineBreak + sLineBreak +
+        'Mit „PDF einfügen vor Seite...“ oder „PDF einfügen nach Seite...“ fügen Sie alle Seiten einer anderen PDF-Datei an der ausgewählten Position ein. Im Ribbon „Seite“ unter „Seitenverwaltung“ stehen „PDF davor einfügen...“ und „PDF danach einfügen...“ ebenfalls zur Verfügung; ohne Miniaturauswahl gilt die aktuelle Seite.' + sLineBreak + sLineBreak +
+        'Über das Kontextmenü der PDF-Seite können Sie mit „Seite extrahieren...“ die angeklickte Seite als eigenständige PDF-Datei speichern. Die Miniaturauswahl bleibt unverändert.' + sLineBreak + sLineBreak +
+        'Per Ziehen mit gedrückter linker Maustaste können Sie Seiten in der PDF-Reihenfolge verschieben. Ziehen Sie eine oder mehrere markierte Miniaturen auf eine andere vollständig geladene PDF-Registerkarte, um Seiten anzuhängen.' + sLineBreak + sLineBreak +
+        'Ja kopiert, Nein verschiebt, Abbrechen verwirft die Aktion. Nach dem Verschieben beide Dokumente speichern. Formulare, JavaScript-PDFs und offene Bearbeitungen sind ausgeschlossen.' + sLineBreak + sLineBreak +
+        'Die Größe der Seitenminiaturen passt sich automatisch an, wenn Sie die linke Seitenleiste mit der Maus verbreitern oder verkleinern. Die geänderte PDF können Sie über „Speichern unter...“ sichern.' + sLineBreak + sLineBreak +
         'Das Original bleibt beim Extrahieren unverändert.');
       AddSection('Schnelles Drehen ohne temporaere PDF-Datei',
         'Seiten werden im geoeffneten PDFium-Dokument direkt im Speicher gedreht. ' +
         'Das Original wird dadurch nicht sofort ueberschrieben. ' +
         'Die Aenderungen werden erst beim Speichern dauerhaft uebernommen.');
-      AddSection('Seiten zwischen PDF-Registerkarten kopieren und verschieben', 'Markieren Sie eine oder mehrere Miniaturansichten und ziehen Sie diese auf eine andere PDF-Registerkarte. Wählen Sie Kopieren oder Verschieben. Die Seiten werden in ursprünglicher Reihenfolge am Ende angehängt. Verschieben erfordert eine Bestätigung; Quellseiten werden erst nach erfolgreichem Import entfernt. Speichern Sie die geänderten Dokumente. Sicherheitsprüfungen können die Übertragung bei interaktiven Formularen, JavaScript oder offenen Bearbeitungen verhindern.');
+      AddSection('Seiten zwischen PDF-Registerkarten kopieren und verschieben',
+        'Markieren Sie eine oder mehrere Miniaturansichten und ziehen Sie diese auf eine andere PDF-Registerkarte. Wählen Sie Kopieren oder Verschieben. Die Seiten werden in ursprünglicher Reihenfolge am Ende angehängt.' + sLineBreak + sLineBreak +
+        'Verschieben erfordert eine Bestätigung; Quellseiten werden erst nach erfolgreichem Import entfernt. Speichern Sie die geänderten Dokumente. Sicherheitsprüfungen können die Übertragung bei interaktiven Formularen, JavaScript oder offenen Bearbeitungen verhindern.');
       AddSection('PDF-Dateien und ausgewählte Seiten zusammenführen',
-        'Über „Datei > PDFs zusammenführen...“ (direkt unter „PDF-Bilder extrahieren...“) können Sie PDF-Dateien aus '
-        + 'geöffneten Registerkarten zu einer neuen PDF zusammenführen. '
-        + 'Wählen Sie die gewünschten Dateien per Kontrollkästchen und geben Sie '
-        + 'für jede PDF eigene Seiten an: Alle, 3, 2-5, 1, 4, 8 oder 1-3, 7, 10-12. '
-        + 'Mit den Pfeiltasten ändern Sie die Reihenfolge; die Seitenangabe bleibt '
-        + 'der jeweiligen PDF zugeordnet. Über die Schaltfläche mit dem Fragezeichen '
-        + 'öffnen Sie die Dialoghilfe. Das Ergebnis wird als neue PDF gespeichert. '
-        + 'Die Originaldateien bleiben unverändert; ungespeicherte Änderungen '
-        + 'geöffneter PDFs werden nicht übernommen.');
+        'Über „Datei > PDFs zusammenführen...“ (direkt unter „PDF-Bilder extrahieren...“) können Sie PDF-Dateien aus geöffneten Registerkarten zu einer neuen PDF zusammenführen.' + sLineBreak + sLineBreak +
+        'Wählen Sie die gewünschten Dateien per Kontrollkästchen und geben Sie für jede PDF eigene Seiten an: Alle, 3, 2-5, 1, 4, 8 oder 1-3, 7, 10-12. Mit den Pfeiltasten ändern Sie die Reihenfolge; die Seitenangabe bleibt der jeweiligen PDF zugeordnet.' + sLineBreak + sLineBreak +
+        'Über die Schaltfläche mit dem Fragezeichen öffnen Sie die Dialoghilfe. Das Ergebnis wird als neue PDF gespeichert. Die Originaldateien bleiben unverändert; ungespeicherte Änderungen geöffneter PDFs werden nicht übernommen.');
       AddSection('9. Objekte und Wasserzeichen', '');
       AddSection('Text in PDF-Seiten einfügen',
-        'Im Bearbeitungsmodus „Text einfügen“ aktivieren und auf die gewünschte Stelle der PDF-Seite klicken. '
-        + 'Den Text in das eingeblendete Eingabefeld schreiben. Mit gedrückter Strg-Taste und linker Maustaste '
-        + 'lässt sich das Eingabefeld verschieben; am Ziehgriff unten rechts können Breite und Höhe verändert werden. '
-        + 'Mit Enter den Text einfügen oder mit Esc abbrechen. '
-        + 'Im Ribbon Schriftart, Schriftgröße, Textfarbe, Fett, Kursiv und Unterstrichen für Text und Hyperlinks auswählen. Die Schriftartenliste enthält die installierten Windows-Schriftarten in alphabetischer Reihenfolge. '
-        + 'Der Text wird als PDF-Seiteninhalt eingefügt; Änderungen über „Speichern unter...“ sichern.');
+        'Im Bearbeitungsmodus „Text einfügen“ aktivieren und auf die gewünschte Stelle der PDF-Seite klicken. Den Text in das eingeblendete Eingabefeld schreiben.' + sLineBreak + sLineBreak +
+        'Mit gedrückter Strg-Taste und linker Maustaste lässt sich das Eingabefeld verschieben; am Ziehgriff unten rechts können Breite und Höhe verändert werden.' + sLineBreak + sLineBreak +
+        'Mit Enter den Text einfügen oder mit Esc abbrechen. Im Ribbon Schriftart, Schriftgröße, Textfarbe, Fett, Kursiv und Unterstrichen für Text und Hyperlinks auswählen.' + sLineBreak + sLineBreak +
+        'Die Schriftartenliste enthält die installierten Windows-Schriftarten in alphabetischer Reihenfolge. Der Text wird als PDF-Seiteninhalt eingefügt; Änderungen über „Speichern unter...“ sichern.');
       AddSection('Bilder in PDF-Seiten einfügen',
-        'Wählen Sie „Bild einfügen...“ im Werkzeugmenü „Einfügen...“, im Kontextmenü der PDF-Seite oder im Kontextmenü der PDF-Miniaturansichten. '
-        + 'Wählen Sie ein PNG-, JPEG-, BMP- oder TIFF-Bild (.tif/.tiff). Bei mehrseitigen TIFF-Dateien wählen Sie die gewünschte Seite. Die Vorschau erscheint auf der PDF-Seite; mit einem Linksklick platzieren Sie das Bild. '
-        + 'Mit der linken Maustaste können Sie das platzierte Bild bis zum Speichern verschieben. '
-        + 'Über die Eckpunkte lässt sich die Größe direkt mit der Maus verändern. '
-        + 'Beim Speichern wird das platzierte Bild übernommen; Enter ist nicht erforderlich. Mit Esc verwerfen Sie die Vorschau. '
-        + 'Mit „Rückgängig“ und „Wiederholen“ können Sie vor dem Speichern das Platzieren, Verschieben und Skalieren rückgängig machen und wiederholen. '
-        + 'Speichern Sie die PDF und öffnen Sie sie zur Kontrolle erneut. Das Bild wird als PDF-Seiteninhalt eingefügt.');
+        'Wählen Sie „Bild einfügen...“ im Werkzeugmenü „Einfügen...“, im Kontextmenü der PDF-Seite oder im Kontextmenü der PDF-Miniaturansichten. Wählen Sie ein PNG-, JPEG-, BMP- oder TIFF-Bild (.tif/.tiff).' + sLineBreak + sLineBreak +
+        'Bei mehrseitigen TIFF-Dateien wählen Sie die gewünschte Seite. Die Vorschau erscheint auf der PDF-Seite; mit einem Linksklick platzieren Sie das Bild.' + sLineBreak + sLineBreak +
+        'Mit der linken Maustaste können Sie das platzierte Bild bis zum Speichern verschieben. Über die Eckpunkte lässt sich die Größe direkt mit der Maus verändern.' + sLineBreak + sLineBreak +
+        'Beim Speichern wird das platzierte Bild übernommen; Enter ist nicht erforderlich. Mit Esc verwerfen Sie die Vorschau. Mit „Rückgängig“ und „Wiederholen“ können Sie vor dem Speichern das Platzieren, Verschieben und Skalieren rückgängig machen und wiederholen.' + sLineBreak + sLineBreak +
+        'Speichern Sie die PDF und öffnen Sie sie zur Kontrolle erneut. Das Bild wird als PDF-Seiteninhalt eingefügt.');
       AddSection('Vorhandene PDF-Objekte verschieben, skalieren und drehen',
-        'Unter „Bearbeiten > PDF-Objekte bearbeiten“ den Objektmodus aktivieren. '
-        + 'Vorhandene Texte, Bilder oder Vektorpfade anklicken, um sie auszuwählen. '
-        + 'Das markierte Objekt mit gedrückter linker Maustaste verschieben oder '
-        + 'über den rechten unteren Eckgriff skalieren. '
-        + 'Mit dem Drehgriff oberhalb des Auswahlrahmens das Objekt bei sichtbarer Live-Vorschau und Winkelanzeige drehen. Umschalt rastet in 15°-Schritten ein. Der Mauszeiger zeigt einen festen Links-Rechts-Pfeil. '
-        + 'Der Auswahlrahmen bleibt nach einer Änderung sichtbar. Pfeiltasten verschieben um 1 Pixel, Umschalt+Pfeiltasten um 10 Pixel. '
-        + 'Einmal ESC beendet die Objektbearbeitung. Rückgängig/Wiederholen unterstützt Objekttransformationen. '
-        + 'Änderungen speichern und die PDF erneut öffnen. '
-        + 'Komplexe Zeichnungen können aus mehreren getrennten PDF-Objekten bestehen.');
-      AddSection('Objektplatzierung und Schriftformatierung', 'Verschieben Sie eingefügte Texte, Bilder und Hyperlinks vor der Bestätigung mit OK. ESC verwirft die Platzierung. Text und Hyperlinks verwenden gemeinsame Einstellungen für Schriftart, Größe, Fett, Kursiv und Unterstrichen. Hyperlinks sind blau; die Textfarbe normaler Texte bleibt wählbar.');
+        'Unter „Bearbeiten > PDF-Objekte bearbeiten“ den Objektmodus aktivieren. Vorhandene Texte, Bilder oder Vektorpfade anklicken, um sie auszuwählen. Das markierte Objekt mit gedrückter linker Maustaste verschieben oder über den rechten unteren Eckgriff skalieren.' + sLineBreak + sLineBreak +
+        'Mit dem Drehgriff oberhalb des Auswahlrahmens das Objekt bei sichtbarer Live-Vorschau und Winkelanzeige drehen. Umschalt rastet in 15°-Schritten ein. Der Mauszeiger zeigt einen festen Links-Rechts-Pfeil.' + sLineBreak + sLineBreak +
+        'Der Auswahlrahmen bleibt nach einer Änderung sichtbar. Pfeiltasten verschieben um 1 Pixel, Umschalt+Pfeiltasten um 10 Pixel. Einmal ESC beendet die Objektbearbeitung.' + sLineBreak + sLineBreak +
+        'Seiten mit nicht unterstützten Spezialobjekten (z. B. Farbverläufen) sind zum Schutz des Seiteninhalts im Objektmodus gesperrt. Die Dokumenteigenschaften (Strg+D) weisen gesperrte Seiten separat aus. Die Auswahl garantiert keine erfolgreiche Bearbeitung.' + sLineBreak + sLineBreak +
+        'Rückgängig/Wiederholen unterstützt Objekttransformationen. Änderungen speichern und die PDF erneut öffnen. Komplexe Zeichnungen können aus mehreren getrennten PDF-Objekten bestehen.');
+      AddSection('Objektplatzierung und Schriftformatierung',
+        'Verschieben Sie eingefügte Texte, Bilder und Hyperlinks vor der Bestätigung mit OK. ESC verwirft die Platzierung. Text und Hyperlinks verwenden gemeinsame Einstellungen für Schriftart, Größe, Fett, Kursiv und Unterstrichen.' + sLineBreak + sLineBreak +
+        'Hyperlinks sind blau; die Textfarbe normaler Texte bleibt wählbar.');
       AddSection('Textwasserzeichen hinzufügen',
-        'Klicken Sie mit der rechten Maustaste in die PDF-Miniaturansicht und wählen Sie '
-        + '„Textwasserzeichen hinzufügen...“. Geben Sie den Text ein und wählen Sie Schriftgröße, '
-        + 'Deckkraft, Drehwinkel sowie die aktuelle oder alle Seiten. Speichern Sie anschließend die PDF.');
+        'Klicken Sie mit der rechten Maustaste in die PDF-Miniaturansicht und wählen Sie „Textwasserzeichen hinzufügen...“. Geben Sie den Text ein und wählen Sie Schriftgröße, Deckkraft, Drehwinkel sowie die aktuelle oder alle Seiten.' + sLineBreak + sLineBreak +
+        'Speichern Sie anschließend die PDF.');
       AddSection('Bildwasserzeichen hinzufügen',
         'Wählen Sie „Bildwasserzeichen hinzufügen...“ im Kontextmenü der PDF-Miniaturansicht. '
         + 'Wählen Sie eine JPG- oder PNG-Datei und stellen Sie Größe, Deckkraft, Drehwinkel und '
         + 'Seitenbereich ein. Speichern Sie anschließend die PDF.');
       AddSection('Wasserzeichen rückgängig machen und wiederholen',
-        'Nach dem Einfügen eines Text- oder Bildwasserzeichens wird die Symbolleiste „Werkzeuge“ ' +
-        'eingeblendet, damit Rückgängig und Wiederholen erreichbar sind. Ein Wasserzeichen auf ' +
-        'allen Seiten kann als gemeinsamer Schritt rückgängig gemacht und wiederhergestellt werden. ' +
-        'Prüfen Sie das Ergebnis vor dem Speichern der PDF.');
+        'Nach dem Einfügen eines Text- oder Bildwasserzeichens wird die Symbolleiste „Werkzeuge“ eingeblendet, damit Rückgängig und Wiederholen erreichbar sind.' + sLineBreak + sLineBreak +
+        'Ein Wasserzeichen auf allen Seiten kann als gemeinsamer Schritt rückgängig gemacht und wiederhergestellt werden. Prüfen Sie das Ergebnis vor dem Speichern der PDF.');
       AddSection('Hyperlinks hinzufügen und verschieben',
-        'Wählen Sie „Hyperlink hinzufügen...“ im Kontextmenü der PDF-Miniaturansicht und ziehen Sie '
-        + 'mit der Maus einen Bereich auf der PDF-Seite auf. Geben Sie den sichtbaren Anzeigetext und '
-        + 'eine Webadresse oder E-Mail-Adresse ein. Der Text erscheint blau und unterstrichen. '
-        + 'Beim Überfahren zeigt ein Hinweis das Linkziel und der Mauszeiger wird zur Hand. '
-        + 'Mit gedrückter Strg-Taste und linker Maustaste verschieben Sie Text, Unterstrich und '
-        + 'anklickbaren Linkbereich gemeinsam. Speichern Sie die PDF, um die Änderungen zu übernehmen. '
-        + 'Diese Bearbeitungsfunktionen stehen nur für PDF-Dateien zur Verfügung, nicht für Bilder.');
+        'Wählen Sie „Hyperlink hinzufügen...“ im Kontextmenü der PDF-Miniaturansicht und ziehen Sie mit der Maus einen Bereich auf der PDF-Seite auf. Geben Sie den sichtbaren Anzeigetext und eine Webadresse oder E-Mail-Adresse ein.' + sLineBreak + sLineBreak +
+        'Der Text erscheint blau und unterstrichen. Beim Überfahren zeigt ein Hinweis das Linkziel und der Mauszeiger wird zur Hand. Mit gedrückter Strg-Taste und linker Maustaste verschieben Sie Text, Unterstrich und anklickbaren Linkbereich gemeinsam.' + sLineBreak + sLineBreak +
+        'Speichern Sie die PDF, um die Änderungen zu übernehmen. Diese Bearbeitungsfunktionen stehen nur für PDF-Dateien zur Verfügung, nicht für Bilder.');
       AddSection('HTTPS bei Hyperlinks automatisch ergänzen',
-        'Beim Hinzufügen eines Hyperlinks wird einer Webadresse ohne http:// oder https:// automatisch https:// vorangestellt. '
-        + 'Bereits vorhandene http://- und https://-Angaben bleiben unverändert. E-Mail-Adressen erhalten mailto:. '
-        + 'Beispiel: beispiel.de wird zu https://beispiel.de.');
+        'Beim Hinzufügen eines Hyperlinks wird einer Webadresse ohne http:// oder https:// automatisch https:// vorangestellt. Bereits vorhandene http://- und https://-Angaben bleiben unverändert.' + sLineBreak + sLineBreak +
+        'E-Mail-Adressen erhalten mailto:. Beispiel: beispiel.de wird zu https://beispiel.de.');
       AddSection('Ungültige Hyperlink-Adresse korrigieren',
         'Bei einer ungültigen Hyperlink-Adresse bleibt der Eingabedialog zur Korrektur verfügbar. ' +
         'Der eingegebene Anzeigetext bleibt erhalten; das Linkziel kann berichtigt werden.');
       AddSection('Hyperlinks verwalten',
-        'Klicken Sie mit der rechten Maustaste in die PDF-Miniaturansicht und wählen Sie ' +
-        '„Hyperlinks verwalten...“. Die Übersicht zeigt URI-Hyperlinks mit Seitenzahl, ' +
-        'Anzeigetext und Linkziel. Sie können zur betreffenden Seite springen, das Linkziel ' +
-        'ändern oder die anklickbare Linkannotation löschen. Beim Löschen bleibt der sichtbare ' +
-        'Text erhalten. Speichern Sie die PDF, um die Änderungen zu übernehmen.');
+        'Klicken Sie mit der rechten Maustaste in die PDF-Miniaturansicht und wählen Sie „Hyperlinks verwalten...“. Die Übersicht zeigt URI-Hyperlinks mit Seitenzahl, Anzeigetext und Linkziel.' + sLineBreak + sLineBreak +
+        'Sie können zur betreffenden Seite springen, das Linkziel ändern oder die anklickbare Linkannotation löschen. Beim Löschen bleibt der sichtbare Text erhalten.' + sLineBreak + sLineBreak +
+        'Speichern Sie die PDF, um die Änderungen zu übernehmen.');
       AddSection('10. Formulare und Unterschriften', '');
       AddSection('Interaktive PDF-Formulare (AcroForm)',
-        'Textfelder und mehrzeilige Notizfelder direkt in der PDF ausfüllen. Unterstützt werden außerdem Kontrollkästchen, Optionsfelder, Dropdown-Listen und echte PDF-Listenfelder. '
-        + 'Mit Tab wechseln Sie zwischen bearbeitbaren Feldern. Versteckte, unsichtbare und nicht anzeigbare Felder werden übersprungen.');
+        'Textfelder und mehrzeilige Notizfelder direkt in der PDF ausfüllen. Unterstützt werden außerdem Kontrollkästchen, Optionsfelder, Dropdown-Listen und echte PDF-Listenfelder.' + sLineBreak + sLineBreak +
+        'Mit Tab wechseln Sie zwischen bearbeitbaren Feldern. Versteckte, unsichtbare und nicht anzeigbare Felder werden übersprungen.');
       AddSection('Auswahlfelder, Pflichtfelder und Unicode',
-        'In unterstützten Listenfeldern können Sie einzelne oder mit Strg mehrere Einträge auswählen. '
-        + 'Feldbezeichnungen und Werte können Unicode-Zeichen einschließlich Umlauten und Sonderzeichen enthalten. '
-        + 'Pflichtfelder und schreibgeschützte Feldeigenschaften werden berücksichtigt, soweit das PDF-Formular dies unterstützt.');
+        'In unterstützten Listenfeldern können Sie einzelne oder mit Strg mehrere Einträge auswählen. Feldbezeichnungen und Werte können Unicode-Zeichen einschließlich Umlauten und Sonderzeichen enthalten.' + sLineBreak + sLineBreak +
+        'Pflichtfelder und schreibgeschützte Feldeigenschaften werden berücksichtigt, soweit das PDF-Formular dies unterstützt.');
       AddSection('Mehrzeilige Formulareingabe',
         'In mehrzeiligen Formularfeldern erzeugen Enter und Umschalt+Enter Zeilenumbrüche. '
         + 'Die Schrift bleibt während der Eingabe gut lesbar.');
@@ -4397,176 +4679,132 @@ begin
         'Interaktive Formularfelder können zur leichteren Erkennung hervorgehoben werden. '
         + 'Die Schrift des temporären Eingabeeditors passt sich dem PDF-Zoom an, auch während einer aktiven Bearbeitung.');
       AddSection('JavaScript (V8) und automatische Berechnungen',
-        'Unterstützte AcroForm-JavaScript-Aktionen können Eingaben prüfen und berechnete Werte aktualisieren, '
-        + 'auch bei Änderungen von Kontrollkästchen und Optionsfeldern. Berechnungsergebnisse auf anderen '
-        + 'Seiten werden beim Anzeigen aktualisiert, ohne dass die PDF zuvor gespeichert und erneut '
-        + 'geöffnet werden muss. Die JavaScript-Kompatibilität hängt vom Formular und von PDFium/V8 ab.');
+        'Unterstützte AcroForm-JavaScript-Aktionen können Eingaben prüfen und berechnete Werte aktualisieren, auch bei Änderungen von Kontrollkästchen und Optionsfeldern.' + sLineBreak + sLineBreak +
+        'Berechnungsergebnisse auf anderen Seiten werden beim Anzeigen aktualisiert, ohne dass die PDF zuvor gespeichert und erneut geöffnet werden muss. Die JavaScript-Kompatibilität hängt vom Formular und von PDFium/V8 ab.');
       AddSection('Statische XFA-Formulare',
-        'Unterstützte statische XFA-Formulare lassen sich über ihre interaktiven Felder bearbeiten. '
-        + 'Beim Speichern werden die zugehörigen XFA-Datensätze mit den AcroForm-Feldwerten synchronisiert, '
-        + 'soweit die Formularstruktur dies zulässt. Dynamische XFA-Formulare und beliebige XFA-Strukturen '
-        + 'werden nicht uneingeschränkt unterstützt.');
+        'Unterstützte statische XFA-Formulare lassen sich über ihre interaktiven Felder bearbeiten. Beim Speichern werden die zugehörigen XFA-Datensätze mit den AcroForm-Feldwerten synchronisiert, soweit die Formularstruktur dies zulässt.' + sLineBreak + sLineBreak +
+        'Dynamische XFA-Formulare und beliebige XFA-Strukturen werden nicht uneingeschränkt unterstützt.');
       AddSection('Ausgefüllte PDF-Formulare speichern',
-        'Speichern Sie die ausgefüllte PDF und öffnen Sie sie erneut, um Eingaben und Auswahlen zu kontrollieren. '
-        + 'Mit „Speichern unter...“ können Sie bei Bedarf das Original erhalten. Manche Formulare benötigen PDF-Funktionen, die dieser Viewer nicht unterstützt.');
+        'Speichern Sie die ausgefüllte PDF und öffnen Sie sie erneut, um Eingaben und Auswahlen zu kontrollieren. Mit „Speichern unter...“ können Sie bei Bedarf das Original erhalten.' + sLineBreak + sLineBreak +
+        'Manche Formulare benötigen PDF-Funktionen, die dieser Viewer nicht unterstützt.');
       AddSection('Unterschrift zeichnen oder importieren',
-        'Klicken Sie mit der rechten Maustaste auf eine PDF-Seite oder eine PDF-Miniatur '
-        + 'und wählen Sie „Unterschrift hinzufügen...“. Zeichnen Sie mit der Maus, '
-        + 'importieren Sie eine PNG-Datei oder wählen Sie eine gespeicherte Unterschrift. '
-        + 'Die Signatur kann als unverschlüsselte PNG-Datei im portablen Ordner „Signaturen“ gespeichert werden.');
+        'Klicken Sie mit der rechten Maustaste auf eine PDF-Seite oder eine PDF-Miniatur und wählen Sie „Unterschrift hinzufügen...“. Zeichnen Sie mit der Maus, importieren Sie eine PNG-Datei oder wählen Sie eine gespeicherte Unterschrift.' + sLineBreak + sLineBreak +
+        'Die Signatur kann als unverschlüsselte PNG-Datei im portablen Ordner „Signaturen“ gespeichert werden.');
       AddSection('Unterschrift platzieren und anpassen',
-        'Stellen Sie die Breite zwischen 5 und 200 mm über Zahlenfeld oder Schieberegler ein. '
-        + 'Ein Klick in die Reglerspur ändert den Wert um 10 mm, die Pfeiltasten um 1 mm. '
-        + 'Vor dem Übernehmen können Sie die Unterschrift mit der Maus oder den Pfeiltasten verschieben '
-        + '(Umschalt + Pfeiltaste: 10 Pixel) und an den Eckpunkten proportional skalieren. '
-        + 'Mit Enter wird die Unterschrift übernommen, mit Esc verworfen. '
-        + 'Der transparente Hintergrund bleibt erhalten. Speichern Sie anschließend die PDF.');
+        'Stellen Sie die Breite zwischen 5 und 200 mm über Zahlenfeld oder Schieberegler ein. Ein Klick in die Reglerspur ändert den Wert um 10 mm, die Pfeiltasten um 1 mm.' + sLineBreak + sLineBreak +
+        'Vor dem Übernehmen können Sie die Unterschrift mit der Maus oder den Pfeiltasten verschieben (Umschalt + Pfeiltaste: 10 Pixel) und an den Eckpunkten proportional skalieren.' + sLineBreak + sLineBreak +
+        'Mit Enter wird die Unterschrift übernommen, mit Esc verworfen. Der transparente Hintergrund bleibt erhalten. Speichern Sie anschließend die PDF.');
       AddSection('Gespeicherte Unterschriften verwalten',
-        'Gespeicherte Unterschriften können ausgewählt, umbenannt oder gelöscht werden. '
-        + 'Die Vorschaubilder ordnen sich beim Ändern der Fenstergröße automatisch neu an. '
-        + 'Beachten Sie, dass lokal gespeicherte PNG-Dateien nicht verschlüsselt sind.');
+        'Gespeicherte Unterschriften können ausgewählt, umbenannt oder gelöscht werden. Die Vorschaubilder ordnen sich beim Ändern der Fenstergröße automatisch neu an.' + sLineBreak + sLineBreak +
+        'Beachten Sie, dass lokal gespeicherte PNG-Dateien nicht verschlüsselt sind.');
       AddSection('11. Datenschutz und Schwärzung', '');
       AddSection('Sichere Schwärzung: Vorschau und endgültige Anwendung',
-        'Wählen Sie unter „Schwärzung“ die Funktion „Zum Schwärzen markieren“ und ziehen Sie Rechtecke über die zu entfernenden Inhalte. '
-        + 'Die Rechtecke sind zunächst nur eine Vorschau: Der ursprüngliche PDF-Inhalt bleibt bis zur endgültigen Schwärzung erhalten und durchsuchbar. '
-        + 'Mit „Rückgängig“ und „Wiederholen“ können Sie vorgemerkte Rechtecke bearbeiten; mit Esc verwerfen Sie diese. '
-        + 'Die orange Schaltfläche „Endgültig schwärzen...“ befindet sich unter „Schwärzung“. '
-        + 'Sie ist aktiv, sobald mindestens ein Schwärzungsrechteck vorgemerkt wurde. '
-        + 'Klicken Sie darauf, bestätigen Sie den Vorgang und speichern Sie das Ergebnis als neue PDF-Datei. '
-        + 'Betroffene Seiten werden vollständig mit 300 DPI gerastert; die schwarzen Schwärzungen sind fest eingearbeitet. '
-        + 'Textauswahl und Textsuche sind auf diesen Seiten anschließend nicht mehr möglich. Lesezeichen werden nicht übernommen. '
-        + 'Die Original-PDF wird nicht überschrieben. Prüfen Sie die neue Datei vor der Weitergabe.');
+        'Wählen Sie unter „Schwärzung“ die Funktion „Zum Schwärzen markieren“ und ziehen Sie Rechtecke über die zu entfernenden Inhalte. Die Rechtecke sind zunächst nur eine Vorschau: Der ursprüngliche PDF-Inhalt bleibt bis zur endgültigen Schwärzung erhalten und durchsuchbar.' + sLineBreak + sLineBreak +
+        'Mit „Rückgängig“ und „Wiederholen“ können Sie vorgemerkte Rechtecke bearbeiten; mit Esc verwerfen Sie diese. Die orange Schaltfläche „Endgültig schwärzen...“ befindet sich unter „Schwärzung“.' + sLineBreak + sLineBreak +
+        'Sie ist aktiv, sobald mindestens ein Schwärzungsrechteck vorgemerkt wurde. Klicken Sie darauf, bestätigen Sie den Vorgang und speichern Sie das Ergebnis als neue PDF-Datei.' + sLineBreak + sLineBreak +
+        'Betroffene Seiten werden vollständig mit 300 DPI gerastert; die schwarzen Schwärzungen sind fest eingearbeitet. Textauswahl und Textsuche sind auf diesen Seiten anschließend nicht mehr möglich.' + sLineBreak + sLineBreak +
+        'Lesezeichen werden nicht übernommen. Die Original-PDF wird nicht überschrieben. Prüfen Sie die neue Datei vor der Weitergabe.');
       AddSection('Schwärzungsprüfbericht',
-        'Wenn „Bearbeiten“ und „Schwärzung (Vorschau)“ aktiv sind und mindestens ein Rechteck vorgemerkt ist, öffnen Sie den Prüfbericht mit Strg+Umschalt+R. '
-        + 'Er zeigt die Anzahl vorgemerkter, analysierter und fehlgeschlagener Bereiche sowie betroffene Seitenobjekte: Text, Bilder, Pfade/Vektoren und sonstige Objekte. '
-        + 'Er unterscheidet vollständig enthaltene und teilweise betroffene Objekte, gliedert teilweise betroffene Objekte nach Art und nennt Objekte mit unbekannten Grenzen. '
-        + 'Zusätzlich werden betroffene Annotationen erfasst, darunter Kommentare/Markierungen, Formular-/Signatur-Widgets und sonstige Annotationen sowie Mehrfachtreffer durch mehrere Bereiche. '
-        + 'Der Bericht analysiert die vorgemerkten Bereiche; er bedeutet nicht, dass Inhalte bereits entfernt wurden. '
-        + 'Wenn ein Bereich nicht vollständig geprüft werden kann, wird die endgültige Schwärzung abgebrochen und keine Ausgabedatei erstellt.');
+        'Wenn „Bearbeiten“ und „Schwärzung (Vorschau)“ aktiv sind und mindestens ein Rechteck vorgemerkt ist, öffnen Sie den Prüfbericht mit Strg+Umschalt+R. Er zeigt die Anzahl vorgemerkter, analysierter und fehlgeschlagener Bereiche sowie betroffene Seitenobjekte: Text, Bilder, Pfade/Vektoren und sonstige Objekte.' + sLineBreak + sLineBreak +
+        'Er unterscheidet vollständig enthaltene und teilweise betroffene Objekte, gliedert teilweise betroffene Objekte nach Art und nennt Objekte mit unbekannten Grenzen.' + sLineBreak + sLineBreak +
+        'Zusätzlich werden betroffene Annotationen erfasst, darunter Kommentare/Markierungen, Formular-/Signatur-Widgets und sonstige Annotationen sowie Mehrfachtreffer durch mehrere Bereiche.' + sLineBreak + sLineBreak +
+        'Der Bericht analysiert die vorgemerkten Bereiche; er bedeutet nicht, dass Inhalte bereits entfernt wurden. Wenn ein Bereich nicht vollständig geprüft werden kann, wird die endgültige Schwärzung abgebrochen und keine Ausgabedatei erstellt.');
       AddSection('Sichere Schwärzung: Schaltfläche und Ausgabedatei',
-        'Die Schaltfläche „Endgültig schwärzen...“ befindet sich unter „Schwärzung“. Sie ist nur beim Werkzeug „Schwärzung (Vorschau)“ orange hervorgehoben. '
-        + 'Beim Wechsel zu einem anderen Zeichenwerkzeug verschwindet die orange Farbe und die Schaltfläche wird deaktiviert. '
-        + 'Vor der endgültigen Schwärzung werden alle vorgemerkten Bereiche geprüft; danach folgen eine Sicherheitsabfrage und „Speichern unter...“. '
-        + 'Die Originaldatei kann nicht als Ausgabedatei gewählt werden. Betroffene Seiten werden mit 300 DPI gerastert und die schwarzen Bereiche fest eingearbeitet; '
-        + 'die neue PDF wird anschließend erneut geprüft. Kontrollieren Sie die Ausgabedatei vor der Weitergabe auch visuell und prüfen Sie, dass vertrauliche Inhalte nicht mehr suchbar oder extrahierbar sind. '
-        + 'Die Sicherheitsprüfung bietet keine vollständige forensische Garantie. Bei besonders vertraulichen Dokumenten wird eine zusätzliche unabhängige Prüfung empfohlen.');
+        'Die Schaltfläche „Endgültig schwärzen...“ befindet sich unter „Schwärzung“. Sie ist nur beim Werkzeug „Schwärzung (Vorschau)“ orange hervorgehoben. Beim Wechsel zu einem anderen Zeichenwerkzeug verschwindet die orange Farbe und die Schaltfläche wird deaktiviert.' + sLineBreak + sLineBreak +
+        'Vor der endgültigen Schwärzung werden alle vorgemerkten Bereiche geprüft; danach folgen eine Sicherheitsabfrage und „Speichern unter...“. Die Originaldatei kann nicht als Ausgabedatei gewählt werden.' + sLineBreak + sLineBreak +
+        'Betroffene Seiten werden mit 300 DPI gerastert und die schwarzen Bereiche fest eingearbeitet; die neue PDF wird anschließend erneut geprüft. Kontrollieren Sie die Ausgabedatei vor der Weitergabe auch visuell und prüfen Sie, dass vertrauliche Inhalte nicht mehr suchbar oder extrahierbar sind.' + sLineBreak + sLineBreak +
+        'Die Sicherheitsprüfung bietet keine vollständige forensische Garantie. Bei besonders vertraulichen Dokumenten wird eine zusätzliche unabhängige Prüfung empfohlen.');
       AddSection('12. Dokumentverwaltung', '');
       AddSection('Drucken',
         'Wählen Sie Start > Drucken für das aktive PDF.');
       AddSection('Bearbeiten und Speichern',
-        '„Bearbeiten“ öffnet die Markierungs- und Zeichenwerkzeuge. „Schwärzung (Vorschau)“ zeichnet schwarze Rechtecke über Text. ' +
-        'Der darunterliegende Text wird NICHT entfernt und kann weiterhin extrahiert werden. Keine sichere Schwärzung vertraulicher Inhalte. ' +
-        'Änderungen mit „Speichern unter...“ sichern.');
+        '„Bearbeiten“ öffnet die Markierungs- und Zeichenwerkzeuge. „Schwärzung (Vorschau)“ zeichnet schwarze Rechtecke über Text. Der darunterliegende Text wird NICHT entfernt und kann weiterhin extrahiert werden.' + sLineBreak + sLineBreak +
+        'Keine sichere Schwärzung vertraulicher Inhalte. Änderungen mit „Speichern unter...“ sichern.');
+      AddSection('PDF verschlüsselt speichern',
+        'Datei > Sicherheit > Verschlüsselt speichern erstellt eine AES-256-verschlüsselte Kopie. Das Original bleibt unverändert. Geben Sie optional ein Benutzerpasswort und ein erforderliches Besitzerpasswort an. Wählen Sie die Berechtigungen für Drucken, Modifizieren, Kopieren von Inhalt, Kommentieren, Formulare ausfüllen und Dokumentzusammenstellung. Barrierefreiheit bleibt erlaubt. Änderungen vorher speichern. Bereits verschlüsselte Quellen werden nicht unterstützt. Berechtigungen hängen vom PDF-Leseprogramm ab.');
       AddSection('Speichern unter und ungespeicherte Änderungen',
         '„Speichern unter“ schlägt den Ordner der ursprünglichen PDF vor. '
         + 'Beim Schließen werden die Namen aller geänderten PDFs angezeigt; '
         + 'zur Auswahl stehen „Alle speichern“, „Nicht speichern“ und „Abbrechen“.');
       AddSection('Bilder drehen, speichern und drucken',
-        'Mit den Symbolen drehen Sie Bilder um 90° nach links oder rechts. Nach einer Änderung '
-        + 'wird der Speichern-Button orange. Zoomen, Scrollen und Einpassen gelten nicht als Änderung. '
-        + 'Einzelne Bilder lassen sich über „Speichern unter...“ sichern; bei Abbruch bleibt die '
-        + 'Änderungsanzeige bestehen. Die Ribbon-Gruppe „Bilder“ bietet auch eine Druckfunktion.');
+        'Mit den Symbolen drehen Sie Bilder um 90° nach links oder rechts. Nach einer Änderung wird der Speichern-Button orange. Zoomen, Scrollen und Einpassen gelten nicht als Änderung.' + sLineBreak + sLineBreak +
+        'Einzelne Bilder lassen sich über „Speichern unter...“ sichern; bei Abbruch bleibt die Änderungsanzeige bestehen. Die Ribbon-Gruppe „Bilder“ bietet auch eine Druckfunktion.');
       AddSection('PDFs und Bilder per E-Mail senden',
-        'Wählen Sie „Per E-Mail senden...“ unter Datei > Senden. Die aktuelle Datei ist im Dateidialog vorausgewählt; mit Strg oder Umschalt wählen Sie mehrere PDFs und Bilder. Auf der Startseite können Sie eine zuletzt geöffnete Datei per Rechtsklick direkt anhängen. Speichern Sie Änderungen zuerst. Ein Simple-MAPI-kompatibles E-Mail-Programm ist erforderlich. Die Nachricht wird zur Bearbeitung geöffnet und nicht automatisch versendet.');
-      AddSection('PDF-Inspektor', 'Über Strg+D stehen Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und Bildanalyse zur Verfügung. Die Schriftartenübersicht zeigt Einbettungsstatus und erkennbare eingebettete Schriftprogrammformate. Die Seitenanalyse enthält Papierformate und Drehung. Die Bildanalyse listet auch verschachtelte Bilder einzeln auf, mit Pixelabmessungen, DPI und Farbraum, soweit verfügbar.');
+        'Wählen Sie „Per E-Mail senden...“ unter Datei > Export. Die aktuelle Datei ist im Dateidialog vorausgewählt; mit Strg oder Umschalt wählen Sie mehrere PDFs und Bilder.' + sLineBreak + sLineBreak +
+        'Auf der Startseite können Sie eine zuletzt geöffnete Datei per Rechtsklick direkt anhängen. Speichern Sie Änderungen zuerst. Ein Simple-MAPI-kompatibles E-Mail-Programm ist erforderlich.' + sLineBreak + sLineBreak +
+        'Die Nachricht wird zur Bearbeitung geöffnet und nicht automatisch versendet.');
+      AddSection('PDF-Inspektor',
+        'Über Strg+D stehen Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und Bildanalyse zur Verfügung. Die Schriftartenübersicht zeigt Einbettungsstatus und erkennbare eingebettete Schriftprogrammformate.' + sLineBreak + sLineBreak +
+        'Die Seitenanalyse enthält Papierformate und Drehung. Die Bildanalyse listet auch verschachtelte Bilder einzeln auf, mit Pixelabmessungen, DPI und Farbraum, soweit verfügbar.');
       AddSection('PDF-Metadaten bearbeiten',
-        'Öffnen Sie die Dokumenteigenschaften und wählen Sie „Metadaten bearbeiten...“. '
-        + 'Sie können Titel, Autor, Betreff, Schlüsselwörter und Ersteller ändern. '
-        + 'Wählen Sie „Speichern unter...“ und geben Sie eine Zieldatei an. Sie können eine neue PDF erstellen oder das Überschreiben einer vorhandenen Zieldatei bestätigen. '
-        + 'Der Viewer schreibt zunächst eine temporäre PDF, prüft das Ergebnis mit PDFium und stellt die Datei erst danach bereit. '
-        + 'Wenn das Speichern fehlschlägt oder Sie den Speicherdialog abbrechen, bleiben Ihre Eingaben im Metadatenfenster erhalten. '
-        + 'Die aktuell geöffnete Quell-PDF kann nicht direkt überschrieben werden; wählen Sie einen anderen Dateinamen. '
-        + 'Unterstützt werden ausgewählte klassische, streambasierte und hybride Querverweisstrukturen sowie ausgewählte XMP-Pakete einschließlich unterstützter FlateDecode-Varianten. '
-        + 'Komplexe XMP-Strukturen, Filter und weitere PDF-Sonderfälle können weiterhin abgewiesen werden. '
-        + 'Verschlüsselte und digital signierte PDFs bleiben bewusst geschützt. '
-        + 'Öffnen Sie nach dem Speichern die Zieldatei und prüfen Sie ihre Dokumenteigenschaften.');
+        'Öffnen Sie die Dokumenteigenschaften und wählen Sie „Metadaten bearbeiten...“. Sie können Titel, Autor, Betreff, Schlüsselwörter und Ersteller ändern.' + sLineBreak + sLineBreak +
+        'Wählen Sie „Speichern unter...“ und geben Sie eine Zieldatei an. Sie können eine neue PDF erstellen oder das Überschreiben einer vorhandenen Zieldatei bestätigen.' + sLineBreak + sLineBreak +
+        'Der Viewer schreibt zunächst eine temporäre PDF, prüft das Ergebnis mit PDFium und stellt die Datei erst danach bereit. Wenn das Speichern fehlschlägt oder Sie den Speicherdialog abbrechen, bleiben Ihre Eingaben im Metadatenfenster erhalten.' + sLineBreak + sLineBreak +
+        'Die aktuell geöffnete Quell-PDF kann nicht direkt überschrieben werden; wählen Sie einen anderen Dateinamen. Unterstützt werden ausgewählte klassische, streambasierte und hybride Querverweisstrukturen sowie ausgewählte XMP-Pakete einschließlich unterstützter FlateDecode-Varianten.' + sLineBreak + sLineBreak +
+        'Komplexe XMP-Strukturen, Filter und weitere PDF-Sonderfälle können weiterhin abgewiesen werden. Verschlüsselte und digital signierte PDFs bleiben bewusst geschützt.' + sLineBreak + sLineBreak +
+        'Öffnen Sie nach dem Speichern die Zieldatei und prüfen Sie ihre Dokumenteigenschaften.');
       AddSection('Schrifteinbettung', 'Die Schriftartenübersicht zeigt den Einbettungsstatus, soweit PDFium ihn bereitstellt, auch für Schriften in verschachtelten Formularobjekten. Erkennbare eingebettete Schriftprogrammformate werden angezeigt; verschachtelte Text-, Vektor- und Bildobjekte werden separat gezählt.');
       AddSection('Anlagen und Dokumenteigenschaften',
-        'PDF-Anlagen sind Dateien, die direkt in ein PDF eingebettet sind, zum Beispiel Rechnungen, Tabellen oder ergänzende Dokumente. ' +
-        'So lassen sich zusammengehörige Unterlagen gemeinsam weitergeben und archivieren. ' +
-        'Ein kleines Sternchen (*) an der Büroklammer zeigt an, dass die aktuell angezeigte PDF eingebettete Anlagen enthält. Ohne Sternchen wurden keine eingebetteten Anlagen erkannt. ' +
-        'Der Hinweistext lautet unabhängig vom Vorhandensein von Anlagen immer „PDF-Anlagen anzeigen“. Mit einem Klick auf die Büroklammer können Sie die Anlagenliste ein- oder ausblenden, eingebettete Dateien anzeigen und bei Bedarf extrahieren. ' +
+        'PDF-Anlagen sind Dateien, die direkt in ein PDF eingebettet sind, zum Beispiel Rechnungen, Tabellen oder ergänzende Dokumente. So lassen sich zusammengehörige Unterlagen gemeinsam weitergeben und archivieren.' + sLineBreak + sLineBreak +
+        'Ein kleines Sternchen (*) an der Büroklammer zeigt an, dass die aktuell angezeigte PDF eingebettete Anlagen enthält. Ohne Sternchen wurden keine eingebetteten Anlagen erkannt.' + sLineBreak + sLineBreak +
+        'Der Hinweistext lautet unabhängig vom Vorhandensein von Anlagen immer „PDF-Anlagen anzeigen“. Mit einem Klick auf die Büroklammer können Sie die Anlagenliste ein- oder ausblenden, eingebettete Dateien anzeigen und bei Bedarf extrahieren.' + sLineBreak + sLineBreak +
         'Das Anlagenfenster öffnet sich nahe dem oberen linken Rand des Dokumentbereichs. Die Dokumenteigenschaften informieren unter anderem über das PDF und seine Sicherheitseinstellungen.');
       AddSection('13. Werkzeuge und Export', '');
       AddSection('Visueller Vergleich zweier PDF-Dateien',
-        'Wählen Sie zwei geöffnete PDF-Registerkarten aus und rufen Sie im Menü der Zweifensteransicht '
-        + '„PDFs visuell vergleichen...“ auf. Das separate Vergleichsfenster zeigt beide PDF-Seiten '
-        + 'nebeneinander mit mittiger Trennlinie. Erkannte Unterschiede werden farbig umrahmt. '
-        + 'Mit „Vorheriger“ und „Nächster“ wechseln Sie zwischen den Unterschiedsbereichen. '
-        + '„Anzeigen“ und „Ausblenden“ schalten nur die farbigen Markierungen um; beide PDFs bleiben sichtbar. '
-        + 'Über die Seitennavigation wählen Sie das nächste Seitenpaar. Der Vergleich wird im Hintergrund '
-        + 'berechnet, zeigt den Fortschritt an und lässt sich mit „Abbrechen“ beenden. '
-        + 'Auch kleine Textänderungen werden berücksichtigt; geringfügige Darstellungsabweichungen '
-        + 'und Antialiasing werden gefiltert, um Fehlmarkierungen zu reduzieren. '
-        + 'Die zuletzt verwendete Fenstergröße wird gespeichert. Die Original-PDF-Dateien bleiben unverändert.');
+        'Wählen Sie zwei geöffnete PDF-Registerkarten aus und rufen Sie im Menü der Zweifensteransicht „PDFs visuell vergleichen...“ auf. Das separate Vergleichsfenster zeigt beide PDF-Seiten nebeneinander mit mittiger Trennlinie.' + sLineBreak + sLineBreak +
+        'Erkannte Unterschiede werden farbig umrahmt. Mit „Vorheriger“ und „Nächster“ wechseln Sie zwischen den Unterschiedsbereichen. „Anzeigen“ und „Ausblenden“ schalten nur die farbigen Markierungen um; beide PDFs bleiben sichtbar.' + sLineBreak + sLineBreak +
+        'Über die Seitennavigation wählen Sie das nächste Seitenpaar. Der Vergleich wird im Hintergrund berechnet, zeigt den Fortschritt an und lässt sich mit „Abbrechen“ beenden.' + sLineBreak + sLineBreak +
+        'Auch kleine Textänderungen werden berücksichtigt; geringfügige Darstellungsabweichungen und Antialiasing werden gefiltert, um Fehlmarkierungen zu reduzieren.' + sLineBreak + sLineBreak +
+        'Die zuletzt verwendete Fenstergröße wird gespeichert. Die Original-PDF-Dateien bleiben unverändert.');
       AddSection('Aktive Bearbeitungs- und Messwerkzeuge erkennen',
         'Wenn ein Bearbeitungs- oder Messwerkzeug aktiv ist, wird die entsprechende Schaltfläche fett und orange hervorgehoben. '
         + 'Beim Beenden oder Wechseln des Werkzeugs verschwindet die Hervorhebung.');
       AddSection('Rechtecke auf PDF-Seiten messen',
-        'Unter „Werkzeuge“ den Befehl „Messen“ wählen. '
-        + 'Mit gedrückter linker Maustaste ein Rechteck auf der PDF-Seite aufziehen. '
-        + 'Die Breite erscheint oberhalb des Rechtecks, die Höhe links daneben. '
-        + 'Pro Dokument können mehrere Messrechtecke erstellt werden. Mit Esc den Messmodus beenden.');
+        'Unter „Werkzeuge“ den Befehl „Messen“ wählen. Mit gedrückter linker Maustaste ein Rechteck auf der PDF-Seite aufziehen. Die Breite erscheint oberhalb des Rechtecks, die Höhe links daneben.' + sLineBreak + sLineBreak +
+        'Pro Dokument können mehrere Messrechtecke erstellt werden. Mit Esc den Messmodus beenden.');
       AddSection('Maßeinheiten und Zeichnungsmaßstab',
         'In der Messwerkzeugleiste Millimeter (mm), Zentimeter (cm) oder Zoll (in) auswählen. '
         + 'Über „Maßstab...“ ein Verhältnis wie 1:1 oder 1:50 festlegen. '
         + 'Die angezeigten Maße berücksichtigen die gewählte Einheit und den Maßstab.');
       AddSection('Messungen bearbeiten und rückgängig machen',
-        'Ein Messrechteck mit der rechten Maustaste anklicken, um es zu löschen. '
-        + 'Über „Rückgängig“ und „Wiederholen“ unter „Bearbeiten“ '
-        + 'lassen sich Messänderungen zurücknehmen oder wiederherstellen. '
-        + 'Beim Schließen der Werkzeug-Symbolleiste werden Messrechtecke vorübergehend ausgeblendet; '
-        + 'durch erneutes Aktivieren von „Messen“ werden sie wieder angezeigt.');
+        'Ein Messrechteck mit der rechten Maustaste anklicken, um es zu löschen. Über „Rückgängig“ und „Wiederholen“ unter „Bearbeiten“ lassen sich Messänderungen zurücknehmen oder wiederherstellen.' + sLineBreak + sLineBreak +
+        'Beim Schließen der Werkzeug-Symbolleiste werden Messrechtecke vorübergehend ausgeblendet; durch erneutes Aktivieren von „Messen“ werden sie wieder angezeigt.');
       AddSection('Messbericht und CSV-Export',
-        'Im Dropdown „Messen“ den Eintrag „Messbericht...“ öffnen. '
-        + 'Der Bericht zeigt Seite, Nummer, Breite, Höhe, Einheit und Maßstab. '
-        + 'Mit „Bericht kopieren“ die Tabelle in die Zwischenablage übernehmen '
-        + 'oder mit „Als CSV speichern“ exportieren. '
-        + '„Schließen“ beendet den Bericht, ohne die Messungen zu verändern.');
+        'Im Dropdown „Messen“ den Eintrag „Messbericht...“ öffnen. Der Bericht zeigt Seite, Nummer, Breite, Höhe, Einheit und Maßstab. Mit „Bericht kopieren“ die Tabelle in die Zwischenablage übernehmen oder mit „Als CSV speichern“ exportieren.' + sLineBreak + sLineBreak +
+        '„Schließen“ beendet den Bericht, ohne die Messungen zu verändern.');
       AddSection('Messungen speichern und Kommentare verwalten',
-        'Über „Speichern unter...“ die Messrechtecke einschließlich der Maßangaben '
-        + 'als PDF-Anmerkungen sichern. Die gespeicherten Messungen sind auch '
-        + 'in kompatiblen PDF-Anzeigeprogrammen wie Adobe Reader sichtbar. '
-        + 'Nach dem erneuten Öffnen der PDF lassen sich die Messungen unter '
-        + '„Kommentare verwalten...“ anzeigen. Ein Doppelklick auf einen Eintrag '
-        + 'springt zur zugehörigen PDF-Seite.');
+        'Über „Speichern unter...“ die Messrechtecke einschließlich der Maßangaben als PDF-Anmerkungen sichern. Die gespeicherten Messungen sind auch in kompatiblen PDF-Anzeigeprogrammen wie Adobe Reader sichtbar.' + sLineBreak + sLineBreak +
+        'Nach dem erneuten Öffnen der PDF lassen sich die Messungen unter „Kommentare verwalten...“ anzeigen. Ein Doppelklick auf einen Eintrag springt zur zugehörigen PDF-Seite.');
       AddSection('PDF-Seiten als Bilder exportieren',
-        'Wählen Sie unter Datei > Export '
-        + '„Seiten als Bilder exportieren...“. Wählen Sie PNG, JPEG oder TIFF, '
-        + 'die aktuelle Seite, alle Seiten oder einen Seitenbereich sowie 150, 300 oder 600 DPI. '
-        + 'Jede PDF-Seite wird als eigene Bilddatei exportiert. '
-        + 'Strg+S öffnet weiterhin den normalen PDF-Dialog „Speichern unter...“.');
+        'Wählen Sie unter Datei > Export „Seiten als Bilder exportieren...“. Wählen Sie PNG, JPEG oder TIFF, die aktuelle Seite, alle Seiten oder einen Seitenbereich sowie 150, 300 oder 600 DPI.' + sLineBreak + sLineBreak +
+        'Jede PDF-Seite wird als eigene Bilddatei exportiert. Strg+S öffnet weiterhin den normalen PDF-Dialog „Speichern unter...“.');
       AddSection('PDF-Seiten als Text exportieren',
-        'Wählen Sie unter Datei > Export „Seiten als Text exportieren...“. '
-        + 'Der extrahierbare PDF-Text wird als UTF-8-TXT-Datei gespeichert; als Speicherort wird der Ordner der geöffneten PDF vorgeschlagen. '
-        + 'Die Abschlussmeldung kann mit ESC geschlossen werden. Eingescannte Seiten ohne Textebene benötigen eine separate OCR-Erkennung.');
+        'Wählen Sie unter Datei > Export „Seiten als Text exportieren...“. Der extrahierbare PDF-Text wird als UTF-8-TXT-Datei gespeichert; als Speicherort wird der Ordner der geöffneten PDF vorgeschlagen.' + sLineBreak + sLineBreak +
+        'Die Abschlussmeldung kann mit ESC geschlossen werden. Eingescannte Seiten ohne Textebene benötigen eine separate OCR-Erkennung.');
       AddSection('Eingebettete PDF-Bilder extrahieren',
-        'Über „PDF-Bilder extrahieren...“ werden eingebettete Bildobjekte mit Seitenzahl, Bildnummer, Pixelabmessungen und gegebenenfalls erkanntem JPEG-Originalformat aufgelistet. '
-        + 'Ein Klick zeigt die Bildvorschau. Mit Strg können mehrere Bilder markiert werden; außerdem stehen „Alle auswählen“ und „Auswahl aufheben“ zur Verfügung. '
-        + 'Ausgewählte Bildobjekte lassen sich möglichst im Originalformat (JPEG, andernfalls PNG) oder als PNG, JPEG und TIFF exportieren. '
-        + 'Die Optionen „Ganze Seite (PNG/JPEG/TIFF)“ exportieren die vollständig gerenderte PDF-Seite einschließlich aller sichtbaren Inhalte, nicht nur die einzelnen eingebetteten Bilder. '
-        + 'Manche PDFs speichern ein sichtbares Bild als mehrere waagerechte Bildstreifen. Die Vorschau kann dann das vollständige Seitenmotiv zeigen, während der Export einzelner Bilder weiterhin die getrennten Streifen speichert. '
-        + 'Wählen Sie „Ganze Seite“, um die vollständige Darstellung zu speichern. Die Fenstergröße wird in FreePDFViewer.ini gespeichert; mit Esc schließen Sie das Fenster.');
+        'Über „PDF-Bilder extrahieren...“ werden eingebettete Bildobjekte mit Seitenzahl, Bildnummer, Pixelabmessungen und gegebenenfalls erkanntem JPEG-Originalformat aufgelistet.' + sLineBreak + sLineBreak +
+        'Ein Klick zeigt die Bildvorschau. Mit Strg können mehrere Bilder markiert werden; außerdem stehen „Alle auswählen“ und „Auswahl aufheben“ zur Verfügung.' + sLineBreak + sLineBreak +
+        'Ausgewählte Bildobjekte lassen sich möglichst im Originalformat (JPEG, andernfalls PNG) oder als PNG, JPEG und TIFF exportieren. Die Optionen „Ganze Seite (PNG/JPEG/TIFF)“ exportieren die vollständig gerenderte PDF-Seite einschließlich aller sichtbaren Inhalte, nicht nur die einzelnen eingebetteten Bilder.' + sLineBreak + sLineBreak +
+        'Manche PDFs speichern ein sichtbares Bild als mehrere waagerechte Bildstreifen. Die Vorschau kann dann das vollständige Seitenmotiv zeigen, während der Export einzelner Bilder weiterhin die getrennten Streifen speichert.' + sLineBreak + sLineBreak +
+        'Wählen Sie „Ganze Seite“, um die vollständige Darstellung zu speichern. Die Fenstergröße wird in FreePDFViewer.ini gespeichert; mit Esc schließen Sie das Fenster.');
       AddSection('Dokumenteigenschaften exportieren', 'Beliebige Bereiche der fünf Inspektoransichten als PDF, UTF-8-Text oder CSV exportieren, ohne das Originaldokument zu verändern. PDF- und Textberichte verwenden ausgerichtete Eigenschafts- und Wertespalten, Abschnittsüberschriften und Zeilenumbrüche.');
       AddSection('14. Einstellungen', '');
       AddSection('Sprache und Standardansicht',
         'Verwenden Sie die Registerkarte Optionen für Sprache, Design und Standardansicht.');
       AddSection('Design auswählen',
-        'Fünf Designs stehen zur Auswahl: Standard, Modern Hell, Klassisch Grau, Klassisch Blau '
-        + 'und Eisgrau. Das VCL-Ribbon übernimmt die Farben '
-        + 'des ausgewählten Designs. Wählen Sie das Design im Dropdown „Design“ auf der Registerkarte Optionen.');
+        'Fünf Designs stehen zur Auswahl: Standard, Modern Hell, Klassisch Grau, Klassisch Blau und Eisgrau. Das VCL-Ribbon übernimmt die Farben des ausgewählten Designs.' + sLineBreak + sLineBreak +
+        'Wählen Sie das Design im Dropdown „Design“ auf der Registerkarte Optionen.');
       AddSection('Standardlayout',
-        'Unter „Optionen“ wählen Sie „Automatisch“, „Einzelansicht“, „Doppelansicht“, „Seitenweise“ oder „Durchgehend“. „Automatisch“ berücksichtigt die Layoutvorgabe der PDF; fehlt diese, wird die Einzelansicht mit durchgehendem Scrollen verwendet. Die Einstellung wird in der INI-Datei gespeichert. Gespeicherte Arbeitsbereiche und Sitzungen haben Vorrang.');
+        'Unter „Optionen > Standardansicht“ wählen Sie das Standardlayout (Automatisch, Einzelansicht oder Doppelansicht) und die Standardseitenanzeige (Automatisch, Durchgehend oder Seitenweise) unabhängig voneinander. Für seitenweise Doppelseiten wählen Sie beispielsweise „Doppelansicht“ und „Seitenweise“. „Automatisch“ berücksichtigt die jeweilige Layoutvorgabe der PDF; fehlt diese, wird die Einzelansicht mit durchgehendem Scrollen verwendet.' + sLineBreak + sLineBreak +
+        'Die Einstellung wird in der INI-Datei gespeichert. Gespeicherte Arbeitsbereiche und Sitzungen haben Vorrang.');
       if not RunningAlongsideFreePDF64 then
       AddSection('Optionen: Eigenständiger Viewer',
-        'In der Ribbon-Registerkarte „Datei“ befindet sich die Gruppe „Optionen“ direkt neben der Gruppe „Datei“. ' +
-        'Mit „Mit Windows starten“ wird der Viewer bei der Anmeldung des aktuellen Windows-Benutzers automatisch gestartet; ein Häkchen zeigt den Zustand an. ' +
-        '„Beim Start minimieren“ startet den Viewer ohne geöffnetes PDF minimiert. Ist zusätzlich „Beim Schließen in den Infobereich“ aktiviert, startet er im Windows-Infobereich. ' +
-        'Die Einstellung für den minimierten Start wird in FreePDFViewer.ini gespeichert. Nach dem Verschieben der portablen EXE muss der Autostartpfad erneut eingerichtet werden. ' +
+        'In der Ribbon-Registerkarte „Datei“ befindet sich die Gruppe „Optionen“ direkt neben der Gruppe „Datei“. Mit „Mit Windows starten“ wird der Viewer bei der Anmeldung des aktuellen Windows-Benutzers automatisch gestartet; ein Häkchen zeigt den Zustand an.' + sLineBreak + sLineBreak +
+        '„Beim Start minimieren“ startet den Viewer ohne geöffnetes PDF minimiert. Ist zusätzlich „Beim Schließen in den Infobereich“ aktiviert, startet er im Windows-Infobereich.' + sLineBreak + sLineBreak +
+        'Die Einstellung für den minimierten Start wird in FreePDFViewer.ini gespeichert. Nach dem Verschieben der portablen EXE muss der Autostartpfad erneut eingerichtet werden.' + sLineBreak + sLineBreak +
         '„PDFs verknüpfen …“ öffnet die Einrichtung der PDF-Dateizuordnung. Unter Windows 10/11 muss die Standard-App vom Benutzer selbst bestätigt werden.');
       AddSection('Optionen: Infobereich',
-        '„Beim Schließen in den Infobereich“ ist sowohl beim eigenständigen Viewer als auch beim Betrieb aus dem FreePDF64-Verzeichnis verfügbar. ' +
-        'Ist die Option aktiviert, wird das Fenster beim Schließen in den Windows-Infobereich minimiert, statt das Programm zu beenden. ' +
+        '„Beim Schließen in den Infobereich“ ist sowohl beim eigenständigen Viewer als auch beim Betrieb aus dem FreePDF64-Verzeichnis verfügbar. Ist die Option aktiviert, wird das Fenster beim Schließen in den Windows-Infobereich minimiert, statt das Programm zu beenden.' + sLineBreak + sLineBreak +
         'Die ZIP-Version speichert Einstellungen neben der EXE. Die Einstellung wird in FreePDFViewer.ini im Einstellungsverzeichnis gespeichert. „Datei → Exit“ beendet den Viewer; bei ungespeicherten Änderungen kann eine Speicherabfrage erscheinen.');
       AddSection('4K- und High-DPI-Dialoge',
         'Die globale PDF-Suche und die Verwaltung gespeicherter Arbeitsbereiche verwenden ' +
@@ -4575,17 +4813,32 @@ begin
         'verwenden skalierte Fenstergrößen und umbrechende Texte.');
       AddSection('15. Tastenkombinationen', '');
       AddSection('Datei und Suche',
-        'Strg+O: Öffnen; Strg+S: Speichern; Strg+W: Registerkarte schließen; Strg+D: Dokumenteigenschaften; Strg+F: PDF durchsuchen; Strg+Umschalt+F: Alle PDFs durchsuchen; Strg+Umschalt+A: offene Registerkarten suchen; F3 / Umschalt+F3: nächster / vorheriger Treffer; Strg+C: markierten Text kopieren.');
+        'Strg+O: Öffnen' + sLineBreak +
+        'Strg+S: Speichern' + sLineBreak +
+        'Strg+W: Registerkarte schließen' + sLineBreak +
+        'Strg+D: Dokumenteigenschaften' + sLineBreak +
+        'Strg+F: PDF durchsuchen' + sLineBreak +
+        'Strg+Umschalt+F: Alle PDFs durchsuchen' + sLineBreak +
+        'Strg+Umschalt+A: offene Registerkarten suchen' + sLineBreak +
+        'F3 / Umschalt+F3: nächster / vorheriger Treffer' + sLineBreak +
+        'Strg+C: markierten Text kopieren.');
       AddSection('Navigation, Formulare und Hilfe',
-        'Pos1 / Ende: Dokumentanfang / -ende; Bild hoch / runter: scrollen oder Seiten wechseln; F11: Vollbild; F7: Pflichtfelderbericht; F8 / Umschalt+F8: nächstes / vorheriges Formularfeld; F1: Funktionsübersicht; Alt+F4: Fenster schließen. ESC beendet je nach Kontext ein Werkzeug, einen Dialog oder die aktive Registerkarte.');
+        'Pos1 / Ende: Dokumentanfang / -ende' + sLineBreak +
+        'Bild hoch / runter: scrollen oder Seiten wechseln' + sLineBreak +
+        'F11: Vollbild' + sLineBreak +
+        'F7: Pflichtfelderbericht' + sLineBreak +
+        'F8 / Umschalt+F8: nächstes / vorheriges Formularfeld' + sLineBreak +
+        'F1: Funktionsübersicht' + sLineBreak +
+        'Alt+F4: Fenster schließen.' + sLineBreak +
+        'ESC beendet je nach Kontext ein Werkzeug, einen Dialog oder die aktive Registerkarte.');
       AddSection('16. Problemlösung und Support', '');
       AddSection('Häufige Fragen',
-        'Kein Text auffindbar? Gescannte Seiten ohne Textebene benötigen OCR. Änderungen fehlen? Speichern Sie das bearbeitete Dokument. Arbeitsbereich unvollständig? Prüfen Sie, ob die gespeicherten Dateipfade noch existieren.');
+        'Kein Text auffindbar? Gescannte Seiten ohne Textebene benötigen OCR.' + sLineBreak + sLineBreak +
+        'Änderungen fehlen? Speichern Sie das bearbeitete Dokument.' + sLineBreak + sLineBreak +
+        'Arbeitsbereich unvollständig? Prüfen Sie, ob die gespeicherten Dateipfade noch existieren.');
       AddSection('Fehlerprotokollierung',
-        'Der Viewer protokolliert behandelte Programmfehler automatisch in der Datei FreePDF_Error.log neben der EXE. ' +
-        'Jeder Eintrag enthält Datum und Uhrzeit, Thread-ID, Fehlerkontext, Fehlertyp und Fehlermeldung. ' +
-        'Die Fehlermeldung wird weiterhin im Viewer angezeigt. Damit die Protokolldatei gespeichert werden kann, muss der EXE-Ordner beschreibbar sein. ' +
-        'Dieses Fehlerprotokoll ist unabhängig von FreePDF64ViewerLog.txt für Aktionen der Anlagenverwaltung.');
+        'Der Viewer protokolliert behandelte Programmfehler automatisch in der Datei FreePDF_Error.log neben der EXE. Jeder Eintrag enthält Datum und Uhrzeit, Thread-ID, Fehlerkontext, Fehlertyp und Fehlermeldung.' + sLineBreak + sLineBreak +
+        'Die Fehlermeldung wird weiterhin im Viewer angezeigt. Damit die Protokolldatei gespeichert werden kann, muss der EXE-Ordner beschreibbar sein. Dieses Fehlerprotokoll ist unabhängig von FreePDF64ViewerLog.txt für Aktionen der Anlagenverwaltung.');
       AddSection('Protokolldatei',
         'Der Viewer protokolliert Aktionen der Anlagenverwaltung in der Datei FreePDF64ViewerLog.txt. ' +
         'Sie liegt im selben Ordner wie die EXE und wird bei Bedarf angelegt oder ergänzt. ' +
@@ -4596,12 +4849,8 @@ begin
       AddSection('Glossar und Versionsinformationen',
         'AcroForm: interaktive PDF-Formularfelder. DPI: Auflösung in Punkten pro Zoll. Arbeitsbereich: gespeicherte Dokumentauswahl mit Ansichtseinstellungen. Die aktuelle Programmversion finden Sie unter Hilfe > Über; Versionsinformationen auf der Projektseite.');
       AddSection('Tabler Icons: Lizenz und Weitergabe',
-        'Die Ribbon-Symbole stammen aus Tabler Icons von Paweł Kuna und Mitwirkenden '
-        + 'und stehen unter der MIT-Lizenz. Der vollständige Original-Lizenztext '
-        + 'liegt in TablerIcons/LICENSE.txt und muss bei einer Weitergabe mit '
-        + 'den enthaltenen Symbolen mitgeliefert werden. Das Programm selbst '
-        + 'bleibt unter GNU GPL v3 lizenziert. Weitere Hinweise finden Sie '
-        + 'unter Hilfe → Über. Projektseite: https://github.com/tabler/tabler-icons');
+        'Die Ribbon-Symbole stammen aus Tabler Icons von Paweł Kuna und Mitwirkenden und stehen unter der MIT-Lizenz. Der vollständige Original-Lizenztext liegt in TablerIcons/LICENSE.txt und muss bei einer Weitergabe mit den enthaltenen Symbolen mitgeliefert werden.' + sLineBreak + sLineBreak +
+        'Das Programm selbst bleibt unter GNU GPL v3 lizenziert. Weitere Hinweise finden Sie unter Hilfe → Über. Projektseite: https://github.com/tabler/tabler-icons');
     end;
     if TViewerHelpForm(D).HelpVirtualBar = nil then
     begin
@@ -5442,9 +5691,16 @@ begin
   else FLastPDFZoom := EnsureRange(P, 8, 1000); end;
 end;
 
+// Alte INI-Werte 0..4 bleiben unverändert interpretierbar.
+const
+  DefaultLayoutModes: array[0..9] of Integer = (0, 1, 2, 1, 1, 2, 0, 0, 1, 2);
+  DefaultFlowModes: array[0..9] of Integer = (0, 2, 2, 2, 1, 1, 1, 2, 0, 0);
+  DefaultViewChoices: array[0..2, 0..2] of Integer =
+    ((0, 6, 7), (8, 4, 1), (9, 5, 2));
+
 procedure TPDFTabsForm.FillZoomCombos;
 var
-  Values, Defaults, Layouts: TArray<string>;
+  Values, Defaults, Layouts, Flows: TArray<string>;
   I, J: Integer;
   HeightText, LastText, Selected: string;
 begin
@@ -5467,11 +5723,17 @@ begin
     Values[J] := Defaults[4 + I];
     Inc(J);
   end;
-  Layouts := TArray<string>.Create('Automatisch', 'Einzelansicht', 'Doppelansicht', 'Seitenweise', 'Durchgehend');
+  Layouts := TArray<string>.Create('Automatisch', 'Einzelansicht', 'Doppelansicht');
+  Flows := TArray<string>.Create('Automatisch', 'Durchgehend', 'Seitenweise');
   if SameText(PDFLanguage, 'en') then
-    Layouts := TArray<string>.Create('Automatic', 'Single page', 'Two-page view', 'Single page scrolling', 'Continuous');
+  begin
+    Layouts := TArray<string>.Create('Automatic', 'Single page', 'Two-page view');
+    Flows := TArray<string>.Create('Automatic', 'Continuous', 'Single page scrolling');
+  end;
   FVCLRibbon.SetComboItems(244, Layouts);
-  FVCLRibbon.SetComboValue(244, Layouts[EnsureRange(FDefaultLayout, 0, 4)]);
+  FVCLRibbon.SetComboItems(255, Flows);
+  FVCLRibbon.SetComboValue(244, Layouts[DefaultLayoutModes[FDefaultLayout]]);
+  FVCLRibbon.SetComboValue(255, Flows[DefaultFlowModes[FDefaultLayout]]);
   FVCLRibbon.SetComboItems(115, Values);
   FVCLRibbon.SetComboItems(243, Defaults);
   case FDefaultZoom of
@@ -5997,7 +6259,7 @@ begin
   try
     FSessionRestoreMode := EnsureRange(Ini.ReadInteger('Viewer', 'SessionRestoreMode', 0), 0, 2);
     FDefaultZoom := Ini.ReadInteger('Viewer', 'DefaultZoom', 0);
-    FDefaultLayout := EnsureRange(Ini.ReadInteger('Viewer', 'DefaultLayout', 0), 0, 4);
+    FDefaultLayout := EnsureRange(Ini.ReadInteger('Viewer', 'DefaultLayout', 0), 0, 9);
     FLastPDFZoom := Ini.ReadInteger('Viewer', 'LastPDFZoom', 0);
   finally
     Ini.Free;
@@ -6601,7 +6863,8 @@ begin
     for I := 1 to N do
     begin
       S := Trim(Ini.ReadString('RecentPDFs', 'File' + IntToStr(I), ''));
-      if (S <> '') and (FRecentPDFs.IndexOf(S) < 0) then
+      if (S <> '') and not IsFreePDFTempAttachment(S) and
+         (FRecentPDFs.IndexOf(S) < 0) then
         FRecentPDFs.Add(S);
     end;
   finally
@@ -7414,6 +7677,9 @@ begin
              UpdateFinalStatus;
            end;
          end;
+    259: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage and
+             (ActiveBrowser.PDFiumView <> nil) then
+           ActiveBrowser.PDFiumView.SaveEncryptedPDF;
     220: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage then
            ActiveBrowser.SavePDFAs;
     105: if ActiveBrowser <> nil then
@@ -7508,14 +7774,24 @@ var
   Browser: TPDFBrowserForm;
   Index: Integer;
 begin
-  if CommandId = 244 then
+  if CommandId in [244, 255] then
   begin
-    if SameText(Value, 'Automatisch') then FDefaultLayout := 0
-    else if SameText(Value, 'Einzelansicht') then FDefaultLayout := 1
-    else if SameText(Value, 'Doppelansicht') then FDefaultLayout := 2
-    else if SameText(Value, 'Seitenweise') then FDefaultLayout := 3
-    else if SameText(Value, 'Durchgehend') then FDefaultLayout := 4
-    else Exit;
+    if CommandId = 244 then
+    begin
+      if SameText(Value, 'Automatisch') then Index := 0
+      else if SameText(Value, 'Einzelansicht') then Index := 1
+      else if SameText(Value, 'Doppelansicht') then Index := 2
+      else Exit;
+      FDefaultLayout := DefaultViewChoices[Index, DefaultFlowModes[FDefaultLayout]];
+    end
+    else
+    begin
+      if SameText(Value, 'Automatisch') then Index := 0
+      else if SameText(Value, 'Durchgehend') then Index := 1
+      else if SameText(Value, 'Seitenweise') then Index := 2
+      else Exit;
+      FDefaultLayout := DefaultViewChoices[DefaultLayoutModes[FDefaultLayout], Index];
+    end;
     with TIniFile.Create(ViewerIniFileName) do
     try WriteInteger('Viewer', 'DefaultLayout', FDefaultLayout); finally Free; end;
     Exit;
@@ -7730,7 +8006,7 @@ procedure TPDFTabsForm.SyncVCLRibbonCommands;
 var
   Browser: TPDFBrowserForm;
   HasPDF, HasDocument: Boolean;
-  I: Integer;
+  I, ViewZoomMode: Integer;
 const
   PDFCommands: array[0..35] of Integer =
     (110,111,114,115,123,124,126,127,133,134,135,137,138,141,
@@ -7751,6 +8027,35 @@ begin
     HasDocument := Browser <> nil;
     HasPDF := HasDocument and not Browser.IsBasicImage;
     FVCLRibbon.SetDocumentTools(HasDocument and not HasPDF, HasPDF);
+    ViewZoomMode := -1;
+    if HasPDF then ViewZoomMode := Browser.CurrentPDFZoomMode;
+    // Beschriftungen zeigen den IST-Zustand, Hinweise die Umschaltaktion.
+    FVCLRibbon.SetCommandSelected(114, HasPDF and Browser.WorkspaceSidebarVisible);
+    FVCLRibbon.SetCommandSelected(115, HasPDF and (ViewZoomMode = 1));
+    FVCLRibbon.SetCommandSelected(214, HasPDF and (ViewZoomMode = 2));
+    FVCLRibbon.SetCommandSelected(217, HasPDF and Browser.RibbonHandToolActive);
+    if HasPDF then
+    begin
+      if Browser.WorkspaceTwoPage then
+        FVCLRibbon.SetCommandText(215, 'Doppelansicht', 'Zur Einzelansicht wechseln')
+      else
+        FVCLRibbon.SetCommandText(215, 'Einzelansicht', 'Zur Doppelansicht wechseln');
+      if Browser.WorkspaceContinuous then
+        FVCLRibbon.SetCommandText(216, 'Durchgehend', 'Zur seitenweisen Ansicht wechseln')
+      else
+        FVCLRibbon.SetCommandText(216, 'Seitenweise', 'Zur durchgehenden Ansicht wechseln');
+      if Browser.RibbonHandToolActive then
+        FVCLRibbon.SetCommandText(217, 'Hand: Ein', 'Hand-Werkzeug ausschalten')
+      else
+        FVCLRibbon.SetCommandText(217, 'Hand-Werkzeug', 'PDF-Seite mit der Maus verschieben');
+    end
+    else
+    begin
+      FVCLRibbon.SetCommandText(215, 'Einzelansicht', 'Zur Doppelansicht wechseln');
+      FVCLRibbon.SetCommandText(216, 'Durchgehend', 'Zur seitenweisen Ansicht wechseln');
+      FVCLRibbon.SetCommandText(217, 'Hand-Werkzeug', 'PDF-Seite mit der Maus verschieben');
+    end;
+
     FVCLRibbon.SetCommandEnabled(245, HasPDF);
     for I := 252 to 254 do FVCLRibbon.SetCommandEnabled(I, HasPDF);
     if HasPDF then
@@ -7786,6 +8091,7 @@ begin
       FVCLRibbon.SetCommandEnabled(141, False);
       FVCLRibbon.SetCommandEnabled(142, False);
       FVCLRibbon.SetCommandEnabled(163, False);
+      FVCLRibbon.SetCommandEnabled(259, False);
       FVCLRibbon.SetCommandEnabled(220, False);
       FVCLRibbon.SetCommandEnabled(224, False);
       // Im reinen Vergleichsmodus sind diese globalen Ribbon-Optionen gesperrt.
@@ -7809,7 +8115,7 @@ begin
       if HasPDF then
       begin
         FVCLRibbon.SetPageStatus(Browser.WorkspacePage, Browser.GlobalPageCount);
-        FVCLRibbon.SetZoomPercent(Browser.CurrentPDFZoomPercent, True, Browser.CurrentPDFZoomMode);
+        FVCLRibbon.SetZoomPercent(Browser.CurrentPDFZoomPercent, True, ViewZoomMode);
       end
       else
       begin
@@ -7854,6 +8160,7 @@ begin
     for I := 240 to 242 do FVCLRibbon.SetCommandEnabled(I, True);
     UpdateSessionMode;
     FVCLRibbon.SetCommandEnabled(104, HasPDF); // Direkt speichern
+    FVCLRibbon.SetCommandEnabled(259, HasPDF);
     FVCLRibbon.SetCommandEnabled(220, HasPDF); // PDF speichern unter ...
     FVCLRibbon.SetCommandEnabled(224, HasPDF and (FTabs <> nil) and
       (FTabs.PageCount > 1) and (FSplitHost = nil)); // PDFs zusammenführen
@@ -7881,27 +8188,12 @@ begin
     if HasPDF then
       FVCLRibbon.SetPageStatus(Browser.WorkspacePage, Browser.GlobalPageCount)
     else FVCLRibbon.SetPageStatus(0, 0);
-    if HasPDF then FVCLRibbon.SetZoomPercent(Browser.CurrentPDFZoomPercent, True, Browser.CurrentPDFZoomMode)
+    if HasPDF then FVCLRibbon.SetZoomPercent(Browser.CurrentPDFZoomPercent, True, ViewZoomMode)
     else FVCLRibbon.SetZoomPercent(0, False);
     if HasPDF then FVCLRibbon.SetMeasurementUnit(Browser.WorkspaceMeasureUnit)
     else FVCLRibbon.SetMeasurementUnit(-1);
     for I := 214 to 217 do
       FVCLRibbon.SetCommandEnabled(I, HasPDF);
-    if HasPDF then
-    begin
-      if Browser.WorkspaceTwoPage then
-        FVCLRibbon.SetCommandText(215, 'Einzelansicht', 'Zur Einzelansicht wechseln')
-      else
-        FVCLRibbon.SetCommandText(215, 'Doppelansicht', 'Zur Doppelansicht wechseln');
-      if Browser.WorkspaceContinuous then
-        FVCLRibbon.SetCommandText(216, 'Seitenweise', 'Zur seitenweisen Ansicht wechseln')
-      else
-        FVCLRibbon.SetCommandText(216, 'Durchgehend', 'Zur durchgehenden Ansicht wechseln');
-      if Browser.RibbonHandToolActive then
-        FVCLRibbon.SetCommandText(217, 'Hand: Ein', 'Hand-Werkzeug ausschalten')
-      else
-        FVCLRibbon.SetCommandText(217, 'Hand-Werkzeug', 'PDF-Seite mit der Maus verschieben');
-    end;
     FVCLRibbon.SetCommandEnabled(116, HasPDF);
     FVCLRibbon.SetCommandEnabled(117, HasPDF);
     FVCLRibbon.SetCommandEnabled(119, HasPDF and
@@ -12682,6 +12974,8 @@ var
 
   TempPDFFile: string;
   ButtonAncestor: TWinControl;
+  I: Integer;
+  StillOpen: Boolean;
 begin
   FPDFDisposalTimer.Enabled := False;
   if FTabCloseInProgress then
@@ -12717,7 +13011,17 @@ begin
     PDF.Free;
 
 
-    if IsFreePDFTempAttachment(TempPDFFile) then
+    if FreePDFZipPreviewRoot(TempPDFFile) <> '' then
+    begin
+      StillOpen := False;
+      for I := 0 to FTabs.PageCount - 1 do
+        if SameText(FTabs.Pages[I].Hint, TempPDFFile) then StillOpen := True;
+      for I := 0 to FPendingPDFDisposals.Count - 1 do
+        if SameText(TPDFBrowserForm(FPendingPDFDisposals[I]).PDFFileName,
+          TempPDFFile) then StillOpen := True;
+      if not StillOpen then ReleaseFreePDFZipPreview(TempPDFFile);
+    end
+    else if IsFreePDFTempAttachment(TempPDFFile) then
       ReleasePDFAttachmentTemp(TempPDFFile);
   finally
     if FPendingPDFDisposals.Count > 0 then

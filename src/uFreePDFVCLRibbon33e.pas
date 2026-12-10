@@ -75,7 +75,7 @@ type
     FZoomEdit: TEdit;
     FPageStatusTimer: TTimer;
     FLayoutReady: Boolean;
-    FCommandIndex: array[-192..254] of TList;
+    FCommandIndex: array[-192..255] of TList;
     FUpdateDepth: Integer;
     FWidthsPending: Boolean;
     FViewportPending: Boolean;
@@ -345,6 +345,7 @@ begin
     241: if SameText(PDFLanguage, 'en') then Result := 'Restore the last session without asking.' else Result := 'Letzte Sitzung ohne Nachfrage wiederherstellen.';
     242: if SameText(PDFLanguage, 'en') then Result := 'Start on the home page without asking.' else Result := 'Ohne Nachfrage mit der Startseite beginnen.';
     228: if SameText(PDFLanguage, 'en') then Result := 'Open settings for associating PDF files with FreePDF64 Viewer.' else Result := 'Öffnet die Einstellungen zum Verknüpfen von PDF-Dateien mit FreePDF64-Viewer.';
+    259: if SameText(PDFLanguage, 'en') then Result := 'Save an AES-256 encrypted PDF copy.' else Result := 'Speichert eine AES-256-verschlüsselte PDF-Kopie.';
     220: if SameText(PDFLanguage, 'en') then Result := 'Save the current PDF under a new filename or location.' else Result := 'Speichert das aktuelle PDF unter einem neuen Dateinamen oder Speicherort.';
     -191: if SameText(PDFLanguage, 'en') then Result := 'Export PDF pages as image files, such as PNG, JPEG or TIFF.' else Result := 'Exportiert PDF-Seiten als Bilddateien, beispielsweise PNG, JPEG oder TIFF.';
     -192: if SameText(PDFLanguage, 'en') then Result := 'Export text from PDF pages to a text file.' else Result := 'Exportiert den Text aus PDF-Seiten in eine Textdatei.';
@@ -434,6 +435,7 @@ begin
     else if S = 'Fit page' then Result := 'Seite anpassen'
     else if S = 'Default view' then Result := 'Standardansicht'
     else if S = 'Default layout' then Result := 'Standardlayout'
+    else if S = 'Default page display' then Result := 'Standardseitenanzeige'
     else if S = 'Automatic' then Result := 'Automatisch'
     else if S = 'Single-page view' then Result := 'Einzelansicht'
     else if S = 'Page by page' then Result := 'Seitenweise'
@@ -517,6 +519,7 @@ begin
     else if S = 'Home' then Result := 'Home'
     else if S = 'Open PDFs and images...' then Result := 'PDFs und Bilder öffnen...'
     else if S = 'Reload PDF (discard changes)' then Result := 'PDF neu laden (Änderungen verwerfen)'
+    else if S = 'Save encrypted...' then Result := 'Verschlüsselt speichern...'
     else if S = 'Save PDF as...' then Result := 'PDF speichern unter...'
     else if S = 'Save changes directly to the open PDF (Ctrl+S).' then
       Result := 'Änderungen direkt in der geöffneten PDF speichern (Strg+S).'
@@ -632,6 +635,7 @@ begin
     else if German = 'Nächste Seite' then Result := 'Next page'
     else if German = 'Standardansicht' then Result := 'Default view'
     else if German = 'Standardlayout' then Result := 'Default layout'
+    else if German = 'Standardseitenanzeige' then Result := 'Default page display'
     else if German = 'Automatisch' then Result := 'Automatic'
     else if German = 'Standardvergrößerung' then Result := 'Default zoom'
     else if German = 'Seitenhöhe' then Result := 'Page height'
@@ -702,6 +706,7 @@ begin
     else if German = 'Über FreePDF64' then Result := 'About FreePDF64'
     else if German = 'PDFs und Bilder öffnen...' then Result := 'Open PDFs and images...'
     else if German = 'PDF neu laden (Änderungen verwerfen)' then Result := 'Reload PDF (discard changes)'
+    else if German = 'Verschlüsselt speichern...' then Result := 'Save encrypted...'
     else if German = 'PDF speichern unter...' then Result := 'Save PDF as...'
     else if German = 'Änderungen direkt in der geöffneten PDF speichern (Strg+S).' then
       Result := 'Save changes directly to the open PDF (Ctrl+S).'
@@ -1448,6 +1453,7 @@ begin
     217: CommandId := 145; // Vorläufiger Ersatz für das Handwerkzeug
     218: CommandId := 210; // previous page arrow, embedded Tabler icon
     219: CommandId := 211; // next page arrow, embedded Tabler icon
+    259: CommandId := 104;
     220: CommandId := 104; // save-as uses existing embedded save glyph
     230: CommandId := 210;
     231: CommandId := 211;
@@ -1579,18 +1585,18 @@ begin
     TRibbonSpeedButton(Button).SetRibbonIcon(Filename);
     GlyphWidth := TRibbonSpeedButton(Button).FIcon.Width;
     GlyphHeight := TRibbonSpeedButton(Button).FIcon.Height;
-    // Symbol und Aktion auch nach Registerkartenwechsel synchron halten.
+    // Symbol und aktuellen Ansichtsstatus auch nach Registerkartenwechsel synchron halten.
     // 215 wechselt zwischen Einzel- und Doppelseite, 216 zwischen seitenweisem und fortlaufendem Scrollen.
     if CommandId = 215 then
     begin
-      if Button.Caption = 'Einzelansicht' then
+      if Button.Caption = RibbonText('Einzelansicht') then
         TRibbonSpeedButton(Button).SetViewModeIcon(1, Button.Font.Color)
       else
         TRibbonSpeedButton(Button).SetViewModeIcon(2, Button.Font.Color);
     end
     else if CommandId = 216 then
     begin
-      if Button.Caption = 'Durchgehend' then
+      if Button.Caption = RibbonText('Durchgehend') then
         TRibbonSpeedButton(Button).SetViewModeIcon(4, Button.Font.Color)
       else
         TRibbonSpeedButton(Button).SetViewModeIcon(3, Button.Font.Color);
@@ -1854,7 +1860,7 @@ begin
     // Die kompakte Auswahlliste verwendet wie die Befehlsflächen eine 8-pt-Schrift.
     // Das Tabler-Symbol belegt links 18 Pixel, ohne die Zeile zu verschieben.
     IconFile := ResolveIconFile(CommandId, False, True);
-    if not (CommandId in [243,244]) and ((IconFile <> '') or (CommandId = 115)) then
+    if not (CommandId in [243,244,255]) and ((IconFile <> '') or (CommandId = 115)) then
     begin
       IconControl := TImage.Create(Self);
       IconControl.Parent := Group;
@@ -1899,7 +1905,7 @@ begin
       LabelControl.ShowHint := True;
       LabelControl.OnClick := FitPageClick;
     end;
-    if CommandId in [243,244] then
+    if CommandId in [243,244,255] then
       LabelControl.SetBounds(6, TopPos, 135, 26);
     LabelControl.Transparent := True;
     if CommandId = 115 then
@@ -1947,8 +1953,9 @@ begin
       else
         Combo.SetBounds(LeftPos + 92, TopPos, Max(60, ButtonWidth - 96), 26);
     if CommandId = 244 then Combo.SetBounds(145, 4, 175, 25);
-    if CommandId = 243 then Combo.SetBounds(145, 34, 175, 25);
-    if CommandId in [115, 243, 244] then Combo.DropDownCount := 12;
+    if CommandId = 255 then Combo.SetBounds(145, 34, 175, 25);
+    if CommandId = 243 then Combo.SetBounds(145, 64, 175, 25);
+    if CommandId in [115, 243, 244, 255] then Combo.DropDownCount := 12;
     Combo.OnChange := ComboChanged;
     if CommandId = 115 then
       TRibbonComboBoxAccess(Combo).OnMouseUp := FavoriteMouseUp;
@@ -2108,7 +2115,7 @@ var
     end
     else if (I = 6) and (Name = 'Export') then
     begin
-      if AControl.Tag = 143 then Result := 1;
+      if AControl.Tag in [143, 237] then Result := 1;
     end
     else if (I = 10) and (Name = 'Allgemein') then
     begin
@@ -2213,14 +2220,14 @@ begin
           Needs[K] := RequiredWidth(C);
           Offsets[K] := 0;
           if C is TLabel then
-            if not (C.Tag in [243,244]) then Offsets[K] := D(22);
+            if not (C.Tag in [243,244,255]) then Offsets[K] := D(22);
           if C is TComboBox then
             if C.Tag <> 115 then
             begin
               Offset := D(30);
               for X := 0 to N - 1 do
                 if (Group.Controls[X] is TLabel) and ((Group.Controls[X].Tag = C.Tag) or
-                  ((C.Tag in [243,244]) and (Group.Controls[X].Tag in [243,244]))) then
+                  ((C.Tag in [243,244,255]) and (Group.Controls[X].Tag in [243,244,255]))) then
                   Offset := Max(Offset, D(22) + RequiredWidth(Group.Controls[X]));
               Offsets[K] := Offset;
             end;
@@ -3187,10 +3194,11 @@ begin
           end
           else if C is TComboBox then
           begin
-            if TComboBox(C).Tag in [115, 243, 244] then
+            if TComboBox(C).Tag in [115, 243, 244, 255] then
             begin
               if TComboBox(C).Tag = 115 then TComboBox(C).Hint := DetailedRibbonHint(115)
               else if TComboBox(C).Tag = 244 then TComboBox(C).Hint := RibbonText('Standardlayout')
+              else if TComboBox(C).Tag = 255 then TComboBox(C).Hint := RibbonText('Standardseitenanzeige')
               else TComboBox(C).Hint := RibbonText('Standardvergrößerung');
               for W := 0 to TComboBox(C).Items.Count - 1 do
                 TComboBox(C).Items[W] := RibbonText(RibbonGermanText(TComboBox(C).Items[W]));
@@ -3398,6 +3406,7 @@ begin
         SetComboValue(115, Combo.Items[AViewMode]);
     end;
   end;
+  if not AEnabled then SetComboValue(115, '');
   if FZoomEdit = nil then Exit;
   FZoomEdit.Enabled := AEnabled;
   if not AEnabled then S := '–'
@@ -4063,12 +4072,12 @@ begin
     FTabPreviewCheck.Hint := 'Zeigt eine Vorschau, wenn Sie mit der Maus über eine PDF-Registerkarte fahren.';
   FTabPreviewCheck.ShowHint := True;
   TPanel(FTabPreviewCheck.Parent).Width := 566;
-  AddGroup(1, 'Navigation');
-  AddCommand(1, 217, 'Handwerkzeug', false);
   AddGroup(1, 'Seiten');
   AddCommand(1, 210, 'Vorherige Seite', false);
   AddCommand(1, 211, 'Nächste Seite', false);
   AddCommand(1, 212, 'Seite – von –', false);
+  AddGroup(1, 'Navigation');
+  AddCommand(1, 217, 'Handwerkzeug', false);
   AddGroup(1, 'Bilder');
   // Three coherent columns, top-to-bottom: Zoom, rotation, output.
   // Keeping each related pair vertically adjacent avoids accidental clicks.
@@ -4156,12 +4165,13 @@ begin
   AddCommand(6, 103, 'PDFs und Bilder öffnen...', false);
   AddCommand(6, 163, 'PDF neu laden (Änderungen verwerfen)', false);
   AddCommand(6, 220, 'PDF speichern unter...', false);
-  AddGroup(6, 'Senden');
-  AddCommand(6, 237, 'Per E-Mail senden...', false);
+  AddGroup(6, 'Sicherheit');
+  AddCommand(6, 259, 'Verschlüsselt speichern...', false);
   AddGroup(6, 'Export');
   AddCommand(6, -191, 'Seiten als Bilder exportieren...', false);
   AddCommand(6, -192, 'Seiten als Text exportieren...', false);
   AddCommand(6, 143, 'PDF-Bilder extrahieren...', false);
+  AddCommand(6, 237, 'Per E-Mail senden...', false);
   AddGroup(6, 'Dokument');
   AddCommand(6, 141, 'Dokumenteigenschaften', false);
   AddGroup(6, 'Programm');
@@ -4201,6 +4211,7 @@ begin
   AddTab('Optionen');
   AddGroup(10, 'Standardansicht');
   AddCommand(10, 244, 'Standardlayout', True);
+  AddCommand(10, 255, 'Standardseitenanzeige', True);
   AddCommand(10, 243, 'Standardvergrößerung', True);
   AddGroup(10, 'Sitzungswiederherstellung');
   AddCommand(10, 240, 'Erneute Nachfrage', false);
