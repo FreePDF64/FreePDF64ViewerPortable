@@ -7,11 +7,11 @@
 **More than a PDF viewer.** View, organize, compare and edit your PDFs.<br>
 
 **Workspaces · Personal Bookmarks · Favorites Ribbon**<br>
-**PDF Inspector · Side-by-Side View · PDF Editing**
+**PDF Inspector · Side-by-Side View · PDF Editing · PDF Encryption**
 
 **Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
 
-[**Download – Version 3.5.3**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
+[**Download – Version 3.6.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
 
 [English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
 
@@ -52,6 +52,7 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 | **Customizable Favorites Ribbon** | Build your own command groups, including synchronized zoom controls. |
 | **Cross-document page management** | Drag selected thumbnails onto another PDF tab to copy or move pages without intermediate files. |
 | **PDF inspector (Ctrl+D)** | Examine document information, fonts and embedding, page geometry, and nested image objects with pixel dimensions, DPI and color spaces where available. |
+| **PDF encryption** | Protect PDFs with AES-256, passwords and configurable permissions. |
 | **PDF object editing** | Move, resize and rotate supported existing text, image and vector objects; position new images, text and hyperlinks before confirming. |
 
 These tools are integrated into a portable, locally running application, with no subscription required.
@@ -131,6 +132,7 @@ Return to important passages without modifying the original PDF.
 - **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
 - **Page management:** Resizable thumbnails; reorder pages, copy or move selected pages between PDF tabs, rotate, delete or extract pages.
 - **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
+- **PDF security:** Save encrypted PDFs with user and owner passwords and configurable permissions.
 - **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
 - **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
 - **PDF inspector:** Document information, object editing, font overview, page analysis and recursive image analysis (Ctrl+D).
@@ -158,7 +160,18 @@ Return to important passages without modifying the original PDF.
 
 **Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page objects; pages containing unsupported object types are protected from object transformations.
 
-## New in version 3.5.3
+## New in version 3.6.0
+
+- **PDF encryption:** Save PDFs with AES-256 encryption, user and owner passwords, and configurable permissions for printing, copying, editing, commenting, forms and page management.
+- **Personal bookmarks:** Drag-and-drop sorting, search, filtering and restoration of saved zoom levels and exact page positions.
+- **Document properties:** Export detailed inspection reports as PDF or text.
+- **Navigation and search:** Improved scrolling, keyboard navigation, zoom positioning and search-result highlighting.
+- **Usability and stability:** Refined Ribbon, dialog scaling, bilingual feature overview and bug fixes.
+
+<details>
+<summary>Earlier release highlights</summary>
+
+#### Highlights from version 3.5.3
 
 - **Cross-document page management:** Drag one or more selected thumbnails onto another PDF tab to copy or move pages in their original order. Pages are appended to the destination; safety checks protect unsupported documents.
 - **PDF inspector (Ctrl+D):** Five views for document information, PDF object editing, fonts, page analysis and image analysis. Includes font embedding status and recognizable embedded font program formats, page sizes and rotation, and recursive analysis of text, vector and image objects. Image details include pixel dimensions, DPI and color space where available.
@@ -167,8 +180,6 @@ Return to important passages without modifying the original PDF.
 - **Thumbnail improvements:** Refined selection borders and spacing, stable resizing with the active thumbnail kept visible, and safer thumbnail loading.
 - **Stability and usability:** More informative page-transfer messages, consistent text size before and after confirmation, and updated bilingual feature overview.
 
-<details>
-<summary>Earlier release highlights</summary>
 
 #### Highlights from version 3.5.2
 
@@ -208,6 +219,7 @@ Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Book
 **Third-party libraries and tools:**
 - **[PDFium](https://pdfium.googlesource.com/pdfium/):** PDF rendering and processing, © The PDFium Authors.
 - **[V8](https://v8.dev/):** JavaScript engine, © The V8 Project Authors.
+- **[qpdf](https://github.com/qpdf/qpdf):** PDF encryption (Apache License 2.0). See the license notices supplied with qpdf.
 
 License texts and copyright notices for PDFium, V8, and bundled third-party libraries are included in the **`PDFium`** subfolder (**`LICENSE`** file and **`licenses`** directory). Their respective license terms must be observed when redistributing the software. FreePDF64-Viewer Portable is **not an official product of PDFium, V8, or Google**.
 
@@ -240,6 +252,7 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 | **Individuelles Favoriten-Ribbon** | Eigene Befehlsgruppen einschließlich synchronisierter Zoom-Steuerelemente zusammenstellen. |
 | **Dokumentübergreifende Seitenverwaltung** | Markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen und Seiten ohne Zwischendateien kopieren oder verschieben. |
 | **PDF-Inspektor (Strg+D)** | Dokumentinformationen, Schriftarten und Einbettung, Seitengeometrie sowie verschachtelte Bildobjekte mit Pixelabmessungen, DPI und Farbräumen untersuchen, soweit verfügbar. |
+| **PDF-Verschlüsselung** | PDFs mit AES-256, Passwörtern und einstellbaren Berechtigungen schützen. |
 | **PDF-Objektbearbeitung** | Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; neue Bilder, Texte und Hyperlinks vor der Bestätigung positionieren. |
 
 Diese Werkzeuge sind in einer portablen, lokal ausgeführten Anwendung vereint, ganz ohne Abonnement.
@@ -319,6 +332,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 - **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
 - **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten umsortieren, markierte Seiten zwischen PDF-Registerkarten kopieren oder verschieben, drehen, löschen oder extrahieren.
 - **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
+- **PDF-Sicherheit:** PDFs mit Benutzer- und Besitzerpasswort sowie einstellbaren Berechtigungen verschlüsselt speichern.
 - **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
 - **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
 - **PDF-Inspektor:** Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und rekursive Bildanalyse (Strg+D).
@@ -346,7 +360,18 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 
 **Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Seitenobjekte begrenzt; Seiten mit nicht unterstützten Objekttypen sind vor Objekttransformationen geschützt.
 
-## Neu in Version 3.5.3
+## Neu in Version 3.6.0
+
+- **PDF-Verschlüsselung:** PDFs mit AES-256, Benutzer- und Besitzerpasswort sowie einstellbaren Berechtigungen für Drucken, Kopieren, Bearbeiten, Kommentieren, Formulare und Seitenverwaltung speichern.
+- **Eigene Lesezeichen:** Sortierung per Drag & Drop, Suche, Filterung und Wiederherstellung gespeicherter Zoomstufen und exakter Seitenpositionen.
+- **Dokumenteigenschaften:** Detaillierte Prüfberichte als PDF oder Text exportieren.
+- **Navigation und Suche:** Verbessertes Scrollen, Tastaturnavigation, Zoompositionierung und Suchtreffermarkierung.
+- **Bedienkomfort und Stabilität:** Optimiertes Ribbon, Dialogskalierung, zweisprachige Funktionsübersicht und Fehlerkorrekturen.
+
+<details>
+<summary>Highlights früherer Versionen</summary>
+
+#### Highlights aus Version 3.5.3
 
 - **Dokumentübergreifende Seitenverwaltung:** Eine oder mehrere markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen, um Seiten in ihrer ursprünglichen Reihenfolge zu kopieren oder zu verschieben. Die Seiten werden am Ende des Zieldokuments angehängt; Sicherheitsprüfungen schützen nicht unterstützte Dokumente.
 - **PDF-Inspektor (Strg+D):** Fünf Ansichten für Dokumentinformationen, PDF-Objektbearbeitung, Schriftartenübersicht, Seitenanalyse und Bildanalyse. Mit Schrifteinbettungsstatus und erkennbaren eingebetteten Schriftprogrammformaten, Papierformaten und Drehung sowie rekursiver Analyse von Text-, Vektor- und Bildobjekten. Bilddetails umfassen Pixelabmessungen, DPI und Farbraum, soweit verfügbar.
@@ -355,8 +380,6 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 - **Verbesserte Miniaturansichten:** Optimierte Auswahlrahmen und Abstände, stabile Größenänderung mit sichtbarer aktiver Miniaturansicht und sichereres Nachladen.
 - **Stabilität und Bedienkomfort:** Aussagekräftigere Meldungen zur Seitenübertragung, einheitliche Textgröße vor und nach der Bestätigung und aktualisierte zweisprachige Funktionsübersicht.
 
-<details>
-<summary>Highlights früherer Versionen</summary>
 
 #### Highlights aus Version 3.5.2
 
@@ -396,6 +419,7 @@ Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **
 **Zusatzprogramme und Bibliotheken:**
 - **[PDFium](https://pdfium.googlesource.com/pdfium/):** PDF-Darstellung und -Verarbeitung, © The PDFium Authors.
 - **[V8](https://v8.dev/):** JavaScript-Engine, © The V8 Project Authors.
+- **[qpdf](https://github.com/qpdf/qpdf):** PDF-Verschlüsselung (Apache License 2.0). Die mit qpdf gelieferten Lizenzhinweise beachten.
 
 Die Lizenztexte und Copyright-Hinweise zu PDFium, V8 und eingebundenen Drittanbieter-Bibliotheken befinden sich im mitgelieferten Unterordner **`PDFium`** (Datei **`LICENSE`** und Ordner **`licenses`**). Bei der Weitergabe sind die jeweiligen Lizenzbedingungen zu beachten. FreePDF64-Viewer Portable ist **kein offizielles Produkt von PDFium, V8 oder Google**.
 
