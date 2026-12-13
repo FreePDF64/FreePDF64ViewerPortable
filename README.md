@@ -13,6 +13,9 @@
 
 [**Download – Version 3.6.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
 
+**Your opinion matters! · Deine Meinung zählt!**<br>
+[**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
+
 [English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
 
 </div>
