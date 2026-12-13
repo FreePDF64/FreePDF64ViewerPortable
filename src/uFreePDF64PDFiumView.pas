@@ -8,7 +8,7 @@ uses
   Winapi.Windows, Winapi.Messages, Winapi.CommDlg, Winapi.ShellAPI, Winapi.UxTheme, System.SysUtils, System.Classes, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Buttons, Vcl.Graphics, Vcl.Forms, Vcl.Dialogs, uPDFModernDialogs,
   Vcl.Printers, Vcl.FileCtrl, Vcl.Clipbrd, Vcl.ComCtrls, Vcl.Menus, Vcl.AppEvnts, System.IniFiles, System.Generics.Collections, System.Generics.Defaults, Math,
-  System.NetEncoding, System.Character, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, uFreePDF64PDFiumCore, uPDFSignatureDialog, uPDFSignatureLibrary, uPDFMetadataEditor;
+  System.NetEncoding, System.Character, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, uFreePDF64PDFiumCore, uPDFSignatureDialog, uPDFSignatureLibrary, uPDFMetadataEditor, uPDFEncryption;
 
 const
   PDFZoomSteps: array[0..14] of Integer =
@@ -122,6 +122,8 @@ type
   TPDFiumScrollBox = class(TScrollBox)
   private
     procedure CMDialogKey(var Message: TCMDialogKey); message CM_DIALOGKEY;
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
   public
     property OnMouseWheel;
     property OnKeyDown;
@@ -143,6 +145,9 @@ type
   TPDFiumImage = class(TImage)
   private
     FAfterPaint: TNotifyEvent;
+    FNotePaintEpoch: UInt64;
+    FNotePaintWidth, FNotePaintHeight, FNotePaintPage: Integer;
+    FNotePaintRects: TArray<TRect>;
   protected
     procedure Paint; override;
   public
@@ -244,10 +249,15 @@ type
     FWheelTimer: TTimer;
     FWheelTarget, FWheelExpected: Integer;
     FWheelTick: UInt64;
+    FNotePaintEpoch: UInt64;
     FWheelFraction: Double;
-    FKeyboardScroll: Boolean;
+    FKeyboardScroll, FArrowScroll: Boolean;
+    FArrowKey: Word;
+    FWheelSpeed: Double;
+    FScrollPixelCarry: Double;
     FLastScrollPosition: Integer;
     FRenderScrollDirection: Integer;
+    FLastPageRenderFinished: UInt64;
     FScrollRenderPending: Boolean;
     FLastScrollTick: UInt64;
     FResizePending: Boolean;
@@ -450,7 +460,6 @@ type
     FSelFocusPage, FSelFocusChar: Integer;
 
     FPreviewBitmap: TBitmap;
-    FPreviewLastRect: TRect;
     FPreviewLastRectValid: Boolean;
     FPage: Integer;
     FZoom: Double;
@@ -690,10 +699,13 @@ type
     procedure PaintPage(APreservePage: Boolean = False);
     function GetFirstPageReady: Boolean;
     function GetIsAcroForm: Boolean;
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
   public
     // Rein lesende Voranalyse der aktuell vorgemerkten Schwaerzungsrechtecke.
     function AnalyzePendingRedactions(out AAnalysis: TPDFRedactionBatchAnalysis): Boolean;
     procedure FinalizeRedactionClick(Sender: TObject);
+    procedure SaveEncryptedPDF;
     procedure SavePDFAs;
     procedure TransferPagesTo(ADest: TFreePDF64PDFiumView; const APages: TArray<Integer>; AMove: Boolean);
     property OnThumbDrop: TPDFThumbDropEvent read FOnThumbDrop write FOnThumbDrop;
@@ -799,6 +811,7 @@ type
 procedure ApplyPDFGlyphContrast(AButton: TBitBtn; ADesign: Integer);
 
 implementation
+
 
 function ToolbarHint(const ADeutsch, AEnglish: string): string; forward;
 
@@ -1794,8 +1807,34 @@ begin
 end;
 
 procedure TPDFiumImage.Paint;
+var
+  B: TBitmap;
+  C: TCanvas;
+  R, Clip: TRect;
+  ClipKind: Integer;
+  Copied: Boolean;
 begin
-  inherited Paint;
+  Copied := False;
+  // Nur fertige, unskalierte und undurchsichtige Seiten direkt kopieren.
+  // Zoomvorschau, transparente Bilder und Platzhalter bleiben bei TImage.
+  if (Picture.Graphic is TBitmap) and not Stretch and not Transparent then
+  begin
+    B := TBitmap(Picture.Graphic);
+    if not B.Empty and not B.Transparent and (B.AlphaFormat = afIgnored) and
+       (B.Width = Width) and (B.Height = Height) then
+    begin
+      C := TPDFGraphicCanvasAccess(Self).Canvas;
+      ClipKind := GetClipBox(C.Handle, Clip);
+      if ClipKind = NULLREGION then Exit;
+      if ClipKind <> ERROR then
+      begin
+        if not IntersectRect(R, Clip, ClientRect) then Exit;
+        Copied := BitBlt(C.Handle, R.Left, R.Top, R.Right - R.Left,
+          R.Bottom - R.Top, B.Canvas.Handle, R.Left, R.Top, SRCCOPY);
+      end;
+    end;
+  end;
+  if not Copied then inherited Paint;
   if Assigned(FAfterPaint) then FAfterPaint(Self);
 end;
 
@@ -2282,6 +2321,8 @@ var
   Note: TPDFNote;
   NoteRect: TRect;
   NX, NY: Integer;
+  CacheNotes: Boolean;
+  NoteRects: TArray<TRect>;
 begin
   DrawMeasurement(Sender);
   DrawObjectSelection(Sender);
@@ -2433,10 +2474,34 @@ begin
   if (Sender is TPDFiumImage) and (FCore <> nil) then
   begin
     Img := TPDFiumImage(Sender);
-    for Note in FCore.GetNotes(Img.Tag) do
+    // PDFium nicht bei jedem Paint erneut nach Kommentaren fragen.
+    // Nur innerhalb einer Scrollanimation zwischenspeichern; ausserhalb
+    // bleiben Bearbeitung und Dokumentwechsel auf dem bisherigen Live-Pfad.
+    CacheNotes := Assigned(FWheelTimer) and FWheelTimer.Enabled;
+    if CacheNotes and (Img.FNotePaintEpoch = FNotePaintEpoch) and
+       (Img.FNotePaintWidth = Img.Width) and (Img.FNotePaintHeight = Img.Height) and
+       (Img.FNotePaintPage = Img.Tag) then
+      NoteRects := Img.FNotePaintRects
+    else
     begin
-      if NoteScreenRect(Img, Note, NoteRect) then
+      NoteRects := nil;
+      for Note in FCore.GetNotes(Img.Tag) do
+        if NoteScreenRect(Img, Note, NoteRect) then
+        begin
+          SetLength(NoteRects, Length(NoteRects) + 1);
+          NoteRects[High(NoteRects)] := NoteRect;
+        end;
+      if CacheNotes then
       begin
+        Img.FNotePaintRects := NoteRects;
+        Img.FNotePaintEpoch := FNotePaintEpoch;
+        Img.FNotePaintWidth := Img.Width;
+        Img.FNotePaintHeight := Img.Height;
+        Img.FNotePaintPage := Img.Tag;
+      end;
+    end;
+    for NoteRect in NoteRects do
+    begin
         NX := NoteRect.Left;
         NY := NoteRect.Top;
         Overlay := TControlCanvas.Create;
@@ -2455,7 +2520,6 @@ begin
         finally
           Overlay.Free;
         end;
-      end;
     end;
   end;
   if (FCore = nil) or (FPage < 0) or (FPage >= FPages.Count) then Exit;
@@ -3126,6 +3190,12 @@ begin
   end;
 end;
 
+procedure TFreePDF64PDFiumView.CreateParams(var Params: TCreateParams);
+begin
+  inherited CreateParams(Params);
+  Params.Style := Params.Style or WS_CLIPCHILDREN or WS_CLIPSIBLINGS;
+end;
+
 constructor TFreePDF64PDFiumView.CreateInParent(AOwner: TComponent; AParent: TWinControl);
   function Btn(const S: string; X, W: Integer; Handler: TNotifyEvent): TButton;
   begin
@@ -3657,6 +3727,7 @@ begin
   FScrollRenderPending := False;
   FDraggingPage := False;
   FLastScrollTick := 0;
+  FLastPageRenderFinished := 0;
   FRenderTimer.OnTimer := RenderTimerTick;
   FRenderTimer.Enabled := True;
   FOutlineItems := TObjectList<TPDFBookmarkItem>.Create(True);
@@ -4358,6 +4429,16 @@ begin
     2: begin FTwoPage := True; FContinuous := False; end;
     3: begin FTwoPage := False; FContinuous := False; end;
     4: begin FTwoPage := False; FContinuous := True; end;
+    5: begin FTwoPage := True; FContinuous := True; end;
+    6, 7: begin
+      FTwoPage := FCore.CatalogPageLayout in [3, 4, 5, 6];
+      FContinuous := FInitialLayoutChoice = 6;
+      FFirstPageRight := FTwoPage and (FCore.CatalogPageLayout in [4, 6]);
+    end;
+    8, 9: begin
+      FTwoPage := FInitialLayoutChoice = 9;
+      FContinuous := not (FCore.CatalogPageLayout in [1, 5, 6]);
+    end;
   end;
   if FTwoPage then FLayoutPageLimit := Min(2, FCore.PageCount);
   begin
@@ -5283,18 +5364,31 @@ begin
   RenderVisiblePages;
 end;
 
+// Hochaufloesende monotone Zeitbasis fuer gleichmaessige Animationsschritte.
+function PDFWheelClockMS: UInt64;
+var Counter, Frequency: Int64;
+begin
+  if QueryPerformanceFrequency(Frequency) and (Frequency > 0) and
+     QueryPerformanceCounter(Counter) then
+    Result := UInt64(Counter div Frequency) * 1000 +
+      UInt64((Counter mod Frequency) * 1000 div Frequency)
+  else
+    Result := GetTickCount64;
+end;
+
 function TFreePDF64PDFiumView.NavigateByKey(AKey: Word): Boolean;
 var
-  P, TargetY, MaxY, RowStart: Integer;
+  P, TargetY, MaxY, RowStart, ArrowStep: Integer;
 begin
   Result := False;
-  if not (AKey in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT]) then Exit;
+  if not (AKey in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN]) then Exit;
   if (FCore = nil) or (FScroll = nil) or FRendering or
      (FInlineFormEditor <> nil) or (FTextEditor <> nil) or
      HasActiveFormWidget or FObjectEditMode or FSignatureMode or FLinkMode then Exit;
   if FCore.PageCount = 0 then Exit;
   Result := True;
-  if not (FContinuous and (AKey in [VK_PRIOR, VK_NEXT])) then
+  if not ((AKey in [VK_UP, VK_DOWN]) or
+    (FContinuous and (AKey in [VK_PRIOR, VK_NEXT]))) then
     StopWheelScroll;
   case AKey of
     VK_HOME:
@@ -5308,6 +5402,70 @@ begin
         if FContinuous then
           FScroll.VertScrollBar.Position := Max(0,
             FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+      end;
+    VK_UP, VK_DOWN:
+      begin
+        if FArrowScroll and FWheelTimer.Enabled and (FArrowKey = AKey) then Exit;
+        ArrowStep := Max(1, MulDiv(32, CurrentPPI, 96));
+        P := FScroll.VertScrollBar.Position;
+        MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+        if not FContinuous and (((AKey = VK_UP) and (P = 0)) or
+          ((AKey = VK_DOWN) and (P >= MaxY))) then
+        begin
+          RowStart := FPage;
+          if FTwoPage then
+            if FFirstPageRight then RowStart := Max(0, ((FPage + 1) div 2) * 2 - 1)
+            else RowStart := (FPage div 2) * 2;
+          if AKey = VK_DOWN then
+            TargetY := RowStart + IfThen(FTwoPage and
+              not (FFirstPageRight and (RowStart = 0)), 2, 1)
+          else TargetY := Max(0, RowStart - IfThen(FTwoPage, 2, 1));
+          if (TargetY = RowStart) or (TargetY >= FCore.PageCount) then Exit;
+          StopWheelScroll;
+          FLayoutPageLimit := Min(FCore.PageCount, Max(FLayoutPageLimit,
+            TargetY + 1 + Ord(FTwoPage)));
+          ShowPage(TargetY);
+          if AKey = VK_UP then
+          begin
+            FScroll.VertScrollBar.Position := Max(0,
+              FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+            FLastScrollPosition := FScroll.VertScrollBar.Position;
+            FRenderPending := True;
+          end;
+          Exit;
+        end;
+        if FContinuous and (AKey = VK_DOWN) and (P + ArrowStep > MaxY) and
+          (FLayoutPageLimit < FCore.PageCount) then
+        begin
+          StopWheelScroll;
+          FLayoutPageLimit := Min(FCore.PageCount, FLayoutPageLimit + 8);
+          LayoutAllPages;
+          P := FScroll.VertScrollBar.Position;
+          MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+        end;
+        StopWheelScroll;
+        FKeyboardScroll := True;
+        FArrowScroll := True;
+        FArrowKey := AKey;
+        if AKey = VK_UP then
+        begin
+          FWheelTarget := 0;
+          FRenderScrollDirection := -1;
+        end
+        else
+        begin
+          FWheelTarget := MaxY;
+          FRenderScrollDirection := 1;
+        end;
+        FWheelExpected := P;
+        FRenderPending := True;
+        if not FWheelTimer.Enabled then
+        begin
+          FWheelTick := PDFWheelClockMS - 16;
+          if not FWheelTimer.Enabled then Inc(FNotePaintEpoch);
+          FWheelTimer.Enabled := True;
+          WheelTimerTick(Self);
+        end;
       end;
     VK_PRIOR, VK_NEXT:
       if FContinuous then
@@ -5327,8 +5485,9 @@ begin
           MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
         end;
         // Auch bei Tastenwiederholung höchstens einen Ansichtsbereich vormerken.
-        if not FKeyboardScroll then StopWheelScroll;
+        if not FKeyboardScroll or FArrowScroll then StopWheelScroll;
         FKeyboardScroll := True;
+        FArrowScroll := False;
         FWheelTarget := EnsureRange(TargetY, 0, MaxY);
         FWheelExpected := P;
         if AKey = VK_PRIOR then FRenderScrollDirection := -1
@@ -5336,7 +5495,8 @@ begin
         FRenderPending := True;
         if not FWheelTimer.Enabled then
         begin
-          FWheelTick := GetTickCount64 - 16;
+          FWheelTick := PDFWheelClockMS - 16;
+          if not FWheelTimer.Enabled then Inc(FNotePaintEpoch);
           FWheelTimer.Enabled := True;
           WheelTimerTick(Self);
         end;
@@ -5594,7 +5754,7 @@ begin
       Key := 0;
     end;
     VK_RETURN: begin GoToPage(nil); Key := 0; end;
-    VK_HOME, VK_END, VK_PRIOR, VK_NEXT:
+    VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN:
       if (Sender <> FPageEdit) and
          ((Shift = []) or ((Shift = [ssCtrl]) and (Key in [VK_HOME, VK_END]))) then
         if NavigateByKey(Key) then Key := 0;
@@ -5632,7 +5792,10 @@ end;
 procedure TFreePDF64PDFiumView.ScrollMouseWheel(Sender: TObject;
   Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint;
   var Handled: Boolean);
-var Step, P, MaxY: Integer;
+var Step, P, MaxY, RowStart, NextPage: Integer;
+  BaseTarget: Integer;
+  NewTarget: Int64;
+  WasActive: Boolean;
   DeltaPixels: Integer;
   Lines: UINT;
   ExactDelta: Double;
@@ -5647,13 +5810,6 @@ begin
       ZoomByFactor(1 / 1.10);
     Exit;
   end;
-  if not FContinuous then
-  begin
-    if WheelDelta < 0 then ShowPage(Min(FCore.PageCount - 1,
-      FPage + IfThen(FTwoPage and not (FFirstPageRight and (FPage = 0)), 2, 1)))
-    else ShowPage(Max(0, FPage - IfThen(FTwoPage, 2, 1)));
-    Exit;
-  end;
   // Windows-Mausradeinstellungen mit DPI-skalierter logischer Zeilenhöhe.
   Lines := 3;
   if not SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, @Lines, 0) then
@@ -5666,24 +5822,77 @@ begin
   if Lines = High(UINT) then
     Step := Max(1, FScroll.ClientHeight)
   else
-    Step := Max(1, MulDiv(16, CurrentPPI, 96)) * Integer(Min(Lines, UINT(100)));
-  if FKeyboardScroll then StopWheelScroll;
+    Step := Max(1, MulDiv(32, CurrentPPI, 96)) * Integer(Min(Lines, UINT(100)));
   P := FScroll.VertScrollBar.Position;
+  if FWheelTimer.Enabled and (FKeyboardScroll or (P <> FWheelExpected)) then
+    StopWheelScroll;
+  WasActive := FWheelTimer.Enabled;
+  BaseTarget := P;
+  if WasActive then BaseTarget := FWheelTarget;
   ExactDelta := Double(Step) * WheelDelta / WHEEL_DELTA + FWheelFraction;
   DeltaPixels := Trunc(ExactDelta);
   FWheelFraction := ExactDelta - DeltaPixels;
   if DeltaPixels = 0 then Exit;
   MaxY := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
-  if (not FWheelTimer.Enabled) or (P <> FWheelExpected) then
-    FWheelTarget := P;
-  // Richtung sofort wechseln, ohne gegen wartende Mausradereignisse zu arbeiten.
-  if ((DeltaPixels > 0) and (FWheelTarget > P)) or
-     ((DeltaPixels < 0) and (FWheelTarget < P)) then FWheelTarget := P;
-  FWheelTarget := EnsureRange(FWheelTarget - DeltaPixels, 0, MaxY);
-  FWheelExpected := P;
-  if not FWheelTimer.Enabled then
+  // Seitenweise zuerst bis zum Rand der sichtbaren Seite scrollen.
+  // Erst ein weiteres Mausradereignis am erreichten Rand wechselt die Seite.
+  if not FContinuous and
+     (((DeltaPixels < 0) and (P >= MaxY)) or
+      ((DeltaPixels > 0) and (P = 0))) then
   begin
-    FWheelTick := GetTickCount64 - 16;
+    RowStart := FPage;
+    if FTwoPage then
+      if FFirstPageRight then
+        RowStart := Max(0, ((FPage + 1) div 2) * 2 - 1)
+      else
+        RowStart := (FPage div 2) * 2;
+    if DeltaPixels < 0 then
+      NextPage := RowStart + IfThen(FTwoPage and
+        not (FFirstPageRight and (RowStart = 0)), 2, 1)
+    else
+      NextPage := Max(0, RowStart - IfThen(FTwoPage, 2, 1));
+    if (NextPage >= FCore.PageCount) or (NextPage = RowStart) then Exit;
+    StopWheelScroll;
+    // Auch beim noch nicht abgeschlossenen Hintergrundlayout muss das
+    // gesamte Zielpaar bereits vorhanden sein.
+    FLayoutPageLimit := Min(FCore.PageCount, Max(FLayoutPageLimit,
+      NextPage + 1 + Ord(FTwoPage)));
+    ShowPage(NextPage);
+    if DeltaPixels > 0 then
+    begin
+      FScroll.VertScrollBar.Position := Max(0,
+        FScroll.VertScrollBar.Range - FScroll.ClientHeight);
+      FLastScrollPosition := FScroll.VertScrollBar.Position;
+      FRenderPending := True;
+    end;
+    Exit;
+  end;
+  // Bei Richtungswechsel sofort vom aktuellen Bild aus weiterrollen.
+  if ((BaseTarget > P) and (DeltaPixels > 0)) or
+     ((BaseTarget < P) and (DeltaPixels < 0)) then
+  begin
+    BaseTarget := P;
+    FScrollPixelCarry := 0;
+  end;
+  NewTarget := Int64(BaseTarget) - DeltaPixels;
+  if NewTarget < 0 then NewTarget := 0;
+  if NewTarget > MaxY then NewTarget := MaxY;
+  FWheelTarget := Integer(NewTarget);
+  FWheelExpected := P;
+  // Dieselbe zeitbasierte Bewegung wie bei den Cursortasten, bei
+  // mehreren Impulsen schneller zum vollstaendigen Ziel aufschliessen.
+  FWheelSpeed := Max(Double(MulDiv(32, CurrentPPI, 96)) / 40.0,
+    Abs(Double(FWheelTarget) - P) / 80.0);
+  if FWheelTarget = P then
+  begin
+    StopWheelScroll;
+    Exit;
+  end;
+  FRenderPending := True;
+  if not WasActive then
+  begin
+    FWheelTick := PDFWheelClockMS - 16;
+    Inc(FNotePaintEpoch);
     FWheelTimer.Enabled := True;
     WheelTimerTick(Self);
   end;
@@ -5694,17 +5903,30 @@ begin
   if Assigned(FWheelTimer) then FWheelTimer.Enabled := False;
   FWheelFraction := 0;
   FKeyboardScroll := False;
+  FArrowScroll := False;
+  FArrowKey := 0;
+  FScrollPixelCarry := 0;
 end;
 
 procedure TFreePDF64PDFiumView.WheelTimerTick(Sender: TObject);
 var
   P, D, MoveBy, MaxY: Integer;
   NowTick, Elapsed: UInt64;
+  Pixels: Double;
 begin
-  if (FCore = nil) or (FCore.PageCount = 0) or not FContinuous or
+  if (FCore = nil) or (FCore.PageCount = 0) or
      FDraggingPage or FZoomRenderPending or FResizePending or
      not FRenderTimer.Enabled or not IsWindowVisible(FScroll.Handle) or
      (GetKeyState(VK_LBUTTON) < 0) then
+  begin
+    StopWheelScroll;
+    Exit;
+  end;
+  if FArrowScroll and ((GetAsyncKeyState(FArrowKey) >= 0) or
+     (GetForegroundWindow <> GetAncestor(FScroll.Handle, GA_ROOT)) or
+     (GetAsyncKeyState(VK_CONTROL) < 0) or (GetAsyncKeyState(VK_MENU) < 0) or
+     (GetAsyncKeyState(VK_SHIFT) < 0) or (FInlineFormEditor <> nil) or
+     (FTextEditor <> nil) or HasActiveFormWidget or FObjectEditMode) then
   begin
     StopWheelScroll;
     Exit;
@@ -5723,22 +5945,32 @@ begin
     StopWheelScroll;
     Exit;
   end;
-  NowTick := GetTickCount64;
+  NowTick := PDFWheelClockMS;
   Elapsed := NowTick - FWheelTick;
   FWheelTick := NowTick;
   if Elapsed = 0 then Exit;
-  if Elapsed > 80 then Elapsed := 80;
-  if FKeyboardScroll then
+  if Elapsed > 32 then Elapsed := 32;
+  if FArrowScroll then
+  begin
+    Pixels := Double(MulDiv(32, CurrentPPI, 96)) * Integer(Elapsed) / 40.0 + FScrollPixelCarry;
+    MoveBy := Trunc(Pixels);
+    FScrollPixelCarry := Pixels - MoveBy;
+  end
+  else if FKeyboardScroll then
     MoveBy := Max(1, Round(Double(FScroll.ClientHeight) * Min(Integer(Elapsed), 32) / 120.0))
-  else if Abs(D) <= 1 then
-    MoveBy := Abs(D)
   else
-    MoveBy := Max(1, Round(Abs(D) * (1 - Exp(-Double(Elapsed) / 66.667))));
+  begin
+    Pixels := Max(FWheelSpeed, Abs(Double(D)) / 80.0) *
+      Integer(Elapsed) + FScrollPixelCarry;
+    MoveBy := Trunc(Pixels);
+    FScrollPixelCarry := Pixels - MoveBy;
+  end;
+  if MoveBy = 0 then Exit;
   MoveBy := Min(Abs(D), MoveBy);
   if D < 0 then MoveBy := -MoveBy;
   FScroll.VertScrollBar.Position := P + MoveBy;
   FWheelExpected := FScroll.VertScrollBar.Position;
-  FLastScrollTick := NowTick;
+  FLastScrollTick := GetTickCount64;
   FScrollRenderPending := True;
   FRenderPending := True;
   if (FWheelExpected = FWheelTarget) or (FWheelExpected = P) then
@@ -5830,7 +6062,7 @@ begin
      ((GetWindowLong(FScroll.Handle, GWL_STYLE) and WS_VSCROLL) = 0) then
     Dec(LayoutWidth, GetSystemMetrics(SM_CXVSCROLL));
   AvailableW := LayoutWidth - 36;
-  if FTwoPage then AvailableW := LayoutWidth - 56 - 12;
+  if FTwoPage then AvailableW := LayoutWidth - 56;
   AvailableH := FScroll.ClientHeight - 32;
   if (AvailableW <= 0) or (AvailableH <= 0) then Exit;
   ToleranceW := Max(2, Round(AvailableW * 0.005));
@@ -9286,6 +9518,12 @@ begin
       (FThumbSelected[0] < FCore.PageCount - 1);
 end;
 
+procedure TPDFiumScrollBox.CreateParams(var Params: TCreateParams);
+begin
+  inherited CreateParams(Params);
+  Params.Style := Params.Style or WS_CLIPSIBLINGS or WS_CLIPCHILDREN;
+end;
+
 procedure TPDFiumScrollBox.CMDialogKey(var Message: TCMDialogKey);
 var
   Viewer: TFreePDF64PDFiumView;
@@ -10574,7 +10812,9 @@ begin
     FThumbScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0))).Y -
     Max(0, (FThumbScroll.ClientHeight - Img.Height) div 2);
   MaxPos := Max(0, FThumbScroll.VertScrollBar.Range - FThumbScroll.ClientHeight);
-  FThumbScroll.VertScrollBar.Position := EnsureRange(Desired, 0, MaxPos);
+  Desired := EnsureRange(Desired, 0, MaxPos);
+  if FThumbScroll.VertScrollBar.Position <> Desired then
+    FThumbScroll.VertScrollBar.Position := Desired;
   FThumbScrollTarget := -1;
 end;
 
@@ -10643,7 +10883,8 @@ begin
   if (FThumbScroll = nil) or not FThumbScroll.Visible then Exit;
   if (FCore = nil) or FThumbDragging or (FThumbDragSource >= 0) then Exit;
   if FRendering or FDraggingPage or FZoomRenderPending or
-    FKeyboardScroll or FScrollRenderPending or ((FLastScrollTick <> 0) and
+    FKeyboardScroll or (Assigned(FWheelTimer) and FWheelTimer.Enabled) or
+    FScrollRenderPending or ((FLastScrollTick <> 0) and
     (GetTickCount64 - FLastScrollTick < 150)) then Exit;
   // Weitere Miniaturen inkrementell aufbauen, statt tausende Controls
   // beim Klick auf die Seitenleiste synchron zu erzeugen.
@@ -10878,6 +11119,7 @@ begin
   if (Z < 800) or (Z > 100000) then
   begin
     ShowPage(P);
+    if (FScroll <> nil) and FScroll.CanFocus then FScroll.SetFocus;
     Exit;
   end;
   StopWheelScroll;
@@ -10890,6 +11132,8 @@ begin
   FLayoutPageLimit := Min(FCore.PageCount, Max(FLayoutPageLimit, P + 1 + Ord(FTwoPage)));
   PaintPage(True);
   ShowPage(P);
+  // Tastaturfokus nach dem Lesezeichensprung an die PDF-Ansicht zurueckgeben.
+  if (FScroll <> nil) and FScroll.CanFocus then FScroll.SetFocus;
   Img := PageImage(P);
   if (Img = nil) or not Img.Visible then Exit;
   XPos := FScroll.HorzScrollBar.Position + Img.Left +
@@ -12100,6 +12344,41 @@ var
       Val.SetBounds(P(180), RowY, P(275), FieldHeight);
     Inc(RowY, RowStep);
   end;
+  procedure FitObjectColumns;
+  var I, ColumnW, ValueX, ContentW: Integer;
+      KeyLabel, ValueLabel: TLabel;
+  begin
+    ColumnW := P(150);
+    for I := 0 to ObjectsScroll.ControlCount - 1 do
+      if ObjectsScroll.Controls[I] is TLabel then
+      begin
+        KeyLabel := TLabel(ObjectsScroll.Controls[I]);
+        if (KeyLabel.Left = P(26)) and not (fsBold in KeyLabel.Font.Style) then
+        begin
+          Dlg.Canvas.Font.Assign(KeyLabel.Font);
+          ColumnW := Max(ColumnW, Dlg.Canvas.TextWidth(KeyLabel.Caption) + P(8));
+        end;
+      end;
+    ValueX := P(26) + ColumnW + P(12);
+    ContentW := ValueX;
+    for I := 0 to ObjectsScroll.ControlCount - 1 do
+      if ObjectsScroll.Controls[I] is TLabel then
+      begin
+        ValueLabel := TLabel(ObjectsScroll.Controls[I]);
+        if ValueLabel.Left = P(180) then
+        begin
+          Dlg.Canvas.Font.Assign(ValueLabel.Font);
+          ValueLabel.EllipsisPosition := epNone;
+          ValueLabel.SetBounds(ValueX, ValueLabel.Top,
+            Max(P(275), Dlg.Canvas.TextWidth(ValueLabel.Caption) + P(8)), FieldHeight);
+          ContentW := Max(ContentW, ValueLabel.Left + ValueLabel.Width + P(12));
+        end
+        else if (ValueLabel.Left = P(26)) and not (fsBold in ValueLabel.Font.Style) then
+          ValueLabel.Width := ColumnW;
+      end;
+    ObjectsScroll.HorzScrollBar.Range := ContentW;
+    ObjectsScroll.HorzScrollBar.Position := 0;
+  end;
   procedure AddPermission(const ACaption: string; const Mask: UInt64);
   begin
     Lab := TLabel.Create(Dlg);
@@ -12228,15 +12507,15 @@ begin
     AddField('Standort:', ExtractFilePath(FilePath));
     AddField('Anzahl der Seiten:', IntToStr(FCore.PageCount));
     case FDocumentFormType of
-      0: AddField('PDF-Formular:', 'Kein Formular');
-      1: AddField('PDF-Formular:', 'AcroForm');
-      2: AddField('PDF-Formular:', 'XFA (vollständig)');
-      3: AddField('PDF-Formular:', 'XFA (Foreground)');
+      0: AddField(ToolbarHint('PDF-Formular:', 'PDF form:'), ToolbarHint('Kein Formular', 'No form'));
+      1: AddField(ToolbarHint('PDF-Formular:', 'PDF form:'), 'AcroForm');
+      2: AddField(ToolbarHint('PDF-Formular:', 'PDF form:'), ToolbarHint('XFA (vollständig)', 'XFA (full)'));
+      3: AddField(ToolbarHint('PDF-Formular:', 'PDF form:'), 'XFA (Foreground)');
     else
-      AddField('PDF-Formular:', 'Unbekannter Formulartyp');
+      AddField(ToolbarHint('PDF-Formular:', 'PDF form:'), ToolbarHint('Unbekannter Formulartyp', 'Unknown form type'));
     end;
     if FDocumentFormType <> 0 then
-      AddField('Formular-Widgets:', IntToStr(FCore.FormWidgetCount));
+      AddField(ToolbarHint('Formular-Widgets:', 'Form widgets:'), IntToStr(FCore.FormWidgetCount));
     AddField('Seitengröße:', PageSizeText);
     AddField('Schnelle Webansicht:', 'Nicht verfügbar');
     AddSection('Sicherheit');
@@ -12350,7 +12629,8 @@ begin
     FInfoObjectsScroll := ObjectsScroll;
     ObjectsScroll.OnMouseWheel := InfoDialogMouseWheel;
     ObjectsScroll.BorderStyle := bsNone;
-    ObjectsScroll.HorzScrollBar.Visible := False;
+    ObjectsScroll.HorzScrollBar.Visible := True;
+    ObjectsScroll.HorzScrollBar.Tracking := True;
     ObjectsScroll.VertScrollBar.Tracking := True;
     ObjectsScroll.SetBounds(P(8), P(107), DialogW - P(16),
       DialogH - P(107) - P(65));
@@ -12377,8 +12657,8 @@ begin
           'Blocked by document permissions'))
     else
       AddField(ToolbarHint('Objektbearbeitung:', 'Object editing:'),
-        ToolbarHint('Technische Prüfung erforderlich',
-          'Technical validation required'));
+        ToolbarHint('Seitenabhängig (siehe Analyse)',
+          'Page-dependent (see analysis)'));
     ObjectSummary := FCore.ObjectEditSummary;
     AddField(ToolbarHint('Textobjekte:', 'Text objects:'), IntToStr(ObjectSummary.TextCount));
     AddField(ToolbarHint('Vektorobjekte:', 'Vector objects:'), IntToStr(ObjectSummary.PathCount));
@@ -12391,8 +12671,15 @@ begin
       AddField(ToolbarHint('Verschachtelte Analyse:', 'Nested analysis:'), ToolbarHint('Unvollständig', 'Incomplete'));
     AddField(ToolbarHint('Technisch auswählbar:', 'Technically selectable:'),
       IntToStr(ObjectSummary.EditableCount));
-    AddField(ToolbarHint('Nicht sicher auswählbar:', 'Not reliably selectable:'),
+    AddField(ToolbarHint('Nicht sicher auswählbar (übrige Seiten):', 'Not reliably selectable (other pages):'),
       IntToStr(ObjectSummary.UncertainCount));
+    AddField(ToolbarHint('Technisch gesperrte Seiten:', 'Technically blocked pages:'),
+      IntToStr(ObjectSummary.BlockedPages));
+    AddField(ToolbarHint('Objekte auf gesperrten Seiten:', 'Objects on blocked pages:'),
+      IntToStr(ObjectSummary.BlockedObjectCount));
+    if ObjectSummary.BlockedPages > 0 then
+      AddField(ToolbarHint('Erste gesperrte Seite:', 'First blocked page:'),
+        IntToStr(ObjectSummary.FirstBlockedPage));
     if ObjectSummary.Complete then
       AddField(ToolbarHint('Analysierte Seiten:', 'Pages analysed:'),
         IntToStr(ObjectSummary.ScannedPages))
@@ -12402,6 +12689,7 @@ begin
     AddField(ToolbarHint('Hinweis:', 'Note:'),
       ToolbarHint('Auswahl ist keine Bearbeitungsgarantie',
         'Selection does not guarantee editing'));
+    FitObjectColumns;
     ObjectsScroll.VertScrollBar.Range := RowY + P(15);
     ObjectsScroll.VertScrollBar.Position := 0;
     PagesScroll := TScrollBox.Create(Dlg);
@@ -12516,12 +12804,14 @@ begin
   Dist := MaxInt;
   if not FContinuous then
   begin
-    if not FPageEdit.Focused then
+    if not FPageEdit.Focused and (FPageEdit.Text <> IntToStr(FPage + 1)) then
       FPageEdit.Text := IntToStr(FPage + 1);
     FPrev.Enabled := FPage > 0;
     FNext.Enabled := FPage < FCore.PageCount - 1;
-    FPageTotal.Caption := Format('/ %d', [FCore.PageCount]);
-    FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
+    if FPageTotal.Caption <> Format('/ %d', [FCore.PageCount]) then
+      FPageTotal.Caption := Format('/ %d', [FCore.PageCount]);
+    if FZoomStatus.Caption <> Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]) then
+      FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
     UpdateThumbnailSelection;
     Exit;
   end;
@@ -12536,6 +12826,7 @@ begin
   // Nur eine tatsaechliche Aenderung der sichtbaren Seite soll die
   // Miniaturleiste bewegen. Andernfalls waere sie beim manuellen
   // Durchsehen der Miniaturen nicht mehr bedienbar.
+  if (Best = FPage) and Assigned(FWheelTimer) and FWheelTimer.Enabled then Exit;
   if Best <> FPage then
   begin
     FPage := Best;
@@ -12551,12 +12842,14 @@ begin
     UpdateThumbnailSelection;
   end;
   // Laufende Eingabe niemals durch Scroll-/Render-Aktualisierung ersetzen.
-  if not FPageEdit.Focused then
+  if not FPageEdit.Focused and (FPageEdit.Text <> IntToStr(FPage + 1)) then
     FPageEdit.Text := IntToStr(FPage + 1);
   FPrev.Enabled := FPage > 0;
   FNext.Enabled := FPage < FCore.PageCount - 1;
-  FPageTotal.Caption := Format('/ %d', [FCore.PageCount]);
-  FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
+  if FPageTotal.Caption <> Format('/ %d', [FCore.PageCount]) then
+      FPageTotal.Caption := Format('/ %d', [FCore.PageCount]);
+  if FZoomStatus.Caption <> Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]) then
+      FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
 end;
 
 procedure TFreePDF64PDFiumView.RenderTimerTick(Sender: TObject);
@@ -12570,7 +12863,9 @@ begin
       UpdateSaveState;
   end;
   if FRendering or (FCore.PageCount = 0) then Exit;
-  if FSidebarInitPending and GetFirstPageReady then
+  if FSidebarInitPending and GetFirstPageReady and
+    not (Assigned(FWheelTimer) and FWheelTimer.Enabled) and
+    ((FLastScrollTick = 0) or (GetTickCount64 - FLastScrollTick >= 150)) then
   begin
     FSidebarInitPending := False;
     if FOutlinePanel.Visible then
@@ -12736,12 +13031,13 @@ end;
 procedure TFreePDF64PDFiumView.RenderVisiblePages;
 var
   I, BestIndex, BestDistance, Distance, TopOnScreen, BottomOnScreen: Integer;
-  CachedCount, EvictIndex, EvictDistance: Integer;
+  CachedCount, EvictIndex, EvictDistance, EffectiveCacheCount: Integer;
   ScanFirst, ScanLast, ScrollDirection: Integer;
   Img: TPDFiumImage;
   NewBitmap: TBitmap;
   InView, Scrolling, VisiblePage, Ahead: Boolean;
   CacheBytes, RemovedBytes, CacheLimit: Int64;
+  WheelActive, CanReplace: Boolean;
 begin
   if FRendering or (FCore.PageCount = 0) then Exit;
   if FInitialRenderDeferred then Exit;
@@ -12763,20 +13059,18 @@ begin
     // Die aktuelle Seite wird beim Scrollen durch UpdateVisiblePage gesetzt.
     Scrolling := FDraggingPage or ((FLastScrollTick <> 0) and
       (GetTickCount64 - FLastScrollTick < 90));
+    WheelActive := Assigned(FWheelTimer) and FWheelTimer.Enabled;
     ScrollDirection := FRenderScrollDirection;
     CacheLimit := Int64(256) * 1024 * 1024;
-    if FCore.PageCount <= 24 then CacheLimit := Int64(512) * 1024 * 1024;
+    EffectiveCacheCount := FPageCacheLimit;
+    if FCore.PageCount <= 64 then
+    begin
+      CacheLimit := Int64(512) * 1024 * 1024;
+      EffectiveCacheCount := Max(FPageCacheLimit, FCore.PageCount);
+    end;
+    // Cachebilanz erst ermitteln, wenn ein Renderkandidat existiert.
     CachedCount := 0;
     CacheBytes := 0;
-    for I := 0 to High(FLoadedPages) do
-      if FLoadedPages[I] then
-      begin
-        Inc(CachedCount);
-        Img := PageImage(I);
-        if Img <> nil then
-          Inc(CacheBytes, Int64(Img.Picture.Bitmap.Width) *
-            Img.Picture.Bitmap.Height * 4);
-      end;
     ScanFirst := Max(0, FPage - 32);
     ScanLast := Min(FPages.Count - 1, FPage + 32);
     for I := ScanFirst to ScanLast do
@@ -12794,24 +13088,17 @@ begin
       if Ahead then
         InView := (BottomOnScreen >= -4 * FScroll.ClientHeight) and
           (TopOnScreen <= 5 * FScroll.ClientHeight);
-      if (FCore.PageCount <= 24) and not Scrolling then InView := True;
-      // Während der Bewegung nur den nächsten sichtbaren Bereich in Bewegungsrichtung vorladen.
-      // Visible pages always outrank speculative work.
-      if Assigned(FWheelTimer) and FWheelTimer.Enabled and
-        not FKeyboardScroll and not VisiblePage then
+      if (FCore.PageCount <= 64) and not Scrolling then InView := True;
+      // Beim Scrollen nur in Bewegungsrichtung und in unmittelbarer
+      // Umgebung vorladen. Sichtbare Seiten behalten absoluten Vorrang.
+      // Auch beide Seiten einer Doppelreihe sind damit Renderkandidaten.
+      if (WheelActive or Scrolling) and not VisiblePage then
       begin
-        if InView and not FLoadedPages[I] then FRenderPending := True;
-        Continue;
-      end;
-      if Scrolling and not VisiblePage then
-      begin
-        if (not Ahead) or (BottomOnScreen < -FScroll.ClientHeight) or
-          (TopOnScreen > 2 * FScroll.ClientHeight) then
+        if FDraggingPage or not Ahead or
+          (BottomOnScreen < -2 * FScroll.ClientHeight) or
+          (TopOnScreen > 3 * FScroll.ClientHeight) then
         begin
-          if InView and not FLoadedPages[I] and
-            (CachedCount < FPageCacheLimit) and
-            (CacheBytes + Int64(Img.Width) * Img.Height * 4 <=
-              CacheLimit) then FRenderPending := True;
+          if InView and not FLoadedPages[I] then FRenderPending := True;
           Continue;
         end;
       end;
@@ -12819,10 +13106,6 @@ begin
       begin
         if not FLoadedPages[I] then
         begin
-          if not VisiblePage and
-            ((CachedCount >= FPageCacheLimit) or
-             (CacheBytes + Int64(Img.Width) * Img.Height * 4 >
-               CacheLimit)) then Continue;
           Distance := Abs((TopOnScreen + Img.Height div 2) -
             FScroll.ClientHeight div 2);
           if not VisiblePage then
@@ -12842,7 +13125,61 @@ begin
     end;
     if BestIndex >= 0 then
     begin
+    CachedCount := 0;
+    CacheBytes := 0;
+    for I := 0 to High(FLoadedPages) do
+      if FLoadedPages[I] then
+      begin
+        Inc(CachedCount);
+        Img := PageImage(I);
+        if Img <> nil then
+          Inc(CacheBytes, Int64(Img.Picture.Bitmap.Width) *
+            Img.Picture.Bitmap.Height * 4);
+      end;
       Img := PageImage(BestIndex);
+      VisiblePage := (Img.Top + Img.Height >= 0) and
+        (Img.Top <= FScroll.ClientHeight);
+      // Zwischen spekulativen Renderauftraegen Zeit fuer Eingabe und Paint lassen.
+      // Sichtbare Seiten werden niemals durch diese Pause verzoegert.
+      if not VisiblePage and (WheelActive or Scrolling) and
+        (FLastPageRenderFinished <> 0) and
+        (GetTickCount64 - FLastPageRenderFinished < 32) then
+      begin
+        FRenderPending := True;
+        Exit;
+      end;
+      if not VisiblePage and ((CachedCount >= EffectiveCacheCount) or
+        (CacheBytes + Int64(Img.Width) * Img.Height * 4 > CacheLimit)) then
+      begin
+        // Bei vollem Cache darf eine naehere Seite eine weiter entfernte
+        // ersetzen. Keine sichtbaren Seiten verdraengen und kein Pendeln
+        // zwischen gleich weit entfernten Seiten verursachen.
+        CanReplace := False;
+        if Int64(Img.Width) * Img.Height * 4 <= CacheLimit then
+          for I := 0 to High(FLoadedPages) do
+            if FLoadedPages[I] and
+              (Abs(I - FPage) > Abs(BestIndex - FPage)) then
+            begin
+              Img := PageImage(I);
+              if (Img <> nil) and ((not Img.Visible) or
+                (Img.Top + Img.Height < 0) or
+                (Img.Top > FScroll.ClientHeight)) and
+                (CacheBytes - Int64(Img.Picture.Bitmap.Width) *
+                  Img.Picture.Bitmap.Height * 4 +
+                  Int64(PageImage(BestIndex).Width) *
+                  PageImage(BestIndex).Height * 4 <= CacheLimit) then
+              begin
+                CanReplace := True;
+                Break;
+              end;
+            end;
+        Img := PageImage(BestIndex);
+        if not CanReplace then
+        begin
+          FRenderPending := False;
+          Exit;
+        end;
+      end;
       // Rendern in einen separaten Puffer: keine leere/halbfertige Seite.
       NewBitmap := TBitmap.Create;
       try
@@ -12857,6 +13194,7 @@ begin
       DrawSearchHighlight(BestIndex);
       DrawTextSelection(BestIndex);
       Img.Invalidate;
+      FLastPageRenderFinished := GetTickCount64;
     end;
 
     // Der Cache kann nur wachsen, wenn gerade eine neue Seite gerendert
@@ -12870,7 +13208,7 @@ begin
         Img.Picture.Bitmap.Height * 4);
       // Pro Ansicht maximal 256 MiB fuer nicht sichtbare Cache-Seiten.
       // Sichtbare Seiten bleiben auch bei sehr grossem Zoom erhalten.
-      while (CachedCount > FPageCacheLimit) or
+      while (CachedCount > EffectiveCacheCount) or
         (CacheBytes > CacheLimit) do
       begin
       EvictIndex := -1;
@@ -13005,8 +13343,8 @@ begin
             MaxPairHeight := Max(1, PairPH);
           if FFirstPageRight and (I = 0) then Inc(I) else Inc(I, 2);
         end;
-        // Zwischen den beiden Seiten liegt ebenfalls ein Abstand.
-        S := (LayoutWidth - 56 - 12) / MaxPairWidth;
+        // PDF-Seiten ohne Zwischenraum nebeneinander anordnen.
+        S := (LayoutWidth - 56) / MaxPairWidth;
         // Bei "Ganze Seite" muss das gesamte Seitenpaar sowohl in der
         // Breite als auch in der Hoehe in den sichtbaren Bereich passen.
         // Vorher wurde die Hoehenbegrenzung bei FTwoPage ausgeschlossen.
@@ -13048,7 +13386,7 @@ begin
     TopY := 12;
     PairWidth := 0;
     PairHeight := 0;
-    GapPages := 12;
+    GapPages := 0;
     for I := 0 to Min(FCore.PageCount, Max(1, FLayoutPageLimit)) - 1 do
     begin
       if not CachedPageSize(I, PW, PH) then
@@ -13149,14 +13487,14 @@ begin
           LeftX := LeftX + PairWidth - W;
         Img.SetBounds(LeftX, TopY, W, H);
         if (((I + Ord(FFirstPageRight)) mod 2) = 1) or (I = FCore.PageCount - 1) then
-          TopY := TopY + PairHeight + 16;
+          TopY := TopY + PairHeight;
       end
       else
       begin
         Img.Visible := True;
         LeftX := Max(12, (LayoutWidth - W) div 2);
         Img.SetBounds(LeftX, TopY, W, H);
-        TopY := TopY + H + 16;
+        TopY := TopY + H;
       end;
     end;
   finally
@@ -15121,8 +15459,8 @@ begin
            X, Y, PX, PY) and
          FCore.FindUnsupportedObject(Img.Tag, PX, PY) then
         PDFModernMessageDlg(ToolbarHint(
-          'Bearbeitung nicht unterstützt. Dieses PDF-Objekt kann nicht sicher verändert werden.',
-          'Editing not supported. This PDF object cannot be modified safely.'),
+          'Objektbearbeitung auf dieser Seite nicht möglich. Die Seite enthält nicht unterstützte Spezialobjekte. Zum Schutz des Seiteninhalts ist die Bearbeitung der gesamten Seite gesperrt.',
+          'Object editing is unavailable on this page. The page contains unsupported special objects. Editing the entire page is blocked to protect its content.'),
           mtInformation, [mbOK], 0, False, SameText(PDFLanguage, 'en'));
     end;
     FObjectStart := Point(X,Y);
@@ -16797,6 +17135,9 @@ var
 begin
   if (APage < 0) or (APage >= FPages.Count) then Exit;
   if (APage >= Length(FLoadedPages)) or not FLoadedPages[APage] then Exit;
+  // Ohne Zeichenobjekte ist auch die PDFium-Groessenabfrage unnoetig.
+  if (FCore.Strokes.Count = 0) and (FCurrentStroke = nil) and
+    (FRedactionPreviews.Count = 0) then Exit;
   Img := PageImage(APage);
   if not FCore.PageSize(APage, PW, PH) or (PW <= 0) or (PH <= 0) then Exit;
   for I := 0 to FCore.Strokes.Count - 1 do
@@ -16948,6 +17289,23 @@ var I: Integer;
 begin
   for I := 0 to FPages.Count - 1 do
     DrawPageStrokes(I);
+end;
+
+procedure TFreePDF64PDFiumView.SaveEncryptedPDF;
+begin
+  FinishInlineFormEdit(True);
+  if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  if HasUnsavedChanges then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Bitte Änderungen zuerst speichern und die gespeicherte PDF öffnen.', 'Save changes first and open the saved PDF.'), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  if FCore.SecurityRevision >= 0 then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Bereits verschlüsselte PDFs werden hier nicht unterstützt.', 'Already encrypted PDFs are not supported by this command.'), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  EncryptPDFCopy(FCore.FileName);
 end;
 
 procedure TFreePDF64PDFiumView.SavePDFAs;

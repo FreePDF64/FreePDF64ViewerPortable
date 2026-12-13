@@ -48,7 +48,6 @@ type
 
   TFreePDFVCLRibbon = class(TPanel)
   private
-    FObjectEditPressed: Boolean;
     FTabs: TPanel;
     FContent: TPanel;
     FPages: TList;

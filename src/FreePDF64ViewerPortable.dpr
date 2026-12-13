@@ -24,6 +24,7 @@ uses
   uPDFTabsForm in 'uPDFTabsForm.pas',
   uPDFPortableAttachments in 'uPDFPortableAttachments.pas',
   uPDFPortablePaths in 'uPDFPortablePaths.pas',
+  uPDFEncryption in 'uPDFEncryption.pas',
   uPDFErrorLogger in 'uPDFErrorLogger.pas';
 
 {$R *.res}
@@ -86,8 +87,12 @@ begin
   StartupTimer := nil;
   // Prozessübergreifende Sperre: auch parallele Explorer-Aufrufe
   // dürfen niemals ein zweites Viewer-Fenster erzeugen.
-  SingleInstanceMutex := CreateMutex(nil, True,
-    'Local\FreePDF64ViewerPortable.SingleInstance.v1');
+  if FileExists(IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'FreePDF64.exe') then
+    SingleInstanceMutex := CreateMutex(nil, True,
+      'Local\FreePDF64ViewerPortable.Integrated.SingleInstance.v1')
+  else
+    SingleInstanceMutex := CreateMutex(nil, True,
+      'Local\FreePDF64ViewerPortable.SingleInstance.v1');
   if SingleInstanceMutex = 0 then
     RaiseLastOSError;
   AlreadyRunning := GetLastError = ERROR_ALREADY_EXISTS;

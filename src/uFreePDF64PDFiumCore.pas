@@ -90,7 +90,9 @@ type
   // Rein lesender Befund. Die Zahlen sind keine Bearbeitbarkeitsgarantie.
   TPDFObjectEditSummary = record
     TextCount, PathCount, ImageCount, OtherCount: Int64;
-    EditableCount, UncertainCount: Int64;
+    EditableCount, UncertainCount, BlockedObjectCount: Int64;
+    BlockedPages: Integer;
+    FirstBlockedPage: Integer;
     NestedTextCount, NestedPathCount, NestedImageCount: Int64;
     NestedIncomplete: Boolean;
     ScannedPages: Integer;
@@ -256,6 +258,9 @@ type
     procedure WriteOrderedPDF(const AInput, AOutput: string);
     procedure InvalidateSearchCache;
     procedure SaveAsStage(const AFileName: string);
+    function PageHasFormWidgets(APage: Pointer): Boolean;
+    function RenderNativeFormLayer(APage, ABitmap: Pointer;
+      AWidth, AHeight, ARotation: Integer): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -735,6 +740,8 @@ begin
     Result := FPDF_GetSecurityHandlerRevision(FDocument);
 end;
 
+function PageHasUnsupportedPageObjects(APage: Pointer): Boolean; forward;
+
 function TFreePDF64PDFiumCore.ObjectEditSummary: TPDFObjectEditSummary;
 type
   TFormCount = function(Obj: Pointer): Integer; stdcall;
@@ -745,6 +752,7 @@ var
   I, J, Count, Kind: Integer;
   Page, Obj: Pointer;
   L, B, R, T: Single;
+  PageBlocked: Boolean;
   procedure ScanNested(AObj: Pointer; Depth: Integer);
   var K, N: Integer;
   begin
@@ -774,12 +782,19 @@ begin
     try
       Count := FPDFPage_CountObjects(Page);
       if Count < 0 then Exit;
+      PageBlocked := PageHasUnsupportedPageObjects(Page);
+      if PageBlocked then
+      begin
+        Inc(Result.BlockedPages);
+        Inc(Result.BlockedObjectCount, Count);
+        if Result.FirstBlockedPage = 0 then Result.FirstBlockedPage := I + 1;
+      end;
       for J := 0 to Count - 1 do
       begin
         Obj := FPDFPage_GetObject(Page, J);
         if Obj = nil then
         begin
-          Inc(Result.UncertainCount);
+          if not PageBlocked then Inc(Result.UncertainCount);
           Continue;
         end;
         Kind := FPDFPageObj_GetType(Obj);
@@ -791,14 +806,17 @@ begin
         else
           Inc(Result.OtherCount);
         end;
-        // Entspricht der aktuellen Objektauswahl: Typ und gueltige Grenzen.
+        // Gesperrte Seiten getrennt zaehlen; gleiche Grenzen wie bei der Auswahl.
+        if PageBlocked then Continue;
         if (Kind in [1, 2, 3]) and
            (FPDFPageObj_GetBounds(Obj, L, B, R, T) <> 0) and
            (not IsNan(L)) and (not IsNan(B)) and
            (not IsNan(R)) and (not IsNan(T)) and
            (not IsInfinite(L)) and (not IsInfinite(B)) and
            (not IsInfinite(R)) and (not IsInfinite(T)) and
-           (R > L) and (T > B) then
+           (R > L) and (T > B) and
+           (Abs(L) <= 1.0E8) and (Abs(B) <= 1.0E8) and
+           (Abs(R) <= 1.0E8) and (Abs(T) <= 1.0E8) then
           Inc(Result.EditableCount)
         else
           Inc(Result.UncertainCount);
@@ -7559,12 +7577,63 @@ begin
   end;
 end;
 
+// Nur die bereits geladene Seite untersuchen; keine Formularumgebung
+// fuer Seiten ohne Widgets erzeugen. Auch verwaiste Widgets erkennen.
+function TFreePDF64PDFiumCore.PageHasFormWidgets(APage: Pointer): Boolean;
+var
+  I: Integer;
+  Annot: Pointer;
+begin
+  Result := False;
+  if APage = nil then Exit;
+  for I := 0 to FPDFPage_GetAnnotCount(APage) - 1 do
+  begin
+    Annot := FPDFPage_GetAnnot(APage, I);
+    if Annot = nil then Continue;
+    try
+      if FPDFAnnot_GetSubtype(Annot) = 20 then
+        Exit(True);
+    finally
+      FPDFPage_CloseAnnot(Annot);
+    end;
+  end;
+end;
+
+// Native Formularschicht: vorhandene Werte und Hervorhebung erhalten.
+// Die interaktiven Formularfunktionen bleiben hiervon unabhaengig.
+function TFreePDF64PDFiumCore.RenderNativeFormLayer(APage, ABitmap: Pointer;
+  AWidth, AHeight, ARotation: Integer): Boolean;
+var
+  FormInfo: TPDFFormFillInfo;
+  FormHandle: Pointer;
+begin
+  Result := False;
+  FillChar(FormInfo, SizeOf(FormInfo), 0);
+  FormInfo.Version := 1;
+  FormHandle := InitCompatibleForm(FDocument, FormInfo);
+  if FormHandle = nil then Exit;
+  try
+    FORM_OnAfterLoadPage(APage, FormHandle);
+    try
+      FPDF_SetFormFieldHighlightColor(FormHandle, 0, $0095CAFF);
+      FPDF_SetFormFieldHighlightAlpha(FormHandle, 90);
+      FPDF_FFLDraw(FormHandle, ABitmap, APage, 0, 0,
+        AWidth, AHeight, ((ARotation mod 4) + 4) mod 4, 0);
+      Result := True;
+    finally
+      FORM_OnBeforeClosePage(APage, FormHandle);
+    end;
+  finally
+    FPDFDOC_ExitFormFillEnvironment(FormHandle);
+  end;
+end;
+
 procedure TFreePDF64PDFiumCore.RenderPage(APageIndex: Integer; ABitmap: TBitmap;
   AWidth, AHeight: Integer; ARotation: Integer);
 var
-  Page, PdfBitmap, FormHandle: Pointer;
-  FormInfo: TPDFFormFillInfo;
-  NativeFormDrawn: Boolean;
+  Page, PdfBitmap: Pointer;
+  NativeFormDrawn, NeedsFormPreview: Boolean;
+  DocumentFormType: Integer;
   Y, SourceStride: Integer;
   SourceRow: PPixelRow;
   SourceBuffer: NativeUInt;
@@ -7585,31 +7654,17 @@ begin
       FPDFBitmap_FillRect(PdfBitmap, 0, 0, AWidth, AHeight, $FFFFFFFF);
       FPDF_RenderPageBitmap(PdfBitmap, Page, 0, 0, AWidth, AHeight,
         ((ARotation mod 4) + 4) mod 4, $01 or $02);
-      // Nur AcroForms: PDFium zeichnet die Felder direkt in seine Bitmap.
-      // Kein VCL-Paint-Hook, keine Seiten-/Toolbar-Layoutänderung.
+      // Anzeige und Formularschicht getrennt halten. Normale Seiten
+      // werden nicht erneut fuer die Formularvorschau geladen.
+      DocumentFormType := FPDF_GetFormType(FDocument);
       NativeFormDrawn := False;
-      if FPDF_GetFormType(FDocument) = 1 then
-      begin
-        FillChar(FormInfo, SizeOf(FormInfo), 0);
-        FormInfo.Version := 1;
-        FormHandle := InitCompatibleForm(FDocument, FormInfo);
-        if FormHandle <> nil then
-        try
-          FORM_OnAfterLoadPage(Page, FormHandle);
-          try
-            // 0 = alle Formularfeldtypen; Farbe 0xRRGGBB.
-            FPDF_SetFormFieldHighlightColor(FormHandle, 0, $0095CAFF);
-            FPDF_SetFormFieldHighlightAlpha(FormHandle, 90);
-            FPDF_FFLDraw(FormHandle, PdfBitmap, Page, 0, 0,
-              AWidth, AHeight, ((ARotation mod 4) + 4) mod 4, 0);
-            NativeFormDrawn := True;
-          finally
-            FORM_OnBeforeClosePage(Page, FormHandle);
-          end;
-        finally
-          FPDFDOC_ExitFormFillEnvironment(FormHandle);
-        end;
-      end;
+      NeedsFormPreview := PageHasFormWidgets(Page);
+      if (DocumentFormType = 1) and NeedsFormPreview then
+        NativeFormDrawn := RenderNativeFormLayer(Page, PdfBitmap,
+          AWidth, AHeight, ARotation);
+      // XFA weiterhin ueber den bisherigen Vorschaupfad behandeln.
+      if DocumentFormType in [2, 3] then
+        NeedsFormPreview := True;
       ABitmap.PixelFormat := pf32bit;
       ABitmap.SetSize(AWidth, AHeight);
       // PDFium liefert BGRA. Die VCL-ScanLine-Indizierung wird hier
@@ -7623,7 +7678,7 @@ begin
         Move(SourceRow^, ABitmap.ScanLine[Y]^, AWidth * 4);
       end;
       // Nur bei fehlender nativer Form-Umgebung alten M2.1-Pfad verwenden.
-      if not NativeFormDrawn then
+      if NeedsFormPreview and not NativeFormDrawn then
         DrawFormTextPreview(APageIndex, ABitmap, AWidth, AHeight, ARotation);
     finally
       FPDFBitmap_Destroy(PdfBitmap);

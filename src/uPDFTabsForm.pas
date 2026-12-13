@@ -254,7 +254,6 @@ type
     FTrayEnabled: Boolean;
     FTrayVisible: Boolean;
     FExitFromTray: Boolean;
-    FOpenButton: TButton;
     FMainProgramButton: TButton;
     FTabSearchButton: TSpeedButton;
     FLocalTabSearchHotkeyRegistered: Boolean;
@@ -10991,6 +10990,7 @@ var
   Diameter, StripBottom: Integer;
   DragBounds, UpdateBounds: TRect;
   PS: TPaintStruct;
+  HasTabUpdate: Boolean;
 begin
   // Animationsbilder einmalig zeichnen, ohne darunterliegende native Registerkartendarstellung.
   if FDraggingTab and (Msg.Msg = WM_PAINT) then
@@ -11220,15 +11220,23 @@ begin
       Exit;
     end;
   end;
+  // Updatebereich vor dem nativen Paint sichern (danach ist er validiert).
+  HasTabUpdate := False;
+  if (Msg.Msg = WM_PAINT) and FTabs.HandleAllocated then
+    HasTabUpdate := Winapi.Windows.GetUpdateRect(FTabs.Handle, @UpdateBounds, False);
   FOriginalTabsWindowProc(Msg);
   // Native Trennlinien liegen ausserhalb der OwnerDraw-Rechtecke.
   // Nur die schmalen Zwischenraeume nach dem nativen Paint bereinigen.
-  if (Msg.Msg = WM_PAINT) and (FTabs.PageCount > 0) and
+  if (Msg.Msg = WM_PAINT) and HasTabUpdate and (FTabs.PageCount > 0) and
      FTabs.HandleAllocated and (FEmptyTabStrip <> nil) then
   begin
     PaintDC := GetDC(FTabs.Handle);
     if PaintDC <> 0 then
     try
+      // GetDC ist nicht automatisch auf den WM_PAINT-Bereich begrenzt.
+      // PDF-Scrollen darf die Registerleiste nicht erneut uebermalen.
+      IntersectClipRect(PaintDC, UpdateBounds.Left, UpdateBounds.Top,
+        UpdateBounds.Right, UpdateBounds.Bottom);
       GapColor := FEmptyTabStrip.Color;
       GapBrush := CreateSolidBrush(ColorToRGB(GapColor));
       if GapBrush <> 0 then
@@ -12478,7 +12486,7 @@ begin
     Handled := True;
     Exit;
   end;
-  if not (Msg.wParam in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT]) then Exit;
+  if not (Msg.wParam in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN]) then Exit;
   K := Word(Msg.wParam);
   if not HandleAllocated or (GetForegroundWindow <> Handle) or
      not Enabled or (FTabs = nil) then Exit;
