@@ -218,6 +218,7 @@ type
     Left, Bottom, Right, Top: Single;
   end;
   TPDFObjectTransformAction = record
+    GroupBefore, GroupAfter: TArray<TPDFEditableObject>;
     PageIndex, ObjectIndex: Integer;
     AX, AY, BX, BY, CX, CY: Double; // affine Vorwaerts-Transformation
     ObjectType: Integer;
@@ -323,12 +324,17 @@ type
     function CanRedoNote: Boolean;
     // Vorhandene PDF-Objekte erkennen, bewegen, skalieren.
     function FindEditableObject(APageIndex: Integer; AX, AY: Double;
-      out AObject: TPDFEditableObject): Boolean;
-    function FindUnsupportedObject(APageIndex: Integer; AX, AY: Double): Boolean;
+      out AObject: TPDFEditableObject; ACycle: Boolean = False;
+      APreviousIndex: Integer = -1): Boolean;
+    function FindUnsupportedObject(APageIndex: Integer;
+      out AForms, AShadings, AOther: Integer; out ATransparency: Boolean): Boolean;
     function GetEditableObject(APageIndex, AObjectIndex: Integer;
       out AObject: TPDFEditableObject): Boolean;
     function TransformExistingObject(APageIndex, AObjectIndex: Integer;
       A, B, C, D, E, F: Double): Boolean;
+    function EditableObjectCount(APageIndex: Integer): Integer;
+    function MoveObjectGroup(APageIndex: Integer; const Indices: TArray<Integer>; DX, DY: Double): Boolean;
+    function ReplayObjectGroup(const Act: TPDFObjectTransformAction; Undo: Boolean): Boolean;
     function MoveExistingObject(APageIndex, AObjectIndex: Integer;
       ADX, ADY: Double): Boolean;
     function RotateExistingObject(APageIndex, AObjectIndex: Integer;
@@ -553,6 +559,8 @@ function FPDFText_LoadFont(Document: Pointer; Data: PByte; Size: Cardinal; FontT
 function FPDFPageObj_CreateTextObj(Document, Font: Pointer; FontSize: Single): Pointer; stdcall; external 'pdfium.dll';
 function FPDFText_SetText(TextObject: Pointer; Text: PWideChar): Integer; stdcall; external 'pdfium.dll';
 function FPDFPageObj_SetFillColor(PageObject: Pointer; R, G, B, A: Cardinal): Integer; stdcall; external 'pdfium.dll';
+function FPDFPageObj_GetFillColor(PageObject: Pointer; var R, G, B, A: Cardinal): Integer; stdcall; external 'pdfium.dll';
+function FPDFPageObj_GetStrokeColor(PageObject: Pointer; var R, G, B, A: Cardinal): Integer; stdcall; external 'pdfium.dll';
 function FPDFPageObj_CreateNewPath(X, Y: Single): Pointer; stdcall; external 'pdfium.dll';
 function FPDFPath_LineTo(Path: Pointer; X, Y: Single): Integer; stdcall; external 'pdfium.dll';
 function FPDFPageObj_SetStrokeColor(PageObject: Pointer; R, G, B, A: Cardinal): Integer; stdcall; external 'pdfium.dll';
@@ -560,6 +568,7 @@ function FPDFPageObj_SetStrokeWidth(PageObject: Pointer; Width: Single): Integer
 function FPDFPath_SetDrawMode(Path: Pointer; FillMode: Integer; Stroke: Integer): Integer; stdcall; external 'pdfium.dll';
 function FPDFPageObj_NewImageObj(Document: Pointer): Pointer; stdcall; external 'pdfium.dll';
 function FPDFImageObj_SetBitmap(Pages: PPointer; Count: Integer; ImageObject, Bitmap: Pointer): Integer; stdcall; external 'pdfium.dll';
+function FPDFPage_HasTransparency(Page: Pointer): Integer; stdcall; external 'pdfium.dll';
 procedure FPDFPageObj_Transform(PageObject: Pointer; A, B, C, D, E, F: Double); stdcall; external 'pdfium.dll';
 procedure FPDFPage_InsertObject(Page, PageObject: Pointer); stdcall; external 'pdfium.dll';
 function FPDFPage_RemoveObject(Page, PageObject: Pointer): Integer; stdcall; external 'pdfium.dll';
@@ -794,7 +803,7 @@ begin
         Obj := FPDFPage_GetObject(Page, J);
         if Obj = nil then
         begin
-          if not PageBlocked then Inc(Result.UncertainCount);
+          Inc(Result.UncertainCount);
           Continue;
         end;
         Kind := FPDFPageObj_GetType(Obj);
@@ -806,9 +815,8 @@ begin
         else
           Inc(Result.OtherCount);
         end;
-        // Gesperrte Seiten getrennt zaehlen; gleiche Grenzen wie bei der Auswahl.
-        if PageBlocked then Continue;
-        if (Kind in [1, 2, 3]) and
+        // Risikoseiten und technisch auswählbare Objekte getrennt zählen.
+        if (Kind in [1, 2, 3, 4, 5]) and
            (FPDFPageObj_GetBounds(Obj, L, B, R, T) <> 0) and
            (not IsNan(L)) and (not IsNan(B)) and
            (not IsNan(R)) and (not IsNan(T)) and
@@ -3819,7 +3827,7 @@ end;
 // die Umrechnung aus Mauskoordinaten erfolgt im View mit DevicePointToPage.
 function TFreePDF64PDFiumCore.GetEditableObject(APageIndex, AObjectIndex: Integer;
   out AObject: TPDFEditableObject): Boolean;
-var P, O, CheckObj: Pointer; L, B, R, T: Single; K, varIdx: Integer;
+var P, O: Pointer; L, B, R, T: Single; K: Integer;
 begin
   Result := False;
   FillChar(AObject, SizeOf(AObject), 0);
@@ -3831,19 +3839,13 @@ begin
     O := FPDFPage_GetObject(P, AObjectIndex);
     if O = nil then Exit;
     K := FPDFPageObj_GetType(O);
-    if not (K in [1, 2, 3]) then Exit;
-    // Konservativer Schutz: Pfade auf Shading-Seiten nicht transformieren.
-    if K = 2 then
-      for varIdx := 0 to FPDFPage_CountObjects(P) - 1 do
-      begin
-        CheckObj := FPDFPage_GetObject(P, varIdx);
-        if (CheckObj <> nil) and (FPDFPageObj_GetType(CheckObj) = 4) then Exit;
-      end;
-
+    if not (K in [1, 2, 3, 4, 5]) then Exit;
     if (FPDFPageObj_GetBounds(O, L, B, R, T) = 0) or
        IsNan(L) or IsNan(B) or IsNan(R) or IsNan(T) or
        IsInfinite(L) or IsInfinite(B) or IsInfinite(R) or IsInfinite(T) or
-       (R <= L) or (T <= B) then Exit;
+       (R <= L) or (T <= B) or
+       (Abs(L) > 1.0E8) or (Abs(B) > 1.0E8) or
+       (Abs(R) > 1.0E8) or (Abs(T) > 1.0E8) then Exit;
     AObject.PageIndex := APageIndex;
     AObject.ObjectIndex := AObjectIndex;
     AObject.ObjectType := K;
@@ -3855,17 +3857,19 @@ begin
   end;
 end;
 
-// Sicherheitsgrenze fuer PDFium-Seiteninhalt:
-// GenerateContent kann unbekannte, Shading- oder Form-Objekte
-// beim Neuaufbau verlieren. Solche Seiten nicht transformieren.
+// Risikoanalyse: GenerateContent kann komplexe Seiteninhalte verändern.
+// Die Benutzeroberfläche warnt vor der Bearbeitung solcher Seiten.
 function PageHasUnsupportedPageObjects(APage: Pointer): Boolean;
 var
-  I, K: Integer;
+  I, K, N: Integer;
   Obj: Pointer;
 begin
   Result := True;
   if APage = nil then Exit;
-  for I := 0 to FPDFPage_CountObjects(APage) - 1 do
+  if FPDFPage_HasTransparency(APage) <> 0 then Exit;
+  N := FPDFPage_CountObjects(APage);
+  if N < 0 then Exit;
+  for I := 0 to N - 1 do
   begin
     Obj := FPDFPage_GetObject(APage, I);
     if Obj = nil then Exit;
@@ -3875,12 +3879,36 @@ begin
   Result := False;
 end;
 
+// M4: PDFium kann beim Neuschreiben komplexer Seiten CMYK-Farben als
+// Schwarz ausgeben. Explizite RGBA-Werte erhalten die sichtbare Farbe,
+// nicht jedoch den urspruenglichen Farbraum (insbesondere Sonderfarben).
+procedure PreserveVisibleObjectColors(APage: Pointer);
+var
+  I: Integer;
+  Obj: Pointer;
+  R, G, B, A: Cardinal;
+begin
+  if not PageHasUnsupportedPageObjects(APage) then Exit;
+  for I := 0 to FPDFPage_CountObjects(APage) - 1 do
+  begin
+    Obj := FPDFPage_GetObject(APage, I);
+    if Obj = nil then Continue;
+    if not (FPDFPageObj_GetType(Obj) in [1, 2]) then Continue;
+    if FPDFPageObj_GetFillColor(Obj, R, G, B, A) <> 0 then
+      FPDFPageObj_SetFillColor(Obj, R, G, B, A);
+    if FPDFPageObj_GetStrokeColor(Obj, R, G, B, A) <> 0 then
+      FPDFPageObj_SetStrokeColor(Obj, R, G, B, A);
+  end;
+end;
+
 function TFreePDF64PDFiumCore.FindEditableObject(APageIndex: Integer;
-  AX, AY: Double; out AObject: TPDFEditableObject): Boolean;
+  AX, AY: Double; out AObject: TPDFEditableObject; ACycle: Boolean;
+  APreviousIndex: Integer): Boolean;
 var
   P, O: Pointer;
-  I, K: Integer;
+  I, K, BestRank, Rank: Integer;
   L, B, R, T: Single;
+  Area, BestArea: Double;
 begin
   Result := False;
   FillChar(AObject, SizeOf(AObject), 0);
@@ -3888,13 +3916,14 @@ begin
   P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if P = nil then Exit;
   try
-    if PageHasUnsupportedPageObjects(P) then Exit;
+    BestArea := 1.0E100;
+    BestRank := MaxInt;
     for I := FPDFPage_CountObjects(P) - 1 downto 0 do
     begin
       O := FPDFPage_GetObject(P, I);
       if O = nil then Continue;
       K := FPDFPageObj_GetType(O);
-      if not (K in [1, 2, 3]) then Continue;
+      if not (K in [1, 2, 3, 4, 5]) then Continue;
       if (FPDFPageObj_GetBounds(O, L, B, R, T) = 0) or
          IsNan(L) or IsNan(B) or IsNan(R) or IsNan(T) or
          IsInfinite(L) or IsInfinite(B) or IsInfinite(R) or IsInfinite(T) or
@@ -3902,12 +3931,26 @@ begin
          (Abs(L) > 1.0E8) or (Abs(B) > 1.0E8) or
          (Abs(R) > 1.0E8) or (Abs(T) > 1.0E8) then Continue;
       if (AX < L) or (AX > R) or (AY < B) or (AY > T) then Continue;
+      // Kleine Treffer bevorzugen; bei gleicher Flaeche bleibt die Zeichenreihenfolge erhalten.
+      Area := (Double(R) - L) * (Double(T) - B);
+      if ACycle then
+      begin
+        if (APreviousIndex >= 0) and (I < APreviousIndex) then Rank := 0
+        else Rank := 1;
+        if Rank >= BestRank then Continue;
+        BestRank := Rank;
+      end
+      else
+      begin
+        if Area >= BestArea then Continue;
+        BestArea := Area;
+      end;
       AObject.PageIndex := APageIndex;
       AObject.ObjectIndex := I;
       AObject.ObjectType := K;
       AObject.Left := L; AObject.Bottom := B;
       AObject.Right := R; AObject.Top := T;
-      Exit(True);
+      Result := True;
     end;
   finally
     FPDF_ClosePage(P);
@@ -3915,18 +3958,33 @@ begin
 end;
 
 function TFreePDF64PDFiumCore.FindUnsupportedObject(APageIndex: Integer;
-  AX, AY: Double): Boolean;
+  out AForms, AShadings, AOther: Integer; out ATransparency: Boolean): Boolean;
 var
-  P: Pointer;
+  P, O: Pointer;
+  I, N: Integer;
 begin
   Result := False;
+  AForms := 0; AShadings := 0; AOther := 0; ATransparency := False;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if P = nil then Exit;
   try
-    // Die Warnung gilt fuer die ganze Seite: PDFium kann den
-    // Seiteninhalt mit Spezialobjekten nicht sicher neu erzeugen.
-    Result := PageHasUnsupportedPageObjects(P);
+    ATransparency := FPDFPage_HasTransparency(P) <> 0;
+    N := FPDFPage_CountObjects(P);
+    if N < 0 then begin AOther := 1; Exit(True); end;
+    for I := 0 to N - 1 do
+    begin
+      O := FPDFPage_GetObject(P, I);
+      if O = nil then begin Inc(AOther); Continue; end;
+      case FPDFPageObj_GetType(O) of
+        1, 2, 3: ;
+        4: Inc(AShadings);
+        5: Inc(AForms);
+      else
+        Inc(AOther);
+      end;
+    end;
+    Result := ATransparency or ((AForms + AShadings + AOther) > 0);
   finally
     FPDF_ClosePage(P);
   end;
@@ -3954,10 +4012,9 @@ begin
   P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if P = nil then Exit;
   try
-    if PageHasUnsupportedPageObjects(P) then Exit;
     if (AObjectIndex < 0) or (AObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
     O := FPDFPage_GetObject(P, AObjectIndex);
-    if (O = nil) or not (FPDFPageObj_GetType(O) in [1, 2, 3]) or
+    if (O = nil) or not (FPDFPageObj_GetType(O) in [1, 2, 3, 4, 5]) or
       (FPDFPageObj_GetBounds(O, L, Bo, R, T) = 0) then Exit;
     if IsNan(L) or IsNan(Bo) or IsNan(R) or IsNan(T) or
        IsInfinite(L) or IsInfinite(Bo) or
@@ -3970,6 +4027,7 @@ begin
     InvE := -(InvA * E + InvC * F);
     InvF := -(InvB * E + InvD * F);
     FPDFPageObj_Transform(O, A, B, C, D, E, F);
+    PreserveVisibleObjectColors(P);
     if FPDFPage_GenerateContent(P) = 0 then
     begin
       FPDFPageObj_Transform(O, InvA, InvB, InvC, InvD, InvE, InvF);
@@ -4004,6 +4062,82 @@ begin
   finally
     FPDF_ClosePage(P);
   end;
+end;
+
+function TFreePDF64PDFiumCore.EditableObjectCount(APageIndex: Integer): Integer;
+var P: Pointer;
+begin
+  Result := 0;
+  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
+  P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
+  if P = nil then Exit;
+  try Result := Max(0, FPDFPage_CountObjects(P)); finally FPDF_ClosePage(P); end;
+end;
+
+function TFreePDF64PDFiumCore.ReplayObjectGroup(const Act: TPDFObjectTransformAction; Undo: Boolean): Boolean;
+var P, O: Pointer; I, J: Integer; L,B,R,T: Single; DX,DY: Double;
+    Items: TArray<TPDFEditableObject>; Handles: TArray<Pointer>;
+begin
+  Result := False;
+  if (FDocument = nil) or (Act.PageIndex < 0) or (Act.PageIndex >= FPageCount) then Exit;
+  if (SecurityRevision >= 0) and ((SecurityPermissions and UInt64(8)) = 0) then Exit;
+  if Undo then begin Items := Act.GroupAfter; DX := -Act.CX; DY := -Act.CY; end
+  else begin Items := Act.GroupBefore; DX := Act.CX; DY := Act.CY; end;
+  if Length(Items) = 0 then Exit;
+  P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
+  if P = nil then Exit;
+  try
+    SetLength(Handles, Length(Items));
+    for I := 0 to High(Items) do
+    begin
+      if (Items[I].ObjectIndex < 0) or (Items[I].ObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
+      O := FPDFPage_GetObject(P, Items[I].ObjectIndex);
+      if (O = nil) or (FPDFPageObj_GetType(O) <> Items[I].ObjectType) or
+         (FPDFPageObj_GetBounds(O,L,B,R,T) = 0) then Exit;
+      if IsNan(L) or IsNan(B) or IsNan(R) or IsNan(T) or
+         IsInfinite(L) or IsInfinite(B) or IsInfinite(R) or IsInfinite(T) or
+         (R <= L) or (T <= B) or
+         (Abs(L) > 1.0E8) or (Abs(B) > 1.0E8) or
+         (Abs(R) > 1.0E8) or (Abs(T) > 1.0E8) then Exit;
+      if (Abs(L-Items[I].Left)>0.1) or (Abs(B-Items[I].Bottom)>0.1) or
+         (Abs(R-Items[I].Right)>0.1) or (Abs(T-Items[I].Top)>0.1) then Exit;
+      Handles[I] := O;
+    end;
+    for I := 0 to High(Handles) do FPDFPageObj_Transform(Handles[I],1,0,0,1,DX,DY);
+    PreserveVisibleObjectColors(P);
+    if FPDFPage_GenerateContent(P) = 0 then
+    begin
+      for J := 0 to High(Handles) do FPDFPageObj_Transform(Handles[J],1,0,0,1,-DX,-DY);
+      FPDFPage_GenerateContent(P);
+      Exit;
+    end;
+    FModified := True; InvalidateSearchCache; Result := True;
+  finally FPDF_ClosePage(P); end;
+end;
+
+function TFreePDF64PDFiumCore.MoveObjectGroup(APageIndex: Integer; const Indices: TArray<Integer>; DX, DY: Double): Boolean;
+var Act: TPDFObjectTransformAction; I,J: Integer; O: TPDFEditableObject;
+begin
+  Result := False;
+  if (Length(Indices)=0) or IsNan(DX) or IsNan(DY) or IsInfinite(DX) or IsInfinite(DY) or
+     (Abs(DX)+Abs(DY)>1E8) then Exit;
+  // Ohne Positionsaenderung weder Seiteninhalt noch Undo-Verlauf veraendern.
+  if (DX = 0) and (DY = 0) then Exit;
+  Act := Default(TPDFObjectTransformAction);
+  Act.PageIndex := APageIndex; Act.CX := DX; Act.CY := DY;
+  SetLength(Act.GroupBefore,Length(Indices)); SetLength(Act.GroupAfter,Length(Indices));
+  for I := 0 to High(Indices) do
+  begin
+    for J := 0 to I-1 do if Indices[J]=Indices[I] then Exit;
+    if not GetEditableObject(APageIndex,Indices[I],O) then Exit;
+    Act.GroupBefore[I] := O;
+    O.Left := O.Left+DX; O.Right := O.Right+DX;
+    O.Bottom := O.Bottom+DY; O.Top := O.Top+DY;
+    Act.GroupAfter[I] := O;
+  end;
+  if not ReplayObjectGroup(Act,False) then Exit;
+  while FObjectActions.Count > FObjectActionPos do FObjectActions.Delete(FObjectActions.Count-1);
+  FObjectActions.Add(Act); Inc(FObjectActionPos); Result := True;
 end;
 
 function TFreePDF64PDFiumCore.MoveExistingObject(APageIndex, AObjectIndex: Integer;
@@ -4070,10 +4204,9 @@ begin
   P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if P = nil then Exit;
   try
-    if PageHasUnsupportedPageObjects(P) then Exit;
     if (AObjectIndex < 0) or (AObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
     O := FPDFPage_GetObject(P, AObjectIndex);
-    if (O = nil) or not (FPDFPageObj_GetType(O) in [1, 2, 3]) then Exit;
+    if (O = nil) or not (FPDFPageObj_GetType(O) in [1, 2, 3, 4, 5]) then Exit;
     // Dieselbe Geometriepruefung wie bei der endgueltigen Transformation.
     if (FPDFPageObj_GetBounds(O, L, Bo, R, T) = 0) or
        IsNan(L) or IsNan(Bo) or IsNan(R) or IsNan(T) or
@@ -4087,6 +4220,7 @@ begin
     FPDFPageObj_Transform(O, Co, Si, -Si, Co,
       ACenterX * (1 - Co) + ACenterY * Si,
       ACenterY * (1 - Co) - ACenterX * Si);
+    PreserveVisibleObjectColors(P);
     if FPDFPage_GenerateContent(P) = 0 then
     begin
       FPDFPageObj_Transform(O, Co, -Si, Si, Co,
@@ -4119,6 +4253,12 @@ begin
   Result := False; APageIndex := -1;
   if not CanUndoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos - 1];
+  if Length(Act.GroupBefore) > 0 then
+  begin
+    Result := ReplayObjectGroup(Act,True);
+    if Result then begin Dec(FObjectActionPos); APageIndex := Act.PageIndex; end;
+    Exit;
+  end;
   Det := Act.AX * Act.BY - Act.AY * Act.BX;
   if IsNan(Det) or IsInfinite(Det) or (Abs(Det) < 1.0E-10) then Exit;
   A := Act.BY / Det; B := -Act.AY / Det;
@@ -4128,7 +4268,6 @@ begin
   P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
   if P = nil then Exit;
   try
-    if PageHasUnsupportedPageObjects(P) then Exit;
     if (Act.ObjectIndex < 0) or (Act.ObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
     O := FPDFPage_GetObject(P, Act.ObjectIndex);
     if (O = nil) or (FPDFPageObj_GetType(O) <> Act.ObjectType) or
@@ -4139,6 +4278,7 @@ begin
        (Abs(R - Act.AfterRight) > 0.1) or
        (Abs(T - Act.AfterTop) > 0.1) then Exit;
     FPDFPageObj_Transform(O, A, B, C, D, E, F);
+    PreserveVisibleObjectColors(P);
     if FPDFPage_GenerateContent(P) = 0 then
     begin
       FPDFPageObj_Transform(O, Act.AX, Act.AY, Act.BX, Act.BY, Act.CX, Act.CY);
@@ -4159,10 +4299,15 @@ begin
   Result := False; APageIndex := -1;
   if not CanRedoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos];
+  if Length(Act.GroupBefore) > 0 then
+  begin
+    Result := ReplayObjectGroup(Act,False);
+    if Result then begin Inc(FObjectActionPos); APageIndex := Act.PageIndex; end;
+    Exit;
+  end;
   P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
   if P = nil then Exit;
   try
-    if PageHasUnsupportedPageObjects(P) then Exit;
     if (Act.ObjectIndex < 0) or (Act.ObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
     O := FPDFPage_GetObject(P, Act.ObjectIndex);
     if (O = nil) or (FPDFPageObj_GetType(O) <> Act.ObjectType) or
@@ -4172,6 +4317,7 @@ begin
        (Abs(R - Act.BeforeRight) > 0.1) or
        (Abs(T - Act.BeforeTop) > 0.1) then Exit;
     FPDFPageObj_Transform(O, Act.AX, Act.AY, Act.BX, Act.BY, Act.CX, Act.CY);
+    PreserveVisibleObjectColors(P);
     if FPDFPage_GenerateContent(P) = 0 then
     begin
       // Fehlgeschlagenes Redo darf die Objektgeometrie nicht veraendern.

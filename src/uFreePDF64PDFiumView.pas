@@ -145,6 +145,7 @@ type
   TPDFiumImage = class(TImage)
   private
     FAfterPaint: TNotifyEvent;
+    FSeparatorLeft, FSeparatorTop: Boolean;
     FNotePaintEpoch: UInt64;
     FNotePaintWidth, FNotePaintHeight, FNotePaintPage: Integer;
     FNotePaintRects: TArray<TRect>;
@@ -365,8 +366,12 @@ type
     FMeasureMenuItem, FMeasureScaleMenuItem, FMeasureColorMenuItem: TMenuItem;
     FMeasureColor: TColor;
     FObjectEditMode: Boolean;
+    FObjectDocumentWarningAccepted: Boolean;
+    FObjectRiskAccepted: array of Byte; // 0 ungeprüft, 1 einfach, 2 Risiko bestätigt
     FObjectSelectedPage: Integer;
     FObjectSelectedIndex: Integer;
+    FObjectGroup: TArray<Integer>;
+    FObjectMarquee: Boolean;
     FObjectDragging: Boolean;
     FObjectScaling: Boolean;
     FObjectRotating: Boolean;
@@ -1812,6 +1817,7 @@ var
   C: TCanvas;
   R, Clip: TRect;
   ClipKind: Integer;
+  OldBrushColor: COLORREF;
   Copied: Boolean;
 begin
   Copied := False;
@@ -1835,6 +1841,27 @@ begin
     end;
   end;
   if not Copied then inherited Paint;
+  // Seitentrennung nur auf der Bildschirm-Zeichenflaeche, nicht in der Bitmap.
+  // Ein physischer Pixel, unabhaengig von Zoom und DPI.
+  if FSeparatorLeft or FSeparatorTop then
+  begin
+    C := TPDFGraphicCanvasAccess(Self).Canvas;
+    OldBrushColor := SetDCBrushColor(C.Handle, RGB(229, 229, 229));
+    try
+      if FSeparatorLeft then
+      begin
+        R := Rect(0, 0, 1, Height);
+        Winapi.Windows.FillRect(C.Handle, R, GetStockObject(DC_BRUSH));
+      end;
+      if FSeparatorTop then
+      begin
+        R := Rect(0, 0, Width, 1);
+        Winapi.Windows.FillRect(C.Handle, R, GetStockObject(DC_BRUSH));
+      end;
+    finally
+      SetDCBrushColor(C.Handle, OldBrushColor);
+    end;
+  end;
   if Assigned(FAfterPaint) then FAfterPaint(Self);
 end;
 
@@ -2093,6 +2120,9 @@ begin
     Step := Pi / 12;
     Angle := Round(Angle / Step) * Step;
   end;
+  // Auf Risikoseiten erst beim Loslassen transformieren, nicht bei jeder Mausbewegung.
+  if (Img.Tag >= 0) and (Img.Tag < Length(FObjectRiskAccepted)) and
+     (FObjectRiskAccepted[Img.Tag] = 2) then Exit;
   Delta := Angle - FObjectPreviewAngle;
   if Abs(Delta) < 0.000001 then Exit;
   if FCore.PreviewRotateExistingObject(Img.Tag, FObjectSelectedIndex,
@@ -2142,10 +2172,34 @@ begin
       'Enable object editing anyway?'),
       mtWarning, [mbYes, mbNo], 0, False,
       SameText(PDFLanguage, 'en')) <> mrYes then Exit;
+  if not FObjectEditMode and not FObjectDocumentWarningAccepted then
+  begin
+    if PDFModernMessageDlg(ToolbarHint(
+      'Bei der PDF-Objektbearbeitung können insbesondere auf komplexen Seiten auch unveränderte Objekte, Farben oder Transparenzen beschädigt werden. Rückgängig garantiert keine vollständige Wiederherstellung. Speichern Sie unter einem neuen Dateinamen und prüfen Sie das Ergebnis.' + sLineBreak + sLineBreak + 'Bedienung:' + sLineBreak + '- Klick: Einzelobjekt auswählen.' + sLineBreak +
+      '- Strg+Klick: Überlappende Objekte wechseln.' + sLineBreak +
+      '- Umschalt+Klick: Objekt hinzufügen/abwählen.' + sLineBreak +
+      '- Umschalt+Ziehen: Auswahlrahmen aufziehen.' + sLineBreak +
+      '- Auswahlrahmen nach rechts ziehen: Nur vollständig eingeschlossene Objekte.' + sLineBreak +
+      '- Auswahlrahmen nach links ziehen: Auch angeschnittene Objekte.' + sLineBreak +
+      '- Rahmen ziehen: Gemeinsam verschieben.' + sLineBreak +
+      '- Strg+Z/Y: Rückgängig/Wiederholen.' + sLineBreak +
+      '- ESC: Objektbearbeitung beenden.' + sLineBreak + sLineBreak + 'Trotzdem fortfahren?',
+      'PDF object editing may damage unchanged objects, colors or transparency, especially on complex pages. Undo cannot guarantee full restoration. Save under a new filename and check the result.' + sLineBreak + sLineBreak + 'Controls:' + sLineBreak + '- Click: Select an object.' + sLineBreak +
+      '- Ctrl+click: Cycle overlapping objects.' + sLineBreak +
+      '- Shift+click: Add/remove an object.' + sLineBreak +
+      '- Shift+drag: Draw a selection box.' + sLineBreak +
+      '- Drag selection frame to the right: Fully enclosed objects only.' + sLineBreak +
+      '- Drag selection frame to the left: Also intersecting objects.' + sLineBreak +
+      '- Drag selection: Move together.' + sLineBreak +
+      '- Ctrl+Z/Y: Undo/redo.' + sLineBreak +
+      '- Esc: Exit object editing.' + sLineBreak + sLineBreak + 'Continue anyway?'),
+      mtWarning, [mbYes, mbCancel], 0, False, SameText(PDFLanguage, 'en'), True) <> mrYes then Exit;
+    FObjectDocumentWarningAccepted := True;
+  end;
   CancelObjectRotationPreview;
   FObjectEditMode := not FObjectEditMode;
   FObjectSelectedPage := -1;
-  FObjectSelectedIndex := -1;
+  FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
   FObjectDragging := False;
   FObjectScaling := False;
   FObjectRotating := False;
@@ -2206,12 +2260,25 @@ begin
   Result := False;
   if (Img = nil) or (FCore = nil) or
      (Img.Tag <> FObjectSelectedPage) or (FObjectSelectedIndex < 0) then Exit;
+  if Length(FObjectGroup)>0 then
+  begin
+    for var I := 0 to High(FObjectGroup) do
+    begin
+      if not FCore.GetEditableObject(Img.Tag,FObjectGroup[I],O) then Exit;
+      if not FCore.PagePointToDevice(Img.Tag,Img.Width,Img.Height,O.Left,O.Top,X1,Y1) or
+         not FCore.PagePointToDevice(Img.Tag,Img.Width,Img.Height,O.Right,O.Bottom,X2,Y2) then Exit;
+      if I=0 then ARect := Rect(Min(X1,X2),Min(Y1,Y2),Max(X1,X2),Max(Y1,Y2))
+      else begin ARect.Left := Min(ARect.Left,Min(X1,X2)); ARect.Top := Min(ARect.Top,Min(Y1,Y2));
+        ARect.Right := Max(ARect.Right,Max(X1,X2)); ARect.Bottom := Max(ARect.Bottom,Max(Y1,Y2)); end;
+    end;
+  end else begin
   if not FCore.GetEditableObject(Img.Tag, FObjectSelectedIndex, O) then Exit;
   if not FCore.PagePointToDevice(Img.Tag, Img.Width, Img.Height,
     O.Left, O.Top, X1, Y1) then Exit;
   if not FCore.PagePointToDevice(Img.Tag, Img.Width, Img.Height,
     O.Right, O.Bottom, X2, Y2) then Exit;
   ARect := Rect(Min(X1,X2), Min(Y1,Y2), Max(X1,X2), Max(Y1,Y2));
+  end;
   Result := True;
 end;
 
@@ -2220,7 +2287,9 @@ var Img: TPDFiumImage; R: TRect; C: TCanvas; S, DX, DY, HX, HY: Integer;
 begin
   if not FObjectEditMode or not (Sender is TPDFiumImage) then Exit;
   Img := TPDFiumImage(Sender);
-  if not ObjectScreenBounds(Img, R) then Exit;
+  if FObjectMarquee and (Img.Tag=FObjectSelectedPage) then
+    R := Rect(Min(FObjectStart.X,FObjectCurrent.X),Min(FObjectStart.Y,FObjectCurrent.Y),Max(FObjectStart.X,FObjectCurrent.X),Max(FObjectStart.Y,FObjectCurrent.Y))
+  else if not ObjectScreenBounds(Img, R) then Exit;
   if FObjectDragging or FObjectScaling then
   begin
     DX := FObjectCurrent.X - FObjectStart.X;
@@ -2241,6 +2310,7 @@ begin
     C.Pen.Width := 2;
     C.Brush.Style := bsClear;
     C.Rectangle(R);
+    if FObjectMarquee or (Length(FObjectGroup)>1) then Exit;
     C.Brush.Style := bsSolid;
     C.Brush.Color := clWhite;
     C.Rectangle(R.Left-S,R.Top-S,R.Left+S,R.Top+S);
@@ -2280,7 +2350,9 @@ begin
      not FCore.DevicePointToPage(Img.Tag,Img.Width,Img.Height,
     X,Y,X1,Y1) then Exit;
   Success := False;
-  if FObjectRotating then
+  if Length(FObjectGroup)>1 then
+    Success := FCore.MoveObjectGroup(Img.Tag,FObjectGroup,X1-X0,Y1-Y0)
+  else if FObjectRotating then
   begin
     Angle := ArcTan2(Y-FObjectRotationCenter.Y, X-FObjectRotationCenter.X) -
       ArcTan2(FObjectStart.Y-FObjectRotationCenter.Y,
@@ -4351,6 +4423,15 @@ end;
 
 procedure TFreePDF64PDFiumView.FinishPreparedOpen;
 begin
+  FObjectDocumentWarningAccepted := False;
+  SetLength(FObjectRiskAccepted, 0);
+  FObjectEditMode := False;
+  FObjectPreviewAngle := 0;
+  FObjectDragging := False;
+  FObjectScaling := False;
+  FObjectRotating := False;
+  FObjectSelectedPage := -1;
+  FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
   FActiveFormWidgetPage := -1;
   FActiveFormWidgetIndex := -1;
   if FFormFocusFrame <> nil then FFormFocusFrame.Visible := False;
@@ -5597,7 +5678,10 @@ begin
       if (ObjImg <> nil) and FCore.PageSize(FObjectSelectedPage,ObjPW,ObjPH) and
          (ObjImg.Width > 0) and (ObjImg.Height > 0) then
       begin
-        if FCore.MoveExistingObject(FObjectSelectedPage,FObjectSelectedIndex,
+        if Length(FObjectGroup)>1 then
+        begin
+          if FCore.MoveObjectGroup(FObjectSelectedPage,FObjectGroup,ObjDX*ObjPW/ObjImg.Width,ObjDY*ObjPH/ObjImg.Height) then RefreshTextPage(FObjectSelectedPage);
+        end else if FCore.MoveExistingObject(FObjectSelectedPage,FObjectSelectedIndex,
            ObjDX*ObjPW/ObjImg.Width,ObjDY*ObjPH/ObjImg.Height) then
           RefreshTextPage(FObjectSelectedPage);
       end;
@@ -7399,6 +7483,7 @@ end;
 procedure TFreePDF64PDFiumView.RefreshAfterPageTransfer(APage: Integer);
 var I: Integer;
 begin
+  SetLength(FObjectRiskAccepted, 0);
   FSearchTimer.Enabled := False;
   FSearchRunning := False;
   SetLength(FSearchMatches, 0);
@@ -7411,7 +7496,7 @@ begin
   FSelAnchorPage := -1;
   FSelFocusPage := -1;
   FObjectSelectedPage := -1;
-  FObjectSelectedIndex := -1;
+  FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
   FThumbSelected.Clear;
   FThumbAnchor := -1;
   ClearStrokeRedo;
@@ -7584,6 +7669,9 @@ begin
        (FPageHeights[Index] <> FPageHeights[Target]));
     // Nur die virtuelle Seitenzuordnung aendern, keine PDF-Datei schreiben.
     FCore.MovePage(Index, Target);
+    SetLength(FObjectRiskAccepted, 0);
+    FObjectSelectedPage := -1;
+    FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
     FPage := Target;
     FThumbSelected.Clear;
     FThumbSelected.Add(Target);
@@ -12671,14 +12759,14 @@ begin
       AddField(ToolbarHint('Verschachtelte Analyse:', 'Nested analysis:'), ToolbarHint('Unvollständig', 'Incomplete'));
     AddField(ToolbarHint('Technisch auswählbar:', 'Technically selectable:'),
       IntToStr(ObjectSummary.EditableCount));
-    AddField(ToolbarHint('Nicht sicher auswählbar (übrige Seiten):', 'Not reliably selectable (other pages):'),
+    AddField(ToolbarHint('Nicht sicher auswählbar:', 'Not reliably selectable:'),
       IntToStr(ObjectSummary.UncertainCount));
-    AddField(ToolbarHint('Technisch gesperrte Seiten:', 'Technically blocked pages:'),
+    AddField(ToolbarHint('Seiten mit Bearbeitungsrisiko:', 'Pages with editing risk:'),
       IntToStr(ObjectSummary.BlockedPages));
-    AddField(ToolbarHint('Objekte auf gesperrten Seiten:', 'Objects on blocked pages:'),
+    AddField(ToolbarHint('Objekte auf Risikoseiten:', 'Objects on risk pages:'),
       IntToStr(ObjectSummary.BlockedObjectCount));
     if ObjectSummary.BlockedPages > 0 then
-      AddField(ToolbarHint('Erste gesperrte Seite:', 'First blocked page:'),
+      AddField(ToolbarHint('Erste Risikoseite:', 'First risk page:'),
         IntToStr(ObjectSummary.FirstBlockedPage));
     if ObjectSummary.Complete then
       AddField(ToolbarHint('Analysierte Seiten:', 'Pages analysed:'),
@@ -13432,6 +13520,12 @@ begin
       else
         Img.Stretch := False;
       Img.Tag := I;
+      // Nur innere Seitenkanten markieren; die erste Seite bleibt rahmenlos.
+      Img.FSeparatorLeft := FTwoPage and (I > 0) and
+        (((I + Ord(FFirstPageRight)) mod 2) = 1);
+      Img.FSeparatorTop := FContinuous and
+        ((not FTwoPage and (I > 0)) or
+         (FTwoPage and (I >= 2 - Ord(FFirstPageRight))));
       if not FContinuous then
       begin
         // Seitenweise: nur die aktuelle Seite bzw. das aktuelle Paar zeigen.
@@ -15367,6 +15461,8 @@ var
   Obj: TPDFEditableObject;
   ObjRect: TRect;
   NoteItem: TMenuItem;
+  BlockedForms, BlockedShadings, BlockedOther: Integer;
+  RiskTransparency: Boolean;
 begin
   if FLinkPlacement and (Sender is TPDFiumImage) and (Button<>mbMiddle) then
   begin
@@ -15411,15 +15507,70 @@ begin
     Img := TPDFiumImage(Sender);
     if Button = mbRight then
     begin
-      FObjectSelectedIndex := -1;
+      if FObjectMarquee then
+      begin
+        Img.MouseCapture := False;
+        Img.Cursor := crDefault;
+        Screen.Cursor := crDefault;
+      end;
+      FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
       ObjectSelectionRedraw;
       Exit;
     end;
     if Button <> mbLeft then Exit;
+    if (FCore = nil) or (Img.Tag < 0) or (Img.Tag >= FCore.PageCount) then Exit;
+    if Length(FObjectRiskAccepted) <> FCore.PageCount then
+    begin
+      SetLength(FObjectRiskAccepted, 0);
+      SetLength(FObjectRiskAccepted, FCore.PageCount);
+    end;
+    if FObjectRiskAccepted[Img.Tag] = 0 then
+    begin
+      if FCore.FindUnsupportedObject(Img.Tag, BlockedForms, BlockedShadings,
+           BlockedOther, RiskTransparency) then
+        FObjectRiskAccepted[Img.Tag] := 2
+      else FObjectRiskAccepted[Img.Tag] := 1;
+    end;
     FObjectDragging := False;
     FObjectScaling := False;
     FObjectRotating := False;
-    if ObjectScreenBounds(Img, ObjRect) and
+    // Umschalt-Ziehen erlaubt Auswahl auch auf einem grossen Hintergrundobjekt.
+    if ssShift in Shift then
+    begin
+      if FObjectSelectedPage <> Img.Tag then
+      begin
+        SetLength(FObjectGroup,0);
+        FObjectSelectedIndex := -1;
+      end;
+      FObjectSelectedPage := Img.Tag; FObjectMarquee := True;
+      FObjectStart := Point(X,Y); FObjectCurrent := FObjectStart;
+      Img.Cursor := crCross;
+      Img.MouseCapture := True;
+      Screen.Cursor := crCross;
+      if (FScroll <> nil) and FScroll.CanFocus then FScroll.SetFocus;
+      ObjectSelectionRedraw; Exit;
+    end;
+    // Strg-Klick wechselt die Auswahl ohne Ziehvorgang.
+    if ssCtrl in Shift then
+    begin
+      SetLength(FObjectGroup,0);
+      if FObjectSelectedPage <> Img.Tag then FObjectSelectedIndex := -1;
+      if FCore.DevicePointToPage(Img.Tag, Img.Width, Img.Height, X, Y, PX, PY) and
+         FCore.FindEditableObject(Img.Tag, PX, PY, Obj, True, FObjectSelectedIndex) then
+      begin
+        FObjectSelectedPage := Img.Tag;
+        FObjectSelectedIndex := Obj.ObjectIndex;
+      end
+      else
+      begin
+        FObjectSelectedPage := -1;
+        FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
+      end;
+      if (FScroll <> nil) and FScroll.CanFocus then FScroll.SetFocus;
+      ObjectSelectionRedraw;
+      Exit;
+    end;
+    if (Length(FObjectGroup)<2) and ObjectScreenBounds(Img, ObjRect) and
        (Abs(X - (ObjRect.Left + ObjRect.Right) div 2) <= Max(7,MulDiv(9,CurrentPPI,96))) and
        (Abs(Y - (ObjRect.Top - Max(22,MulDiv(25,CurrentPPI,96)))) <= Max(7,MulDiv(9,CurrentPPI,96))) then
     begin
@@ -15437,7 +15588,7 @@ begin
         FObjectRotationPageCenterY := (Obj.Bottom + Obj.Top) * 0.5;
       end;
     end
-    else if ObjectScreenBounds(Img, ObjRect) and
+    else if (Length(FObjectGroup)<2) and ObjectScreenBounds(Img, ObjRect) and
        (Abs(X-ObjRect.Right) <= Max(7,MulDiv(9,CurrentPPI,96))) and
        (Abs(Y-ObjRect.Bottom) <= Max(7,MulDiv(9,CurrentPPI,96))) then
       FObjectScaling := True
@@ -15447,27 +15598,24 @@ begin
             FCore.FindEditableObject(Img.Tag,PX,PY,Obj) then
     begin
       FObjectSelectedPage := Img.Tag;
+      SetLength(FObjectGroup,0);
       FObjectSelectedIndex := Obj.ObjectIndex;
       FObjectDragging := True;
     end
     else
     begin
       FObjectSelectedIndex := -1;
-      FObjectSelectedPage := -1;
-      if (FCore <> nil) and
-         FCore.DevicePointToPage(Img.Tag, Img.Width, Img.Height,
-           X, Y, PX, PY) and
-         FCore.FindUnsupportedObject(Img.Tag, PX, PY) then
-        PDFModernMessageDlg(ToolbarHint(
-          'Objektbearbeitung auf dieser Seite nicht möglich. Die Seite enthält nicht unterstützte Spezialobjekte. Zum Schutz des Seiteninhalts ist die Bearbeitung der gesamten Seite gesperrt.',
-          'Object editing is unavailable on this page. The page contains unsupported special objects. Editing the entire page is blocked to protect its content.'),
-          mtInformation, [mbOK], 0, False, SameText(PDFLanguage, 'en'));
+      SetLength(FObjectGroup,0);
+      FObjectSelectedPage := Img.Tag;
+      FObjectMarquee := True;
     end;
     FObjectStart := Point(X,Y);
     FObjectCurrent := FObjectStart;
-    if FObjectDragging or FObjectScaling or FObjectRotating then
+    if FObjectMarquee or FObjectDragging or FObjectScaling or FObjectRotating then
     begin
+      if FObjectMarquee then Img.Cursor := crCross;
       Img.MouseCapture := True;
+      if FObjectMarquee then Screen.Cursor := crCross;
       if (FScroll <> nil) and FScroll.CanFocus then FScroll.SetFocus;
     end;
     ObjectSelectionRedraw;
@@ -16464,6 +16612,7 @@ begin
   if FObjectEditMode and (Sender is TPDFiumImage) then
   begin
     ObjImg := TPDFiumImage(Sender);
+    if FObjectMarquee then begin FObjectCurrent := Point(X,Y); ObjImg.Cursor := crCross; ObjImg.Repaint; Exit; end;
     NewCursor := crDefault;
     if FObjectRotating then
     begin
@@ -16476,11 +16625,11 @@ begin
     else
     begin
       GripTolerance := Max(7, MulDiv(9, CurrentPPI, 96));
-      if ObjectScreenBounds(ObjImg, ObjRect) and
+      if (Length(FObjectGroup)<2) and ObjectScreenBounds(ObjImg, ObjRect) and
          (Abs(X - (ObjRect.Left + ObjRect.Right) div 2) <= GripTolerance) and
          (Abs(Y - (ObjRect.Top - Max(22,MulDiv(25,CurrentPPI,96)))) <= GripTolerance) then
         NewCursor := crSizeWE
-      else if ObjectScreenBounds(ObjImg, ObjRect) and
+      else if (Length(FObjectGroup)<2) and ObjectScreenBounds(ObjImg, ObjRect) and
          (Abs(X - ObjRect.Right) <= GripTolerance) and
          (Abs(Y - ObjRect.Bottom) <= GripTolerance) then
         NewCursor := crSizeNWSE
@@ -16801,6 +16950,62 @@ begin
   end;
   if FObjectEditMode and (Sender is TPDFiumImage) then
   begin
+    if (Button=mbLeft) and FObjectMarquee then
+    begin
+      var MI := TPDFiumImage(Sender);
+      var MR := Rect(Min(X,FObjectStart.X),Min(Y,FObjectStart.Y),Max(X,FObjectStart.X),Max(Y,FObjectStart.Y));
+      var MO: TPDFEditableObject;
+      var MX1,MY1,MX2,MY2: Integer;
+      var BR: TRect;
+      FObjectMarquee := False;
+      if (ssShift in Shift) and (Abs(X-FObjectStart.X)<=2) and (Abs(Y-FObjectStart.Y)<=2) then
+      begin
+        var PX7,PY7: Double;
+        if FCore.DevicePointToPage(MI.Tag,MI.Width,MI.Height,X,Y,PX7,PY7) and
+           FCore.FindEditableObject(MI.Tag,PX7,PY7,MO) then
+        begin
+          if (Length(FObjectGroup)=0) and (FObjectSelectedIndex>=0) then
+          begin
+            SetLength(FObjectGroup,1);
+            FObjectGroup[0] := FObjectSelectedIndex;
+          end;
+          var Found7 := -1;
+          for var J7 := 0 to High(FObjectGroup) do
+            if FObjectGroup[J7]=MO.ObjectIndex then begin Found7 := J7; Break; end;
+          if Found7>=0 then
+          begin
+            for var J7 := Found7 to High(FObjectGroup)-1 do
+              FObjectGroup[J7] := FObjectGroup[J7+1];
+            SetLength(FObjectGroup,Length(FObjectGroup)-1);
+          end
+          else
+          begin
+            SetLength(FObjectGroup,Length(FObjectGroup)+1);
+            FObjectGroup[High(FObjectGroup)] := MO.ObjectIndex;
+          end;
+          FObjectSelectedIndex := -1;
+        end;
+      end
+      else
+      begin
+      SetLength(FObjectGroup,0);
+      FObjectSelectedIndex := -1;
+      if (MR.Right-MR.Left>2) and (MR.Bottom-MR.Top>2) then
+      for var K := 0 to FCore.EditableObjectCount(MI.Tag)-1 do
+        if FCore.GetEditableObject(MI.Tag,K,MO) and
+           FCore.PagePointToDevice(MI.Tag,MI.Width,MI.Height,MO.Left,MO.Top,MX1,MY1) and
+           FCore.PagePointToDevice(MI.Tag,MI.Width,MI.Height,MO.Right,MO.Bottom,MX2,MY2) then
+        begin
+          BR := Rect(Min(MX1,MX2),Min(MY1,MY2),Max(MX1,MX2),Max(MY1,MY2));
+          if ((X>=FObjectStart.X) and (BR.Left>=MR.Left) and (BR.Right<=MR.Right) and (BR.Top>=MR.Top) and (BR.Bottom<=MR.Bottom)) or
+             ((X<FObjectStart.X) and (BR.Left<MR.Right) and (BR.Right>MR.Left) and (BR.Top<MR.Bottom) and (BR.Bottom>MR.Top)) then
+          begin SetLength(FObjectGroup,Length(FObjectGroup)+1); FObjectGroup[High(FObjectGroup)] := K; end;
+        end;
+      end;
+      if Length(FObjectGroup)>0 then FObjectSelectedIndex := FObjectGroup[0];
+      MI.MouseCapture := False; Screen.Cursor := crDefault;
+      MI.Cursor := crDefault; ObjectSelectionRedraw; Exit;
+    end;
     if (Button = mbLeft) and (FObjectDragging or FObjectScaling or FObjectRotating) then
     begin
       if (Abs(X-FObjectStart.X) > 2) or (Abs(Y-FObjectStart.Y) > 2) then
