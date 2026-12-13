@@ -11,7 +11,7 @@
 
 **Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
 
-[**Download – Version 3.6.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
+[**Download – Version 3.6.1**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
 
 **Your opinion matters! · Deine Meinung zählt!**<br>
 [**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
@@ -56,7 +56,7 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 | **Cross-document page management** | Drag selected thumbnails onto another PDF tab to copy or move pages without intermediate files. |
 | **PDF inspector (Ctrl+D)** | Examine document information, fonts and embedding, page geometry, and nested image objects with pixel dimensions, DPI and color spaces where available. |
 | **PDF encryption** | Protect PDFs with AES-256, passwords and configurable permissions. |
-| **PDF object editing** | Move, resize and rotate supported existing text, image and vector objects; position new images, text and hyperlinks before confirming. |
+| **PDF object editing** | Select multiple supported PDF objects with a selection rectangle or Shift+click and move them together; resize and rotate individual supported objects. |
 
 These tools are integrated into a portable, locally running application, with no subscription required.
 
@@ -134,7 +134,7 @@ Return to important passages without modifying the original PDF.
 - **Search:** Search one PDF or all open PDFs using **Ctrl+Shift+F**.
 - **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
 - **Page management:** Resizable thumbnails; reorder pages, copy or move selected pages between PDF tabs, rotate, delete or extract pages.
-- **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
+- **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; select and move multiple objects together with shared Undo/Redo; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
 - **PDF security:** Save encrypted PDFs with user and owner passwords and configurable permissions.
 - **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
 - **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
@@ -161,18 +161,26 @@ Return to important passages without modifying the original PDF.
 2. Run **`FreePDF64ViewerPortable.exe`**.
 3. Open PDFs using **Ctrl+O**, drag and drop, or Windows File Explorer. Supported image files can also be opened.
 
-**Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page objects; pages containing unsupported object types are protected from object transformations.
+**Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page-level objects and subject to document permissions. Complex PDFs may exhibit changes to colors or graphics states despite improved color preservation. Editing individual nested objects and fully lossless preservation of all color spaces are not supported.
 
-## New in version 3.6.0
+## New in version 3.6.1
+
+- **Advanced PDF object editing:** Select overlapping objects with Ctrl+click and select multiple objects with a selection rectangle or Shift+click. Drag the selection rectangle to the right to select fully enclosed objects, or to the left to include intersecting objects.
+- **Move multiple objects together:** Preserve relative positions and undo or redo a group movement in a single step.
+- **Improved color preservation:** Improved handling of visible text and vector colors when saving edited PDFs.
+- **Smoother navigation:** Optimized mouse-wheel and keyboard scrolling in single-page and double-page layouts, with improved rendering of newly visible pages.
+- **Usability and stability:** Crosshair during rectangle selection, bilingual editing instructions in the warning dialog, updated feature overview and targeted code cleanup.
+
+<details>
+<summary>Earlier release highlights</summary>
+
+#### Highlights from version 3.6.0
 
 - **PDF encryption:** Save PDFs with AES-256 encryption, user and owner passwords, and configurable permissions for printing, copying, editing, commenting, forms and page management.
 - **Personal bookmarks:** Drag-and-drop sorting, search, filtering and restoration of saved zoom levels and exact page positions.
 - **Document properties:** Export detailed inspection reports as PDF or text.
 - **Navigation and search:** Improved scrolling, keyboard navigation, zoom positioning and search-result highlighting.
 - **Usability and stability:** Refined Ribbon, dialog scaling, bilingual feature overview and bug fixes.
-
-<details>
-<summary>Earlier release highlights</summary>
 
 #### Highlights from version 3.5.3
 
@@ -256,7 +264,7 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 | **Dokumentübergreifende Seitenverwaltung** | Markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen und Seiten ohne Zwischendateien kopieren oder verschieben. |
 | **PDF-Inspektor (Strg+D)** | Dokumentinformationen, Schriftarten und Einbettung, Seitengeometrie sowie verschachtelte Bildobjekte mit Pixelabmessungen, DPI und Farbräumen untersuchen, soweit verfügbar. |
 | **PDF-Verschlüsselung** | PDFs mit AES-256, Passwörtern und einstellbaren Berechtigungen schützen. |
-| **PDF-Objektbearbeitung** | Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; neue Bilder, Texte und Hyperlinks vor der Bestätigung positionieren. |
+| **PDF-Objektbearbeitung** | Mehrere unterstützte PDF-Objekte per Auswahlrahmen oder Umschalt+Klick markieren und gemeinsam verschieben; einzelne unterstützte Objekte skalieren und drehen. |
 
 Diese Werkzeuge sind in einer portablen, lokal ausgeführten Anwendung vereint, ganz ohne Abonnement.
 
@@ -334,7 +342,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 - **Suche:** Einzelne PDFs durchsuchen oder alle geöffneten PDFs gemeinsam mit **Strg+Umschalt+F**.
 - **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
 - **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten umsortieren, markierte Seiten zwischen PDF-Registerkarten kopieren oder verschieben, drehen, löschen oder extrahieren.
-- **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
+- **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; mehrere Objekte gemeinsam auswählen und verschieben, mit gemeinsamem Rückgängig/Wiederholen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
 - **PDF-Sicherheit:** PDFs mit Benutzer- und Besitzerpasswort sowie einstellbaren Berechtigungen verschlüsselt speichern.
 - **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
 - **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
@@ -361,18 +369,26 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 2. **`FreePDF64ViewerPortable.exe`** starten.
 3. PDFs über **Strg+O**, Drag & Drop oder den Windows-Explorer öffnen. Unterstützte Bilddateien können ebenfalls geöffnet werden.
 
-**Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Seitenobjekte begrenzt; Seiten mit nicht unterstützten Objekttypen sind vor Objekttransformationen geschützt.
+**Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Objekte der obersten Seitenebene begrenzt und berücksichtigt die Dokumentberechtigungen. Bei komplexen PDFs können trotz verbesserter Farberhaltung Änderungen an Farben oder Grafikzuständen auftreten. Die separate Bearbeitung verschachtelter Einzelobjekte und die vollständig verlustfreie Erhaltung aller Farbräume werden nicht unterstützt.
 
-## Neu in Version 3.6.0
+## Neu in Version 3.6.1
+
+- **Erweiterte PDF-Objektbearbeitung:** Überlappende Objekte mit Strg+Klick durchwechseln und mehrere Objekte per Auswahlrahmen oder Umschalt+Klick markieren. Auswahlrahmen nach rechts ziehen, um vollständig eingeschlossene Objekte auszuwählen, oder nach links, um auch angeschnittene Objekte zu erfassen.
+- **Mehrere Objekte gemeinsam verschieben:** Relative Abstände bleiben erhalten; gemeinsame Verschiebungen lassen sich in einem Schritt rückgängig machen oder wiederholen.
+- **Verbesserte Farberhaltung:** Optimierte Behandlung sichtbarer Text- und Vektorfarben beim Speichern bearbeiteter PDFs.
+- **Flüssigere Navigation:** Optimiertes Scrollen mit Mausrad und Tastatur in Einzel- und Doppelansicht sowie verbessertes Rendern neu sichtbarer Seiten.
+- **Bedienkomfort und Stabilität:** Fadenkreuz beim Aufziehen des Auswahlrahmens, zweisprachige Bedienungsanleitung im Warnhinweis, aktualisierte Funktionsübersicht und gezielte Codebereinigung.
+
+<details>
+<summary>Highlights früherer Versionen</summary>
+
+#### Highlights aus Version 3.6.0
 
 - **PDF-Verschlüsselung:** PDFs mit AES-256, Benutzer- und Besitzerpasswort sowie einstellbaren Berechtigungen für Drucken, Kopieren, Bearbeiten, Kommentieren, Formulare und Seitenverwaltung speichern.
 - **Eigene Lesezeichen:** Sortierung per Drag & Drop, Suche, Filterung und Wiederherstellung gespeicherter Zoomstufen und exakter Seitenpositionen.
 - **Dokumenteigenschaften:** Detaillierte Prüfberichte als PDF oder Text exportieren.
 - **Navigation und Suche:** Verbessertes Scrollen, Tastaturnavigation, Zoompositionierung und Suchtreffermarkierung.
 - **Bedienkomfort und Stabilität:** Optimiertes Ribbon, Dialogskalierung, zweisprachige Funktionsübersicht und Fehlerkorrekturen.
-
-<details>
-<summary>Highlights früherer Versionen</summary>
 
 #### Highlights aus Version 3.5.3
 
