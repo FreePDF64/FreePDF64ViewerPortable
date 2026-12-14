@@ -1848,7 +1848,7 @@ begin
   if FSeparatorLeft or FSeparatorTop then
   begin
     C := TPDFGraphicCanvasAccess(Self).Canvas;
-    OldBrushColor := SetDCBrushColor(C.Handle, RGB(229, 229, 229));
+    OldBrushColor := SetDCBrushColor(C.Handle, RGB(180, 180, 180));
     try
       if FSeparatorLeft then
       begin
