@@ -372,6 +372,7 @@ type
     FObjectSelectedIndex: Integer;
     FObjectGroup: TArray<Integer>;
     FObjectMarquee: Boolean;
+    FObjectMarqueeShift: Boolean;
     FObjectDragging: Boolean;
     FObjectScaling: Boolean;
     FObjectRotating: Boolean;
@@ -484,6 +485,7 @@ type
     procedure ToggleObjectEditing;
     procedure ObjectSelectionRedraw;
     procedure ObjectEditEscape;
+    procedure DeleteSelectedPDFObjects(Sender: TObject);
     procedure DrawObjectSelection(Sender: TObject);
     function ObjectScreenBounds(Img: TPDFiumImage; out ARect: TRect): Boolean;
     procedure ApplyObjectDrag(Img: TPDFiumImage; X, Y: Integer; AShift: TShiftState);
@@ -2182,6 +2184,7 @@ begin
       '- Auswahlrahmen nach rechts ziehen: Nur vollständig eingeschlossene Objekte.' + sLineBreak +
       '- Auswahlrahmen nach links ziehen: Auch angeschnittene Objekte.' + sLineBreak +
       '- Rahmen ziehen: Gemeinsam verschieben.' + sLineBreak +
+      '- Entf: Ausgewählte Objekte löschen.' + sLineBreak +
       '- Strg+Z/Y: Rückgängig/Wiederholen.' + sLineBreak +
       '- ESC: Objektbearbeitung beenden.' + sLineBreak + sLineBreak + 'Trotzdem fortfahren?',
       'PDF object editing may damage unchanged objects, colors or transparency, especially on complex pages. Undo cannot guarantee full restoration. Save under a new filename and check the result.' + sLineBreak + sLineBreak + 'Controls:' + sLineBreak + '- Click: Select an object.' + sLineBreak +
@@ -2191,6 +2194,7 @@ begin
       '- Drag selection frame to the right: Fully enclosed objects only.' + sLineBreak +
       '- Drag selection frame to the left: Also intersecting objects.' + sLineBreak +
       '- Drag selection: Move together.' + sLineBreak +
+      '- Delete: Delete selected objects.' + sLineBreak +
       '- Ctrl+Z/Y: Undo/redo.' + sLineBreak +
       '- Esc: Exit object editing.' + sLineBreak + sLineBreak + 'Continue anyway?'),
       mtWarning, [mbYes, mbCancel], 0, False, SameText(PDFLanguage, 'en'), True) <> mrYes then Exit;
@@ -2220,6 +2224,26 @@ begin
   end;
   ObjectSelectionRedraw;
   UpdateTextUndoButtons;
+end;
+
+procedure TFreePDF64PDFiumView.DeleteSelectedPDFObjects(Sender: TObject);
+var Pg: Integer; Indices: TArray<Integer>;
+begin
+  if not FObjectEditMode or (FCore = nil) or (FObjectSelectedIndex < 0) or
+     FObjectDragging or FObjectScaling or FObjectRotating or FObjectMarquee then Exit;
+  Pg := FObjectSelectedPage;
+  if Length(FObjectGroup)>0 then Indices := Copy(FObjectGroup)
+  else begin SetLength(Indices,1); Indices[0] := FObjectSelectedIndex; end;
+  if FCore.DeleteExistingObjects(Pg,Indices) then
+  begin
+    FObjectSelectedIndex := -1;
+    FObjectSelectedPage := -1;
+    SetLength(FObjectGroup,0);
+    RefreshTextPage(Pg);
+    UpdateTextUndoButtons;
+  end else
+    PDFModernMessageDlg(ToolbarHint('Objekte konnten nicht gelöscht werden.', 'Objects could not be deleted.'),
+      mtWarning,[mbOK],0,False,SameText(PDFLanguage,'en'),True);
 end;
 
 procedure TFreePDF64PDFiumView.ObjectEditEscape;
@@ -2309,8 +2333,25 @@ begin
     C.Pen.Color := RGB(30, 110, 210);
     C.Pen.Width := 2;
     C.Brush.Style := bsClear;
+    if not FObjectMarquee and (Length(FObjectGroup)>1) then
+    begin
+      for var I := 0 to High(FObjectGroup) do
+      begin
+        var O: TPDFEditableObject;
+        var X1,Y1,X2,Y2: Integer;
+        if FCore.GetEditableObject(Img.Tag,FObjectGroup[I],O) and
+           FCore.PagePointToDevice(Img.Tag,Img.Width,Img.Height,O.Left,O.Top,X1,Y1) and
+           FCore.PagePointToDevice(Img.Tag,Img.Width,Img.Height,O.Right,O.Bottom,X2,Y2) then
+        begin
+          R := Rect(Min(X1,X2),Min(Y1,Y2),Max(X1,X2),Max(Y1,Y2));
+          if FObjectDragging then OffsetRect(R,FObjectCurrent.X-FObjectStart.X,FObjectCurrent.Y-FObjectStart.Y);
+          C.Rectangle(R);
+        end;
+      end;
+      Exit;
+    end;
     C.Rectangle(R);
-    if FObjectMarquee or (Length(FObjectGroup)>1) then Exit;
+    if FObjectMarquee then Exit;
     C.Brush.Style := bsSolid;
     C.Brush.Color := clWhite;
     C.Rectangle(R.Left-S,R.Top-S,R.Left+S,R.Top+S);
@@ -5644,6 +5685,12 @@ begin
   end;
   if FObjectEditMode then
   begin
+    if Key = VK_DELETE then
+    begin
+      DeleteSelectedPDFObjects(Self);
+      Key := 0;
+      Exit;
+    end;
     if Key = VK_ESCAPE then
     begin
       ObjectEditEscape;
@@ -5652,14 +5699,24 @@ begin
     end;
     if (ssCtrl in Shift) and (Key = Ord('Z')) then
     begin
-      if FCore.UndoObjectTransform(ObjPage) then RefreshTextPage(ObjPage);
+      if FCore.UndoObjectTransform(ObjPage) then
+      begin
+        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
+        SetLength(FObjectGroup,0);
+        RefreshTextPage(ObjPage);
+      end;
        UpdateTextUndoButtons;
       Key := 0;
       Exit;
     end;
     if (ssCtrl in Shift) and (Key = Ord('Y')) then
     begin
-      if FCore.RedoObjectTransform(ObjPage) then RefreshTextPage(ObjPage);
+      if FCore.RedoObjectTransform(ObjPage) then
+      begin
+        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
+        SetLength(FObjectGroup,0);
+        RefreshTextPage(ObjPage);
+      end;
        UpdateTextUndoButtons;
       Key := 0;
       Exit;
@@ -8364,12 +8421,13 @@ begin
   // ESC fuer PDF-Objektbearbeitung auch bei Fokus auf Ribbon/Hauptfenster.
   // Keine fremden Dialoge oder Eingabefelder abfangen.
   if FObjectEditMode and (Msg.message = WM_KEYDOWN) and
-     (Msg.wParam = VK_ESCAPE) and not FRedactionReportOpen and
+     (Msg.wParam in [VK_ESCAPE, VK_DELETE]) and not FRedactionReportOpen and
      (Screen.ActiveCustomForm = Application.MainForm) and
      (FInlineFormEditor = nil) and (FTextEditor = nil) and
      not (Screen.ActiveControl is TCustomEdit) then
   begin
-    ObjectEditEscape;
+    if Msg.wParam = VK_DELETE then DeleteSelectedPDFObjects(Self)
+    else ObjectEditEscape;
     Handled := True;
     Exit;
   end;
@@ -14506,7 +14564,12 @@ begin
   end;
   if FObjectEditMode and FCore.CanUndoObjectTransform then
   begin
-    if FCore.UndoObjectTransform(Pg) then RefreshTextPage(Pg);
+    if FCore.UndoObjectTransform(Pg) then
+      begin
+        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
+        SetLength(FObjectGroup,0);
+        RefreshTextPage(Pg);
+      end;
     UpdateTextUndoButtons;
     Exit;
   end;
@@ -14583,7 +14646,12 @@ begin
   end;
   if FObjectEditMode and FCore.CanRedoObjectTransform then
   begin
-    if FCore.RedoObjectTransform(Pg) then RefreshTextPage(Pg);
+    if FCore.RedoObjectTransform(Pg) then
+      begin
+        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
+        SetLength(FObjectGroup,0);
+        RefreshTextPage(Pg);
+      end;
     UpdateTextUndoButtons;
     Exit;
   end;
@@ -15507,6 +15575,17 @@ begin
     Img := TPDFiumImage(Sender);
     if Button = mbRight then
     begin
+      if (FObjectSelectedPage = Img.Tag) and (FObjectSelectedIndex >= 0) and
+         not FObjectMarquee and not FObjectDragging and not FObjectRotating and not FObjectScaling then
+      begin
+        FPageContextMenu.Items.Clear;
+        var Item := TMenuItem.Create(FPageContextMenu);
+        Item.Caption := ToolbarHint('Ausgewählte Objekte löschen', 'Delete selected objects');
+        Item.OnClick := DeleteSelectedPDFObjects;
+        FPageContextMenu.Items.Add(Item);
+        FPageContextMenu.Popup(Mouse.CursorPos.X,Mouse.CursorPos.Y);
+        Exit;
+      end;
       if FObjectMarquee then
       begin
         Img.MouseCapture := False;
@@ -15543,6 +15622,7 @@ begin
         FObjectSelectedIndex := -1;
       end;
       FObjectSelectedPage := Img.Tag; FObjectMarquee := True;
+      FObjectMarqueeShift := True;
       FObjectStart := Point(X,Y); FObjectCurrent := FObjectStart;
       Img.Cursor := crCross;
       Img.MouseCapture := True;
@@ -15608,6 +15688,7 @@ begin
       SetLength(FObjectGroup,0);
       FObjectSelectedPage := Img.Tag;
       FObjectMarquee := True;
+      FObjectMarqueeShift := False;
     end;
     FObjectStart := Point(X,Y);
     FObjectCurrent := FObjectStart;
@@ -16958,10 +17039,12 @@ begin
       var MX1,MY1,MX2,MY2: Integer;
       var BR: TRect;
       FObjectMarquee := False;
-      if (ssShift in Shift) and (Abs(X-FObjectStart.X)<=2) and (Abs(Y-FObjectStart.Y)<=2) then
+      if FObjectMarqueeShift and
+         (Abs(X-FObjectStart.X)<=Max(4,GetSystemMetrics(SM_CXDRAG))) and
+         (Abs(Y-FObjectStart.Y)<=Max(4,GetSystemMetrics(SM_CYDRAG))) then
       begin
         var PX7,PY7: Double;
-        if FCore.DevicePointToPage(MI.Tag,MI.Width,MI.Height,X,Y,PX7,PY7) and
+        if FCore.DevicePointToPage(MI.Tag,MI.Width,MI.Height,FObjectStart.X,FObjectStart.Y,PX7,PY7) and
            FCore.FindEditableObject(MI.Tag,PX7,PY7,MO) then
         begin
           if (Length(FObjectGroup)=0) and (FObjectSelectedIndex>=0) then
@@ -17003,6 +17086,7 @@ begin
         end;
       end;
       if Length(FObjectGroup)>0 then FObjectSelectedIndex := FObjectGroup[0];
+      FObjectMarqueeShift := False;
       MI.MouseCapture := False; Screen.Cursor := crDefault;
       MI.Cursor := crDefault; ObjectSelectionRedraw; Exit;
     end;

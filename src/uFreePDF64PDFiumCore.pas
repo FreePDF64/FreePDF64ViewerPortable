@@ -218,6 +218,8 @@ type
     Left, Bottom, Right, Top: Single;
   end;
   TPDFObjectTransformAction = record
+    DeletedHandles: TArray<Pointer>;
+    DeleteCount: Integer;
     GroupBefore, GroupAfter: TArray<TPDFEditableObject>;
     PageIndex, ObjectIndex: Integer;
     AX, AY, BX, BY, CX, CY: Double; // affine Vorwaerts-Transformation
@@ -334,6 +336,9 @@ type
       A, B, C, D, E, F: Double): Boolean;
     function EditableObjectCount(APageIndex: Integer): Integer;
     function MoveObjectGroup(APageIndex: Integer; const Indices: TArray<Integer>; DX, DY: Double): Boolean;
+    procedure ClearObjectActions;
+    function ReplayObjectDelete(var Act: TPDFObjectTransformAction; Undo: Boolean): Boolean;
+    function DeleteExistingObjects(APageIndex: Integer; const Indices: TArray<Integer>): Boolean;
     function ReplayObjectGroup(const Act: TPDFObjectTransformAction; Undo: Boolean): Boolean;
     function MoveExistingObject(APageIndex, AObjectIndex: Integer;
       ADX, ADY: Double): Boolean;
@@ -571,6 +576,7 @@ function FPDFImageObj_SetBitmap(Pages: PPointer; Count: Integer; ImageObject, Bi
 function FPDFPage_HasTransparency(Page: Pointer): Integer; stdcall; external 'pdfium.dll';
 procedure FPDFPageObj_Transform(PageObject: Pointer; A, B, C, D, E, F: Double); stdcall; external 'pdfium.dll';
 procedure FPDFPage_InsertObject(Page, PageObject: Pointer); stdcall; external 'pdfium.dll';
+function FPDFPage_InsertObjectAtIndex(Page, PageObject: Pointer; Index: NativeUInt): Integer; stdcall; external 'pdfium.dll';
 function FPDFPage_RemoveObject(Page, PageObject: Pointer): Integer; stdcall; external 'pdfium.dll';
 function FPDFPage_CountObjects(Page: Pointer): Integer; stdcall; external 'pdfium.dll';
 function FPDFPage_GetObject(Page: Pointer; Index: Integer): Pointer; stdcall; external 'pdfium.dll';
@@ -2927,7 +2933,7 @@ end;
 
 procedure TFreePDF64PDFiumCore.CloseFile;
 begin
-  if FObjectActions <> nil then FObjectActions.Clear;
+  if FObjectActions <> nil then ClearObjectActions;
   FObjectActionPos := 0;
   if FTextActions <> nil then ClearTextActions;
   if FNoteActions <> nil then FNoteActions.Clear;
@@ -2951,6 +2957,7 @@ procedure TFreePDF64PDFiumCore.TakeDocumentFrom(ASource: TFreePDF64PDFiumCore);
 begin
   if (ASource = nil) or (ASource = Self) then Exit;
   CloseFile;
+  ASource.ClearObjectActions;
   ASource.ClearTextActions;
   FDocument := ASource.FDocument;
   ASource.FDocument := nil;
@@ -4074,6 +4081,113 @@ begin
   try Result := Max(0, FPDFPage_CountObjects(P)); finally FPDF_ClosePage(P); end;
 end;
 
+procedure TFreePDF64PDFiumCore.ClearObjectActions;
+var I: Integer; H: Pointer; Act: TPDFObjectTransformAction;
+begin
+  for I := 0 to FObjectActionPos - 1 do
+  begin
+    Act := FObjectActions[I];
+    for H in Act.DeletedHandles do
+      if H <> nil then FPDFPageObj_Destroy(H);
+  end;
+  FObjectActions.Clear;
+  FObjectActionPos := 0;
+end;
+
+function TFreePDF64PDFiumCore.ReplayObjectDelete(var Act: TPDFObjectTransformAction; Undo: Boolean): Boolean;
+var P, O: Pointer; I, J, N, Done: Integer; L,B,R,T: Single;
+    Handles: TArray<Pointer>;
+begin
+  Result := False;
+  if (FDocument = nil) or (Act.PageIndex < 0) or (Act.PageIndex >= FPageCount) then Exit;
+  if (SecurityRevision >= 0) and ((SecurityPermissions and UInt64(8)) = 0) then Exit;
+  N := Length(Act.GroupBefore);
+  if N = 0 then Exit;
+  P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
+  if P = nil then Exit;
+  try
+    if Undo then
+    begin
+      if (Length(Act.DeletedHandles) <> N) or
+         (FPDFPage_CountObjects(P) <> Act.DeleteCount-N) then Exit;
+      Done := 0;
+      for I := 0 to N-1 do
+      begin
+        if FPDFPage_InsertObjectAtIndex(P, Act.DeletedHandles[I], Act.GroupBefore[I].ObjectIndex) = 0 then Break;
+        Inc(Done);
+      end;
+      if (Done <> N) or (FPDFPage_GenerateContent(P) = 0) then
+      begin
+        for J := Done-1 downto 0 do FPDFPage_RemoveObject(P, Act.DeletedHandles[J]);
+        FPDFPage_GenerateContent(P);
+        Exit;
+      end;
+      Act.DeletedHandles := nil;
+    end else
+    begin
+      if FPDFPage_CountObjects(P) <> Act.DeleteCount then Exit;
+      SetLength(Handles,N);
+      for I := 0 to N-1 do
+      begin
+        O := FPDFPage_GetObject(P, Act.GroupBefore[I].ObjectIndex);
+        if (O = nil) or (FPDFPageObj_GetType(O) <> Act.GroupBefore[I].ObjectType) or
+           (FPDFPageObj_GetBounds(O,L,B,R,T) = 0) then Exit;
+        if (Abs(L-Act.GroupBefore[I].Left)>0.1) or (Abs(B-Act.GroupBefore[I].Bottom)>0.1) or
+           (Abs(R-Act.GroupBefore[I].Right)>0.1) or (Abs(T-Act.GroupBefore[I].Top)>0.1) then Exit;
+        Handles[I] := O;
+      end;
+      Done := 0;
+      for I := N-1 downto 0 do
+      begin
+        if FPDFPage_RemoveObject(P,Handles[I]) = 0 then Break;
+        Inc(Done);
+      end;
+      if (Done <> N) or (FPDFPage_GenerateContent(P) = 0) then
+      begin
+        for J := N-Done to N-1 do FPDFPage_InsertObjectAtIndex(P,Handles[J],Act.GroupBefore[J].ObjectIndex);
+        FPDFPage_GenerateContent(P);
+        Exit;
+      end;
+      Act.DeletedHandles := Handles;
+    end;
+    // Text-Undo verwendet Objektindizes, die sich beim Loeschen aendern.
+    ClearTextActions;
+    FModified := True;
+    InvalidateSearchCache;
+    Result := True;
+  finally
+    FPDF_ClosePage(P);
+  end;
+end;
+
+function TFreePDF64PDFiumCore.DeleteExistingObjects(APageIndex: Integer; const Indices: TArray<Integer>): Boolean;
+var Act: TPDFObjectTransformAction; I,J: Integer; O: TPDFEditableObject;
+begin
+  Result := False;
+  if Length(Indices)=0 then Exit;
+  Act := Default(TPDFObjectTransformAction);
+  Act.PageIndex := APageIndex;
+  Act.DeleteCount := EditableObjectCount(APageIndex);
+  SetLength(Act.GroupBefore,Length(Indices));
+  for I := 0 to High(Indices) do
+  begin
+    if not GetEditableObject(APageIndex,Indices[I],O) then Exit;
+    J := I;
+    while (J>0) and (Act.GroupBefore[J-1].ObjectIndex > O.ObjectIndex) do
+    begin
+      Act.GroupBefore[J] := Act.GroupBefore[J-1];
+      Dec(J);
+    end;
+    if (J>0) and (Act.GroupBefore[J-1].ObjectIndex = O.ObjectIndex) then Exit;
+    Act.GroupBefore[J] := O;
+  end;
+  if not ReplayObjectDelete(Act,False) then Exit;
+  while FObjectActions.Count > FObjectActionPos do FObjectActions.Delete(FObjectActions.Count-1);
+  FObjectActions.Add(Act);
+  Inc(FObjectActionPos);
+  Result := True;
+end;
+
 function TFreePDF64PDFiumCore.ReplayObjectGroup(const Act: TPDFObjectTransformAction; Undo: Boolean): Boolean;
 var P, O: Pointer; I, J: Integer; L,B,R,T: Single; DX,DY: Double;
     Items: TArray<TPDFEditableObject>; Handles: TArray<Pointer>;
@@ -4253,6 +4367,17 @@ begin
   Result := False; APageIndex := -1;
   if not CanUndoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos - 1];
+  if Act.DeleteCount > 0 then
+  begin
+    Result := ReplayObjectDelete(Act,True);
+    if Result then
+    begin
+      FObjectActions[FObjectActionPos - 1] := Act;
+      Dec(FObjectActionPos);
+      APageIndex := Act.PageIndex;
+    end;
+    Exit;
+  end;
   if Length(Act.GroupBefore) > 0 then
   begin
     Result := ReplayObjectGroup(Act,True);
@@ -4299,6 +4424,17 @@ begin
   Result := False; APageIndex := -1;
   if not CanRedoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos];
+  if Act.DeleteCount > 0 then
+  begin
+    Result := ReplayObjectDelete(Act,False);
+    if Result then
+    begin
+      FObjectActions[FObjectActionPos] := Act;
+      Inc(FObjectActionPos);
+      APageIndex := Act.PageIndex;
+    end;
+    Exit;
+  end;
   if Length(Act.GroupBefore) > 0 then
   begin
     Result := ReplayObjectGroup(Act,False);
@@ -4823,6 +4959,7 @@ begin
     for I := AVisibleIndex to OldCount - 1 do
       NewOrder[I + ImportedCount] := FPageOrder[I];
     ClearTextActions;
+    ClearObjectActions;
     FPageOrder := NewOrder;
     FPageCount := FPDF_GetPageCount(FDocument);
     FOrderChanged := True;
@@ -4890,6 +5027,7 @@ begin
       FStrokes.Add(Copies.Extract(Copies[0]));
       FStrokePages.Add(CopyPages[I]);
     end;
+    ClearObjectActions;
     FPageOrder := NewOrder;
     FPageCount := OldCount + Length(APages);
     FOrderChanged := True;
@@ -4909,6 +5047,7 @@ begin
      (ANewIndex < 0) or (ANewIndex >= FPageCount) then
     raise EPDFiumViewer.Create('Ungültige Seitenposition.');
   if AIndex = ANewIndex then Exit;
+  ClearObjectActions;
   Saved := FPageOrder[AIndex];
   if AIndex < ANewIndex then
     for I := AIndex to ANewIndex - 1 do FPageOrder[I] := FPageOrder[I + 1]
@@ -4969,8 +5108,7 @@ begin
     end;
   FNoteActions.Clear;
   FNoteActionPos := 0;
-  FObjectActions.Clear;
-  FObjectActionPos := 0;
+  ClearObjectActions;
   for I := OldCount - 1 downto 0 do
     if Selected[I] then FPDFPage_Delete(FDocument, I);
   FPageCount := FPDF_GetPageCount(FDocument);
