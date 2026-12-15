@@ -511,9 +511,67 @@ implementation
 
 
 uses
-  uPDFAttachmentTemp, System.IOUtils, uPDFErrorLogger;
+  uPDFAttachmentTemp, System.IOUtils, uPDFErrorLogger, Winapi.ActiveX;
 
 {$R ViewerStartbild.res}
+
+// Shell-Datenobjekt: echte Datei, keine temporäre Kopie.
+type
+  TPDFFileDropSource = class(TInterfacedObject, IDropSource)
+    function QueryContinueDrag(fEscapePressed: BOOL; grfKeyState: Longint): HResult; stdcall;
+    function GiveFeedback(dwEffect: Longint): HResult; stdcall;
+  end;
+
+function TPDFFileDropSource.QueryContinueDrag(fEscapePressed: BOOL; grfKeyState: Longint): HResult;
+begin
+  if fEscapePressed then Result := DRAGDROP_S_CANCEL
+  else if (grfKeyState and MK_LBUTTON) = 0 then Result := DRAGDROP_S_DROP
+  else Result := S_OK;
+end;
+
+function TPDFFileDropSource.GiveFeedback(dwEffect: Longint): HResult;
+begin
+  Result := DRAGDROP_S_USEDEFAULTCURSORS;
+end;
+
+function PDFShellParse(Name: PWideChar; BindCtx: Pointer; out PIDL: Pointer;
+  AttrIn: DWORD; AttrOut: Pointer): HResult; stdcall; external 'shell32.dll' name 'SHParseDisplayName';
+function PDFShellData(Parent: Pointer; Count: UINT; Children: Pointer;
+  Inner: Pointer; const IID: TGUID; out Data: IDataObject): HResult; stdcall;
+  external 'shell32.dll' name 'SHCreateDataObject';
+function PDFClonePIDL(PIDL: Pointer): Pointer; stdcall; external 'shell32.dll' name 'ILClone';
+function PDFLastPIDL(PIDL: Pointer): Pointer; stdcall; external 'shell32.dll' name 'ILFindLastID';
+function PDFRemoveLastPIDL(PIDL: Pointer): BOOL; stdcall; external 'shell32.dll' name 'ILRemoveLastID';
+procedure PDFFreePIDL(PIDL: Pointer); stdcall; external 'shell32.dll' name 'ILFree';
+
+procedure DragPDFFile(const FileName: string);
+const DataIID: TGUID = '{0000010E-0000-0000-C000-000000000046}';
+var PIDL, Parent, Child: Pointer; Data: IDataObject; Source: IDropSource;
+    Effect: Longint; HR: HResult;
+begin
+  HR := OleInitialize(nil);
+  if HR < 0 then Exit;
+  PIDL := nil;
+  Parent := nil;
+  try
+    if PDFShellParse(PWideChar(FileName), nil, PIDL, 0, nil) < 0 then Exit;
+    Parent := PDFClonePIDL(PIDL);
+    if Parent = nil then Exit;
+    if not PDFRemoveLastPIDL(Parent) then Exit;
+    Child := PDFLastPIDL(PIDL);
+    if PDFShellData(Parent, 1, @Child, nil, DataIID, Data) < 0 then Exit;
+    Source := TPDFFileDropSource.Create;
+    Effect := 0;
+    Winapi.ActiveX.DoDragDrop(Data, Source, DROPEFFECT_COPY, Effect);
+  finally
+    Source := nil;
+    Data := nil;
+    if Parent <> nil then PDFFreePIDL(Parent);
+    if PIDL <> nil then PDFFreePIDL(PIDL);
+    OleUninitialize;
+  end;
+end;
+
 
 // Das PDF-Formular muss nicht Controls[0] sein (z.B. bei Overlays).
 function WorkspaceBrowserInTab(ATab: TTabSheet): TPDFBrowserForm;
@@ -4099,7 +4157,7 @@ begin
         'Right-click the empty start page. Recently closed documents are listed under Reopen closed PDFs. Unavailable entries are greyed out.');
       AddSection('Manage tabs',
         'Click × on a tab, use the middle mouse button, or press Ctrl+W to close a PDF. Unsaved changes trigger a confirmation. '
-        + 'Drag a tab to reorder it; adjacent tabs slide aside. Release to apply the order or press Esc to cancel.');
+        + 'Drag a tab to reorder it; adjacent tabs slide aside. Release to apply the order or press Esc to cancel. Drag a saved PDF tab outside the viewer to copy the file to Explorer or another compatible application.');
       AddSection('Named PDF workspaces',
         'Use Workspaces > Manage workspaces... to manage saved workspaces, or Workspaces > Save workspace... to save the current PDF collection. The workspace button opens management with the left mouse button and saves a workspace with the right mouse button.' + sLineBreak + sLineBreak +
         'The management window is centered over the viewer and shows each workspace name, save date and PDF count. Use the search field to filter workspaces by name.' + sLineBreak + sLineBreak +
@@ -11701,6 +11759,8 @@ var
   HintText: string;
   P: TPoint;
   R: TRect;
+  Browser: TPDFBrowserForm;
+  DragFile: string;
 begin
   if (FDragTabIndex >= 0) and (ssLeft in Shift) then
   begin
@@ -11718,6 +11778,29 @@ begin
       SetCapture(FTabs.Handle);
       FDragLastTick := GetTickCount64;
       FDragTimer.Enabled := True;
+    end;
+    // Erst außerhalb des Hauptfensters an die Windows-Shell übergeben.
+    P := FTabs.ClientToScreen(Point(X, Y));
+    GetWindowRect(Handle, R);
+    if not PtInRect(R, P) then
+    begin
+      Browser := PDFInTab(FTabs.Pages[FDragTabIndex]);
+      DragFile := '';
+      if Browser <> nil then
+        DragFile := Browser.PDFFileName;
+      FinishTabDrag(False);
+      if not SameText(ExtractFileExt(DragFile), '.pdf') or
+         not FileExists(DragFile) or IsFreePDFTempAttachment(DragFile) then Exit;
+      if Browser.HasUnsavedPDFChanges then
+      begin
+        MessageDlg(ViewerUpdateText(PDFLanguage = 'en',
+          'Save the PDF changes before dragging the file.',
+          'Bitte speichern Sie die PDF-Änderungen vor dem Ziehen der Datei.'),
+          mtInformation, [mbOK], 0);
+        Exit;
+      end;
+      DragPDFFile(DragFile);
+      Exit;
     end;
     FDragMouseX := X;
     DragTabTick(nil);

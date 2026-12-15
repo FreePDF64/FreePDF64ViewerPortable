@@ -113,13 +113,40 @@ var Src, Dst: TFileStream; Tail: TBytes; S, Trailer, Root, IDPart: string;
     Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
     Result := StringReplace(Result, #39, '&apos;', [rfReplaceAll]);
   end;
+  function AddMissingXMP(const XML, Tag, Value: string; IsList: Boolean): string;
+  var Prefix, NS, Body, Container: string; Closing: TMatch;
+  begin
+    Result := XML;
+    // Vorhandene, aber unbekannte Darstellungen nicht duplizieren.
+    if TRegEx.IsMatch(XML, '<' + Tag + '(?:\s|/|>)|\b' + Tag + '\s*=') then
+      raise Exception.Create('XMP field not supported: ' + Tag);
+    if Value = '' then Exit;
+    Prefix := Copy(Tag, 1, Pos(':', Tag)-1);
+    if Prefix = 'dc' then NS := 'http://purl.org/dc/elements/1.1/'
+    else if Prefix = 'pdf' then NS := 'http://ns.adobe.com/pdf/1.3/'
+    else if Prefix = 'xmp' then NS := 'http://ns.adobe.com/xap/1.0/'
+    else raise Exception.Create('Unsupported XMP namespace.');
+    Body := EscapeXML(Value);
+    if IsList then
+    begin
+      if Tag = 'dc:creator' then
+        Body := '<rdf:Seq><rdf:li>' + Body + '</rdf:li></rdf:Seq>'
+      else
+        Body := '<rdf:Alt><rdf:li xml:lang="x-default">' + Body + '</rdf:li></rdf:Alt>';
+    end;
+    Container := '<rdf:Description rdf:about="" xmlns:' + Prefix + '="' + NS + '">' +
+      '<' + Tag + '>' + Body + '</' + Tag + '></rdf:Description>' + #10;
+    Closing := TRegEx.Match(XML, '</rdf:RDF\s*>');
+    if not Closing.Success then raise Exception.Create('Unsupported RDF/XML packet.');
+    Result := Copy(XML, 1, Closing.Index-1) + Container + Copy(XML, Closing.Index, MaxInt);
+  end;
   function ReplaceElement(const XML, Tag, Value: string): string;
   var Pattern, Replacement: string; Match: TMatch;
   begin
     Pattern := '(<' + Tag + '(?:\s+[^>]*)?>)(.*?)(</' + Tag + '\s*>)';
     Match := TRegEx.Match(XML, Pattern, [roSingleLine]);
     if not Match.Success then
-      raise Exception.Create('XMP field not supported: ' + Tag);
+      Exit(AddMissingXMP(XML, Tag, Value, False));
     Replacement := Match.Groups[1].Value + EscapeXML(Value) + Match.Groups[3].Value;
     Result := Copy(XML, 1, Match.Index-1) + Replacement +
       Copy(XML, Match.Index+Match.Length, MaxInt);
@@ -130,7 +157,7 @@ var Src, Dst: TFileStream; Tail: TBytes; S, Trailer, Root, IDPart: string;
     Pattern := '(<' + Tag + '(?:\s+[^>]*)?>\s*<rdf:(?:Alt|Seq)>\s*<rdf:li(?:\s+[^>]*)?>)(.*?)(</rdf:li>)';
     Match := TRegEx.Match(XML, Pattern, [roSingleLine]);
     if not Match.Success then
-      raise Exception.Create('XMP list field not supported: ' + Tag);
+      Exit(AddMissingXMP(XML, Tag, Value, True));
     Replacement := Match.Groups[1].Value + EscapeXML(Value) + Match.Groups[3].Value;
     Result := Copy(XML, 1, Match.Index-1) + Replacement +
       Copy(XML, Match.Index+Match.Length, MaxInt);
@@ -248,12 +275,8 @@ begin
         Got := Src.Read(Scan[0], Length(Scan));
         if Got <= 0 then Break;
         ChunkText := Carry + TEncoding.GetEncoding(28591).GetString(Scan, 0, Got);
-        M := TRegEx.Match(ChunkText, '(?<!\d)' + IntToStr(MetaObj) + '\s+0\s+obj\s*<<(?:(?!endobj).)*?/Type\s*/Metadata\b', [roSingleLine]);
-        if M.Success then
-        begin
-          MetaPos := Src.Position-Got-Length(Carry)+M.Index-1;
-          Break;
-        end;
+        for M in TRegEx.Matches(ChunkText, '(?<!\d)' + IntToStr(MetaObj) + '\s+0\s+obj\s*<<(?:(?!endobj).)*?/Type\s*/Metadata\b', [roSingleLine]) do
+          MetaPos := Max(MetaPos, Src.Position-Got-Length(Carry)+M.Index-1);
         if Length(ChunkText)>8191 then Carry := Copy(ChunkText, Length(ChunkText)-8190, 8191)
         else Carry := ChunkText;
       until False;
