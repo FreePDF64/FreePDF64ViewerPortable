@@ -253,6 +253,7 @@ type
     FStartupMinimizePending: Boolean;
     FTrayEnabled: Boolean;
     FTrayVisible: Boolean;
+    FTrayRestoreMaximized: Boolean;
     FExitFromTray: Boolean;
     FMainProgramButton: TButton;
     FTabSearchButton: TSpeedButton;
@@ -4982,10 +4983,19 @@ end;
 
 procedure TPDFTabsForm.RestoreFromTray(Sender: TObject);
 begin
-  // Erst die Fensterdarstellung wiederherstellen, dann Tray-Icon entfernen.
-  if WindowState = wsMinimized then WindowState := wsNormal;
+  // Den vor dem Wechsel in den Infobereich vorhandenen Fensterzustand
+  // wiederherstellen (insbesondere Maximiert statt stets Normal).
   Show;
-  ShowWindow(Handle, SW_RESTORE);
+  if FTrayRestoreMaximized then
+  begin
+    WindowState := wsMaximized;
+    ShowWindow(Handle, SW_SHOWMAXIMIZED);
+  end
+  else
+  begin
+    WindowState := wsNormal;
+    ShowWindow(Handle, SW_SHOWNORMAL);
+  end;
   UpdateWelcomeView;
   BringToFront;
   SetForegroundWindow(Handle);
@@ -9303,6 +9313,9 @@ begin
   RibbonPreferenceTimerTick(nil);
   if FTrayEnabled and not FExitFromTray then
   begin
+    // Fensterzustand vor dem Verstecken merken, da Windows/VCL ihn beim
+    // Wiederanzeigen sonst als Normalzustand behandeln kann.
+    FTrayRestoreMaximized := WindowState = wsMaximized;
     SetTrayIcon(True);
     if FTrayVisible then
     begin
