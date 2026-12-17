@@ -230,6 +230,11 @@ type
   TFreePDF64PDFiumCore = class
   private
     FDocument: Pointer;
+    FSourceAccess: TObject; // stabiler, nur lesender Speicherstand
+    FSourcePassword: AnsiString;
+    FSourcePath: string;
+    FOnlyObjectEdits: Boolean;
+    FObjectHistoryRebuilt: Boolean;
     FSearchTerm: string;
     FSearchCache: TArray<TPDFTextMatch>;
     FSearchCacheValid: Boolean;
@@ -250,6 +255,13 @@ type
     FNoteActionPos: Integer;
     FObjectActions: TList<TPDFObjectTransformAction>;
     FObjectActionPos: Integer;
+    procedure MarkNonObjectModified;
+    procedure InitializeLoadedDocument;
+    procedure WriteMeasuredStage(const AFileName: string;
+      const AMeasurements: TArray<TPDFMeasureAnnotation>);
+    function RestoreCheckpoint(AKeepObjectHistory: Boolean): Boolean;
+    function RebuildObjectHistory(ATargetPos: Integer): Boolean;
+    function UndoObjectTransformFast(out APageIndex: Integer): Boolean;
     procedure RecalculateTest24;
     function ApplyNoteState(const N: TPDFNote; AExists: Boolean; AIndex: Integer): Boolean;
     procedure RecordNoteAction(const A: TPDFNoteAction);
@@ -269,6 +281,8 @@ type
     destructor Destroy; override;
     procedure OpenFile(const AFileName: string; const APassword: AnsiString = '');
     procedure CloseFile;
+    function RestoreSavedDocument: Boolean;
+    function HasSavedCheckpoint: Boolean;
     procedure TakeDocumentFrom(ASource: TFreePDF64PDFiumCore);
     procedure RenderPage(APageIndex: Integer; ABitmap: TBitmap;
       AWidth, AHeight: Integer; ARotation: Integer = 0);
@@ -352,6 +366,7 @@ type
     function RedoObjectTransform(out APageIndex: Integer): Boolean;
     function CanUndoObjectTransform: Boolean;
     function CanRedoObjectTransform: Boolean;
+    property ObjectHistoryRebuilt: Boolean read FObjectHistoryRebuilt;
     procedure SaveAs(const AFileName: string);
     class procedure ExportInspectorPDF(const AFileName: string; ALines: TStrings); static;
     function GetMeasurementComments(APageIndex: Integer): TArray<string>;
@@ -439,6 +454,23 @@ implementation
 uses uPDFStaticXFASync;
 
 type
+  // FPDF_FILEACCESS: unsigned long ist unter Windows auch bei Win64 32 Bit.
+  TPDFReadBlock = function(AContext: Pointer; APosition: Cardinal;
+    ABuffer: Pointer; ASize: Cardinal): Integer; cdecl;
+  TPDFFileAccess = record
+    FileLen: Cardinal;
+    GetBlock: TPDFReadBlock;
+    Context: Pointer;
+  end;
+  TPDFSourceAccess = class
+  public
+    Access: TPDFFileAccess;
+    Handle: THandle;
+    Stream: THandleStream;
+    constructor Create(const AFileName: string);
+    destructor Destroy; override;
+    procedure CopyTo(const AFileName: string);
+  end;
   PPDFFileWrite = ^TPDFFileWrite;
   TPDFWriteBlock = function(AWriter: PPDFFileWrite; AData: Pointer;
     ASize: Cardinal): Integer; cdecl;
@@ -451,6 +483,102 @@ type
     Base: TPDFFileWrite;
     Stream: TFileStream;
   end;
+
+// PDFium liest bedarfsgerecht; kein Laden der kompletten PDF in den RAM.
+function PDFReadBlock(AContext: Pointer; APosition: Cardinal;
+  ABuffer: Pointer; ASize: Cardinal): Integer; cdecl;
+var Src: TPDFSourceAccess;
+begin
+  Result := 0;
+  if (AContext = nil) or (ABuffer = nil) then Exit;
+  Src := TPDFSourceAccess(AContext);
+  if UInt64(APosition) + ASize > Src.Access.FileLen then Exit;
+  if ASize > Cardinal(MaxInt) then Exit;
+  TMonitor.Enter(Src);
+  try
+    try
+      Src.Stream.Position := APosition;
+      Src.Stream.ReadBuffer(PByte(ABuffer)^, Integer(ASize));
+      Result := 1;
+    except
+      // Keine Delphi-Exception ueber die C-Schnittstelle weitergeben.
+      Result := 0;
+    end;
+  finally
+    TMonitor.Exit(Src);
+  end;
+end;
+
+constructor TPDFSourceAccess.Create(const AFileName: string);
+begin
+  inherited Create;
+  Handle := INVALID_HANDLE_VALUE;
+  // Schreibzugriffe unterbinden; atomaren Dateiaustausch erlauben.
+  Handle := CreateFile(PChar(AFileName), GENERIC_READ,
+    FILE_SHARE_READ or FILE_SHARE_DELETE, nil, OPEN_EXISTING,
+    FILE_FLAG_RANDOM_ACCESS, 0);
+  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  Stream := THandleStream.Create(Handle);
+  if (Stream.Size > 0) and (Stream.Size <= High(Cardinal)) then
+    Access.FileLen := Cardinal(Stream.Size);
+  Access.GetBlock := PDFReadBlock;
+  Access.Context := Self;
+end;
+
+destructor TPDFSourceAccess.Destroy;
+begin
+  Stream.Free;
+  if Handle <> INVALID_HANDLE_VALUE then CloseHandle(Handle);
+  inherited;
+end;
+
+procedure TPDFSourceAccess.CopyTo(const AFileName: string);
+var Dest: TFileStream;
+begin
+  Dest := TFileStream.Create(AFileName, fmCreate);
+  try
+    TMonitor.Enter(Self);
+    try
+      Stream.Position := 0;
+      if Dest.CopyFrom(Stream, Stream.Size) <> Stream.Size then
+        raise EPDFiumViewer.Create('PDF-Kopie konnte nicht vollstaendig geschrieben werden.');
+    finally
+      TMonitor.Exit(Self);
+    end;
+  finally
+    Dest.Free;
+  end;
+end;
+
+// Fallback fuer Windows 10/11, wenn das klassische Umbenennen ein
+// geoeffnetes, zum Loeschen freigegebenes Ziel nicht ersetzen kann.
+// FILE_RENAME_INFO auf Win64: Flags@0, RootDirectory@8, Len@16, Name@20.
+function PDFSetFileInformation(AHandle: THandle; AInfoClass: Integer;
+  AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
+  external 'kernel32.dll' name 'SetFileInformationByHandle';
+
+function ReplaceSavedPDF(const ATemporary, ADestination: string): Boolean;
+const
+  PDF_DELETE_ACCESS = $00010000; // Windows ACCESS_MASK DELETE
+var H: THandle; Info: TBytes; NameBytes: DWORD;
+begin
+  Result := MoveFileEx(PChar(ATemporary), PChar(ADestination),
+    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+  if Result then Exit;
+  H := CreateFile(PChar(ATemporary), PDF_DELETE_ACCESS, FILE_SHARE_READ or
+    FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil, OPEN_EXISTING, 0, 0);
+  if H = INVALID_HANDLE_VALUE then Exit;
+  try
+    NameBytes := Length(ADestination) * SizeOf(Char);
+    SetLength(Info, 20 + NameBytes + SizeOf(Char));
+    PCardinal(@Info[0])^ := 3; // REPLACE_IF_EXISTS | POSIX_SEMANTICS
+    PCardinal(@Info[16])^ := NameBytes;
+    Move(PChar(ADestination)^, Info[20], NameBytes);
+    Result := PDFSetFileInformation(H, 22, @Info[0], Length(Info));
+  finally
+    CloseHandle(H);
+  end;
+end;
 
 // Eigener Importname, da die reguläre PDFium-Deklaration weiter unten steht.
 function JSPageCount(Doc: Pointer): Integer; stdcall;
@@ -592,6 +720,7 @@ procedure FPDFPageObj_Destroy(PageObject: Pointer); stdcall; external 'pdfium.dl
 procedure FPDF_InitLibrary; stdcall; external 'pdfium.dll';
 procedure FPDF_DestroyLibrary; stdcall; external 'pdfium.dll';
 function FPDF_LoadDocument(FileName, Password: PAnsiChar): Pointer; stdcall; external 'pdfium.dll';
+function FPDF_LoadCustomDocument(Access: Pointer; Password: PAnsiChar): Pointer; stdcall; external 'pdfium.dll';
 function FPDF_GetLastError: Cardinal; stdcall; external 'pdfium.dll';
 function FPDF_GetSecurityHandlerRevision(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
 function FPDF_GetDocPermissions(Doc: Pointer): NativeUInt; stdcall; external 'pdfium.dll';
@@ -2073,7 +2202,7 @@ begin
               ChangeOK := False;
           end;
           Result := ChangeOK;
-          if Result then FModified := True;
+          if Result then MarkNonObjectModified;
         finally
           FPDFPage_CloseAnnot(Annot);
         end;
@@ -2158,7 +2287,7 @@ begin
             if FORM_ForceToKillFocus(FormHandle) = 0 then ChangeOK := False;
           end;
           Result := ChangeOK;
-          if Result then FModified := True;
+          if Result then MarkNonObjectModified;
         finally
           FPDFPage_CloseAnnot(Annot);
         end;
@@ -2401,7 +2530,7 @@ begin
             end;
           end;
         end;
-        if NowChecked <> WasChecked then FModified := True;
+        if NowChecked <> WasChecked then MarkNonObjectModified;
       finally
         FORM_OnBeforeClosePage(Page, FormHandle);
       end;
@@ -2878,7 +3007,7 @@ begin
         raise EPDFiumViewer.Create('PDF-Seiteninhalt konnte nicht aktualisiert werden.');
     if AUndo then Dec(FTextActionPos) else Inc(FTextActionPos);
     APageIndex := VisiblePage(A.PageIndex);
-    FModified := True;
+    MarkNonObjectModified;
     InvalidateSearchCache;
     Result := True;
   finally
@@ -2931,6 +3060,12 @@ begin
   Result := (FDocument <> nil) and (FPDFDoc_GetAttachmentCount(FDocument) > 0);
 end;
 
+procedure TFreePDF64PDFiumCore.MarkNonObjectModified;
+begin
+  FModified := True;
+  FOnlyObjectEdits := False;
+end;
+
 procedure TFreePDF64PDFiumCore.CloseFile;
 begin
   if FObjectActions <> nil then ClearObjectActions;
@@ -2944,6 +3079,10 @@ begin
     FPDF_CloseDocument(FDocument);
     FDocument := nil;
   end;
+  FreeAndNil(FSourceAccess);
+  FSourcePassword := '';
+  FSourcePath := '';
+  FOnlyObjectEdits := True;
   FFileName := '';
   FPageCount := 0;
   SetLength(FPageOrder, 0);
@@ -2961,6 +3100,13 @@ begin
   ASource.ClearTextActions;
   FDocument := ASource.FDocument;
   ASource.FDocument := nil;
+  FSourceAccess := ASource.FSourceAccess;
+  ASource.FSourceAccess := nil;
+  FSourcePassword := ASource.FSourcePassword;
+  ASource.FSourcePassword := '';
+  FSourcePath := ASource.FSourcePath;
+  ASource.FSourcePath := '';
+  FOnlyObjectEdits := True;
   FFileName := ASource.FFileName;
   FPageCount := ASource.FPageCount;
   FPageOrder := ASource.FPageOrder;
@@ -2973,30 +3119,46 @@ begin
 end;
 
 procedure TFreePDF64PDFiumCore.OpenFile(const AFileName: string; const APassword: AnsiString);
-var
-  Utf8Name: UTF8String;
-  I: Integer;
-  TestFormHandle: Pointer;
-  TestJSInfo: TPDFJSFormInfo;
-  TestPlatform: TPDFJSPlatform;
-  TestPage, TestAnnot: Pointer;
-  TestCount, TestIndex, TestFlags: Integer;
-
-
+var Utf8Name: UTF8String; ErrorCode: Cardinal;
 begin
   CloseFile;
   if not FileExists(AFileName) then
     raise EPDFiumViewer.Create('PDF-Datei nicht gefunden: ' + AFileName);
-  Utf8Name := UTF8Encode(ExpandFileName(AFileName));
-  FDocument := FPDF_LoadDocument(PAnsiChar(Utf8Name), PAnsiChar(APassword));
-  if FDocument = nil then
-  begin
-    if FPDF_GetLastError = 4 then // FPDF_ERR_PASSWORD
-      raise EPDFiumPasswordRequired.Create('Für diese PDF-Datei ist ein gültiges Kennwort erforderlich.');
-    raise EPDFiumViewer.Create('PDFium konnte die PDF-Datei nicht öffnen (PDFium-Fehler ' +
-      IntToStr(FPDF_GetLastError) + ').');
-  end;
   FFileName := ExpandFileName(AFileName);
+  FSourcePath := FFileName;
+  FSourcePassword := APassword;
+  try
+    FSourceAccess := TPDFSourceAccess.Create(FSourcePath);
+    if TPDFSourceAccess(FSourceAccess).Access.FileLen > 0 then
+      FDocument := FPDF_LoadCustomDocument(
+        @TPDFSourceAccess(FSourceAccess).Access, PAnsiChar(APassword))
+    else
+    begin
+      // Die Custom-Access-API ist auf 4 GiB begrenzt.
+      // Fuer groessere Dateien den bisherigen Ladepfad beibehalten.
+      FreeAndNil(FSourceAccess);
+      Utf8Name := UTF8Encode(FSourcePath);
+      FDocument := FPDF_LoadDocument(PAnsiChar(Utf8Name), PAnsiChar(APassword));
+    end;
+    if FDocument = nil then
+    begin
+      ErrorCode := FPDF_GetLastError;
+      if ErrorCode = 4 then
+        raise EPDFiumPasswordRequired.Create('Für diese PDF-Datei ist ein gültiges Kennwort erforderlich.');
+      raise EPDFiumViewer.Create('PDFium konnte die PDF-Datei nicht öffnen (PDFium-Fehler ' +
+        IntToStr(ErrorCode) + ').');
+    end;
+    InitializeLoadedDocument;
+  except
+    CloseFile;
+    raise;
+  end;
+end;
+
+procedure TFreePDF64PDFiumCore.InitializeLoadedDocument;
+var I, TestCount, TestIndex, TestFlags: Integer;
+  TestPage, TestAnnot: Pointer;
+begin
   // Nur XFA-Dokumente initialisieren; bestehende AcroForm-V8-Pfade
   // bleiben unveraendert. PDFium meldet 2 (Full XFA) oder 3 (Foreground).
   // Ein fehlgeschlagener XFA-Ladevorgang verhindert nicht die Anzeige
@@ -3041,12 +3203,77 @@ begin
 
 end;
 
+function TFreePDF64PDFiumCore.RestoreCheckpoint(AKeepObjectHistory: Boolean): Boolean;
+var NewDoc, H: Pointer; NewOrder: TArray<Integer>; I: Integer;
+  Act: TPDFObjectTransformAction; Path: UTF8String;
+begin
+  Result := False;
+  if FDocument = nil then Exit;
+  if FSourceAccess <> nil then
+    NewDoc := FPDF_LoadCustomDocument(@TPDFSourceAccess(FSourceAccess).Access,
+      PAnsiChar(FSourcePassword))
+  else
+  begin
+    Path := UTF8Encode(FSourcePath);
+    NewDoc := FPDF_LoadDocument(PAnsiChar(Path), PAnsiChar(FSourcePassword));
+  end;
+  if NewDoc = nil then Exit;
+  try
+    if FPDF_GetFormType(NewDoc) in [2, 3] then FPDF_LoadXFA(NewDoc);
+    SetLength(NewOrder, FPDF_GetPageCount(NewDoc));
+    if AKeepObjectHistory and (Length(NewOrder) <> FPageCount) then Exit;
+    for I := 0 to High(NewOrder) do NewOrder[I] := I;
+    // Detached handles gehoeren zum alten Dokument. Redo erzeugt sie neu.
+    if AKeepObjectHistory then
+    begin
+      for I := 0 to FObjectActionPos - 1 do
+      begin
+        Act := FObjectActions[I];
+        for H in Act.DeletedHandles do
+          if H <> nil then FPDFPageObj_Destroy(H);
+        Act.DeletedHandles := nil;
+        FObjectActions[I] := Act;
+      end;
+      FObjectActionPos := 0;
+    end
+    else ClearObjectActions;
+    ClearTextActions;
+    FNoteActions.Clear;
+    FNoteActionPos := 0;
+    FPDF_CloseDocument(FDocument);
+    FDocument := NewDoc;
+    NewDoc := nil;
+    FPageOrder := NewOrder;
+    FPageCount := Length(NewOrder);
+    FOrderChanged := False;
+    FStrokes.Clear;
+    FStrokePages.Clear;
+    FOnlyObjectEdits := True;
+    FModified := False;
+    InvalidateSearchCache;
+    Result := True;
+  finally
+    if NewDoc <> nil then FPDF_CloseDocument(NewDoc);
+  end;
+end;
+
+function TFreePDF64PDFiumCore.HasSavedCheckpoint: Boolean;
+begin
+  Result := (FDocument <> nil) and
+    ((FSourceAccess <> nil) or FileExists(FSourcePath));
+end;
+
+function TFreePDF64PDFiumCore.RestoreSavedDocument: Boolean;
+begin
+  Result := RestoreCheckpoint(False);
+end;
+
 procedure TFreePDF64PDFiumCore.AddStroke(APageIndex: Integer; APoints: TPDFInkStroke);
 begin
   if (APoints = nil) or (APoints.Count < 2) then Exit;
   FStrokes.Add(APoints);
   FStrokePages.Add(PhysicalPage(APageIndex));
-  FModified := True;
+  MarkNonObjectModified;
 end;
 
 function TFreePDF64PDFiumCore.HighlightText(APageIndex, AStartChar,
@@ -3126,7 +3353,7 @@ begin
         FTextActionPos := FTextActions.Count;
       end;
       Result := True;
-      FModified := True;
+      MarkNonObjectModified;
     except
       // Fehlgeschlagene Annotation aus der Seite entfernen.
       FPDFPage_CloseAnnot(Annot);
@@ -3205,7 +3432,7 @@ begin
         FTextActions.Add(Action);
         FTextActionPos := FTextActions.Count;
       end;
-      FModified := True;
+      MarkNonObjectModified;
       Result := True;
     except
       FPDFPage_CloseAnnot(Annot);
@@ -3265,7 +3492,7 @@ begin
     FNoteActions.Delete(FNoteActions.Count-1);
   FNoteActions.Add(A);
   Inc(FNoteActionPos);
-  FModified := True;
+  MarkNonObjectModified;
 end;
 
 function TFreePDF64PDFiumCore.ApplyNoteState(const N: TPDFNote;
@@ -3299,7 +3526,7 @@ begin
   finally
     FPDF_ClosePage(P);
   end;
-  if Result then FModified := True;
+  if Result then MarkNonObjectModified;
 end;
 
 function TFreePDF64PDFiumCore.AddNote(APageIndex: Integer;
@@ -3489,7 +3716,7 @@ begin
           FTextActions[FTextActionPos - 1] := Action;
         end;
       end;
-      FModified := True;
+      MarkNonObjectModified;
       Result := True;
     finally
       if LineObj <> nil then FPDFPageObj_Destroy(LineObj);
@@ -3548,7 +3775,7 @@ begin
           FTextActions[FTextActionPos - 1] := Action;
         end;
       end;
-      FModified := True;
+      MarkNonObjectModified;
       InvalidateSearchCache;
     end;
   finally
@@ -3659,7 +3886,7 @@ begin
       if FPDFAnnot_GetSubtype(Annot) <> 2 then Exit;
       URI := UTF8String(Trim(ATarget));
       Result := SetURI(Annot, PAnsiChar(URI)) <> 0;
-      if Result then FModified := True;
+      if Result then MarkNonObjectModified;
     finally
       FPDFPage_CloseAnnot(Annot);
     end;
@@ -3689,7 +3916,7 @@ begin
       FPDFPage_CloseAnnot(Annot);
     end;
     Result := FPDFPage_RemoveAnnot(Page, ALink.AnnotIndex) <> 0;
-    if Result then FModified := True;
+    if Result then MarkNonObjectModified;
   finally
     FPDF_ClosePage(Page);
   end;
@@ -3814,7 +4041,7 @@ begin
         R.Top := R.Top + DY;
         if FPDFAnnot_SetRect(A, R) = 0 then Exit;
         if FPDFPage_GenerateContent(P) = 0 then Exit;
-        FModified := True;
+        MarkNonObjectModified;
         InvalidateSearchCache;
         Result := True;
         Exit;
@@ -4042,7 +4269,8 @@ begin
       Exit;
     end;
     // Erst die neue Geometrie pruefen, dann den Undo-Verlauf veraendern.
-    Act.PageIndex := APageIndex; Act.ObjectIndex := AObjectIndex;
+    Act := Default(TPDFObjectTransformAction);
+    Act.PageIndex := PhysicalPage(APageIndex); Act.ObjectIndex := AObjectIndex;
     Act.ObjectType := FPDFPageObj_GetType(O);
     Act.BeforeLeft := L; Act.BeforeBottom := Bo;
     Act.BeforeRight := R; Act.BeforeTop := T;
@@ -4103,7 +4331,7 @@ begin
   if (SecurityRevision >= 0) and ((SecurityPermissions and UInt64(8)) = 0) then Exit;
   N := Length(Act.GroupBefore);
   if N = 0 then Exit;
-  P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
+  P := FPDF_LoadPage(FDocument, Act.PageIndex);
   if P = nil then Exit;
   try
     if Undo then
@@ -4164,9 +4392,10 @@ function TFreePDF64PDFiumCore.DeleteExistingObjects(APageIndex: Integer; const I
 var Act: TPDFObjectTransformAction; I,J: Integer; O: TPDFEditableObject;
 begin
   Result := False;
+  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   if Length(Indices)=0 then Exit;
   Act := Default(TPDFObjectTransformAction);
-  Act.PageIndex := APageIndex;
+  Act.PageIndex := PhysicalPage(APageIndex);
   Act.DeleteCount := EditableObjectCount(APageIndex);
   SetLength(Act.GroupBefore,Length(Indices));
   for I := 0 to High(Indices) do
@@ -4198,7 +4427,7 @@ begin
   if Undo then begin Items := Act.GroupAfter; DX := -Act.CX; DY := -Act.CY; end
   else begin Items := Act.GroupBefore; DX := Act.CX; DY := Act.CY; end;
   if Length(Items) = 0 then Exit;
-  P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
+  P := FPDF_LoadPage(FDocument, Act.PageIndex);
   if P = nil then Exit;
   try
     SetLength(Handles, Length(Items));
@@ -4233,12 +4462,13 @@ function TFreePDF64PDFiumCore.MoveObjectGroup(APageIndex: Integer; const Indices
 var Act: TPDFObjectTransformAction; I,J: Integer; O: TPDFEditableObject;
 begin
   Result := False;
+  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   if (Length(Indices)=0) or IsNan(DX) or IsNan(DY) or IsInfinite(DX) or IsInfinite(DY) or
      (Abs(DX)+Abs(DY)>1E8) then Exit;
   // Ohne Positionsaenderung weder Seiteninhalt noch Undo-Verlauf veraendern.
   if (DX = 0) and (DY = 0) then Exit;
   Act := Default(TPDFObjectTransformAction);
-  Act.PageIndex := APageIndex; Act.CX := DX; Act.CY := DY;
+  Act.PageIndex := PhysicalPage(APageIndex); Act.CX := DX; Act.CY := DY;
   SetLength(Act.GroupBefore,Length(Indices)); SetLength(Act.GroupAfter,Length(Indices));
   for I := 0 to High(Indices) do
   begin
@@ -4343,6 +4573,7 @@ begin
       FPDFPage_GenerateContent(P);
       Exit;
     end;
+    InvalidateSearchCache;
     Result := True;
   finally
     FPDF_ClosePage(P);
@@ -4359,7 +4590,76 @@ begin
   Result := FObjectActionPos < FObjectActions.Count;
 end;
 
+// Fallback bei nicht mehr direkt invertierbaren Objekttransformationen:
+// den vorhandenen Speicherstand oeffnen, nur die verbleibenden Aktionen
+// wiederholen und erst nach Erfolg das Arbeitsdokument austauschen.
+function TFreePDF64PDFiumCore.RebuildObjectHistory(ATargetPos: Integer): Boolean;
+var Trial: TFreePDF64PDFiumCore; Act: TPDFObjectTransformAction;
+  I, Pg: Integer; OldActions: TList<TPDFObjectTransformAction>;
+begin
+  Result := False;
+  if not FOnlyObjectEdits or (FSourceAccess = nil) or
+     (ATargetPos < 0) or (ATargetPos > FObjectActions.Count) then Exit;
+  Trial := TFreePDF64PDFiumCore.Create;
+  try
+    // Der SourceAccess bleibt im aktiven Core; Trial besitzt nur das
+    // neue Dokument. Beide lesen dieselbe unveraenderte Quelle.
+    Trial.FDocument := FPDF_LoadCustomDocument(
+      @TPDFSourceAccess(FSourceAccess).Access, PAnsiChar(FSourcePassword));
+    if Trial.FDocument = nil then Exit;
+    if FPDF_GetFormType(Trial.FDocument) in [2,3] then FPDF_LoadXFA(Trial.FDocument);
+    Trial.FPageCount := FPDF_GetPageCount(Trial.FDocument);
+    if Trial.FPageCount <> FPageCount then Exit;
+    Trial.FFileName := FFileName;
+    Trial.FPageOrder := Copy(FPageOrder);
+    Trial.FOnlyObjectEdits := True;
+    for I := 0 to FObjectActions.Count - 1 do
+    begin
+      Act := FObjectActions[I];
+      Act.DeletedHandles := nil; // nie Zeiger des alten Dokuments uebernehmen
+      Trial.FObjectActions.Add(Act);
+    end;
+    for I := 1 to ATargetPos do
+      if not Trial.RedoObjectTransform(Pg) then Exit;
+    ClearObjectActions;
+    ClearTextActions;
+    FPDF_CloseDocument(FDocument);
+    FDocument := Trial.FDocument;
+    Trial.FDocument := nil;
+    OldActions := FObjectActions;
+    FObjectActions := Trial.FObjectActions;
+    Trial.FObjectActions := OldActions;
+    FObjectActionPos := Trial.FObjectActionPos;
+    Trial.FObjectActionPos := 0;
+    FModified := ATargetPos > 0;
+    FObjectHistoryRebuilt := True;
+    InvalidateSearchCache;
+    Result := True;
+  finally
+    Trial.Free;
+  end;
+end;
+
 function TFreePDF64PDFiumCore.UndoObjectTransform(out APageIndex: Integer): Boolean;
+var TargetPos, Pg: Integer;
+begin
+  FObjectHistoryRebuilt := False;
+  if not CanUndoObjectTransform then
+  begin
+    APageIndex := -1;
+    Exit(False);
+  end;
+  TargetPos := FObjectActionPos - 1;
+  Pg := VisiblePage(FObjectActions[TargetPos].PageIndex);
+  Result := UndoObjectTransformFast(APageIndex);
+  if not Result and FOnlyObjectEdits then
+  begin
+    Result := RebuildObjectHistory(TargetPos);
+    if Result then APageIndex := Pg;
+  end;
+end;
+
+function TFreePDF64PDFiumCore.UndoObjectTransformFast(out APageIndex: Integer): Boolean;
 var Act: TPDFObjectTransformAction; P, O: Pointer;
   L, Bo, R, T: Single;
   Det, A, B, C, D, E, F: Double;
@@ -4367,6 +4667,12 @@ begin
   Result := False; APageIndex := -1;
   if not CanUndoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos - 1];
+  if (FObjectActionPos = 1) and FOnlyObjectEdits and (FSourceAccess <> nil) then
+  begin
+    APageIndex := VisiblePage(Act.PageIndex);
+    Result := RestoreCheckpoint(True);
+    Exit;
+  end;
   if Act.DeleteCount > 0 then
   begin
     Result := ReplayObjectDelete(Act,True);
@@ -4374,14 +4680,14 @@ begin
     begin
       FObjectActions[FObjectActionPos - 1] := Act;
       Dec(FObjectActionPos);
-      APageIndex := Act.PageIndex;
+      APageIndex := VisiblePage(Act.PageIndex);
     end;
     Exit;
   end;
   if Length(Act.GroupBefore) > 0 then
   begin
     Result := ReplayObjectGroup(Act,True);
-    if Result then begin Dec(FObjectActionPos); APageIndex := Act.PageIndex; end;
+    if Result then begin Dec(FObjectActionPos); APageIndex := VisiblePage(Act.PageIndex); end;
     Exit;
   end;
   Det := Act.AX * Act.BY - Act.AY * Act.BX;
@@ -4390,7 +4696,7 @@ begin
   C := -Act.BX / Det; D := Act.AX / Det;
   E := -(A * Act.CX + C * Act.CY);
   F := -(B * Act.CX + D * Act.CY);
-  P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
+  P := FPDF_LoadPage(FDocument, Act.PageIndex);
   if P = nil then Exit;
   try
     if (Act.ObjectIndex < 0) or (Act.ObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
@@ -4410,7 +4716,7 @@ begin
       FPDFPage_GenerateContent(P);
       Exit;
     end;
-    Dec(FObjectActionPos); APageIndex := Act.PageIndex;
+    Dec(FObjectActionPos); APageIndex := VisiblePage(Act.PageIndex);
     FModified := True; InvalidateSearchCache; Result := True;
   finally
     FPDF_ClosePage(P);
@@ -4421,6 +4727,7 @@ function TFreePDF64PDFiumCore.RedoObjectTransform(out APageIndex: Integer): Bool
 var Act: TPDFObjectTransformAction; P, O: Pointer;
   L, Bo, R, T: Single;
 begin
+  FObjectHistoryRebuilt := False;
   Result := False; APageIndex := -1;
   if not CanRedoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos];
@@ -4431,17 +4738,17 @@ begin
     begin
       FObjectActions[FObjectActionPos] := Act;
       Inc(FObjectActionPos);
-      APageIndex := Act.PageIndex;
+      APageIndex := VisiblePage(Act.PageIndex);
     end;
     Exit;
   end;
   if Length(Act.GroupBefore) > 0 then
   begin
     Result := ReplayObjectGroup(Act,False);
-    if Result then begin Inc(FObjectActionPos); APageIndex := Act.PageIndex; end;
+    if Result then begin Inc(FObjectActionPos); APageIndex := VisiblePage(Act.PageIndex); end;
     Exit;
   end;
-  P := FPDF_LoadPage(FDocument, PhysicalPage(Act.PageIndex));
+  P := FPDF_LoadPage(FDocument, Act.PageIndex);
   if P = nil then Exit;
   try
     if (Act.ObjectIndex < 0) or (Act.ObjectIndex >= FPDFPage_CountObjects(P)) then Exit;
@@ -4471,7 +4778,7 @@ begin
       end;
       Exit;
     end;
-    Inc(FObjectActionPos); APageIndex := Act.PageIndex;
+    Inc(FObjectActionPos); APageIndex := VisiblePage(Act.PageIndex);
     FModified := True; InvalidateSearchCache; Result := True;
   finally
     FPDF_ClosePage(P);
@@ -4921,7 +5228,7 @@ begin
       FPDF_ClosePage(Page);
     end;
   end;
-  FModified := True;
+  MarkNonObjectModified;
   InvalidateSearchCache;
 end;
 
@@ -4959,11 +5266,10 @@ begin
     for I := AVisibleIndex to OldCount - 1 do
       NewOrder[I + ImportedCount] := FPageOrder[I];
     ClearTextActions;
-    ClearObjectActions;
     FPageOrder := NewOrder;
     FPageCount := FPDF_GetPageCount(FDocument);
     FOrderChanged := True;
-    FModified := True;
+    MarkNonObjectModified;
     InvalidateSearchCache;
   finally
     FPDF_CloseDocument(Src);
@@ -5027,11 +5333,10 @@ begin
       FStrokes.Add(Copies.Extract(Copies[0]));
       FStrokePages.Add(CopyPages[I]);
     end;
-    ClearObjectActions;
     FPageOrder := NewOrder;
     FPageCount := OldCount + Length(APages);
     FOrderChanged := True;
-    FModified := True;
+    MarkNonObjectModified;
     InvalidateSearchCache;
   finally
     CopyPages.Free;
@@ -5047,7 +5352,6 @@ begin
      (ANewIndex < 0) or (ANewIndex >= FPageCount) then
     raise EPDFiumViewer.Create('Ungültige Seitenposition.');
   if AIndex = ANewIndex then Exit;
-  ClearObjectActions;
   Saved := FPageOrder[AIndex];
   if AIndex < ANewIndex then
     for I := AIndex to ANewIndex - 1 do FPageOrder[I] := FPageOrder[I + 1]
@@ -5055,7 +5359,7 @@ begin
     for I := AIndex downto ANewIndex + 1 do FPageOrder[I] := FPageOrder[I - 1];
   FPageOrder[ANewIndex] := Saved;
   FOrderChanged := True;
-  FModified := True;
+  MarkNonObjectModified;
   InvalidateSearchCache;
 end;
 
@@ -5064,6 +5368,7 @@ var
   I, J, K, CountDeleted, OldCount: Integer;
   Selected: TArray<Boolean>;
   NewOrder: TArray<Integer>;
+  Act: TPDFObjectTransformAction; H: Pointer;
 begin
   ClearTextActions;
   if (FDocument = nil) or (Length(APageIndices) = 0) then Exit;
@@ -5108,13 +5413,34 @@ begin
     end;
   FNoteActions.Clear;
   FNoteActionPos := 0;
-  ClearObjectActions;
+  for I := FObjectActions.Count - 1 downto 0 do
+  begin
+    Act := FObjectActions[I];
+    if Selected[Act.PageIndex] then
+    begin
+      if I < FObjectActionPos then
+      begin
+        for H in Act.DeletedHandles do
+          if H <> nil then FPDFPageObj_Destroy(H);
+        Dec(FObjectActionPos);
+      end;
+      FObjectActions.Delete(I);
+    end
+    else
+    begin
+      K := 0;
+      for J := 0 to Act.PageIndex - 1 do
+        if Selected[J] then Inc(K);
+      Act.PageIndex := Act.PageIndex - K;
+      FObjectActions[I] := Act;
+    end;
+  end;
   for I := OldCount - 1 downto 0 do
     if Selected[I] then FPDFPage_Delete(FDocument, I);
   FPageCount := FPDF_GetPageCount(FDocument);
   FPageOrder := NewOrder;
   FOrderChanged := True;
-  FModified := True;
+  MarkNonObjectModified;
   InvalidateSearchCache;
 end;
 
@@ -5300,7 +5626,7 @@ begin
       A.Inserted := True;
       FTextActions.Add(A);
       FTextActionPos := FTextActions.Count;
-      FModified := True;
+      MarkNonObjectModified;
       InvalidateSearchCache;
     finally
       if Obj <> nil then FPDFPageObj_Destroy(Obj);
@@ -5915,7 +6241,7 @@ begin
         Action.Inserted := True;
         FTextActions.Add(Action);
         FTextActionPos := FTextActions.Count;
-        FModified := True;
+        MarkNonObjectModified;
         InvalidateSearchCache;
       finally
         if Obj <> nil then FPDFPageObj_Destroy(Obj);
@@ -6028,7 +6354,7 @@ begin
         Action.Inserted := True;
         FTextActions.Add(Action);
         FTextActionPos := FTextActions.Count;
-        FModified := True;
+        MarkNonObjectModified;
         InvalidateSearchCache;
       finally
         if Obj <> nil then FPDFPageObj_Destroy(Obj);
@@ -6165,7 +6491,7 @@ begin
           Action.WatermarkGroup := GroupId;
           FTextActions.Add(Action);
           FTextActionPos := FTextActions.Count;
-          FModified := True;
+          MarkNonObjectModified;
           InvalidateSearchCache;
         finally
           if Obj <> nil then FPDFPageObj_Destroy(Obj);
@@ -6219,7 +6545,7 @@ begin
   end;
 end;
 
-procedure TFreePDF64PDFiumCore.SaveAsWithMeasurements(
+procedure TFreePDF64PDFiumCore.WriteMeasuredStage(
   const AFileName: string; const AMeasurements: TArray<TPDFMeasureAnnotation>);
 var
   I, J, N, PageIndex, CountBefore: Integer;
@@ -6279,7 +6605,7 @@ var
 begin
   if Length(AMeasurements) = 0 then
   begin
-    SaveAs(AFileName);
+    SaveAsStage(AFileName);
     Exit;
   end;
   if FDocument = nil then raise EPDFiumViewer.Create('Kein PDF-Dokument geladen.');
@@ -6343,7 +6669,7 @@ begin
         end;
       end;
       // Die bestehende SaveAs-Routine samt XFA- und Formularpruefungen bleibt erhalten.
-      SaveAs(AFileName);
+      SaveAsStage(AFileName);
     finally
       // Temporäre Annotationen aus dem geladenen Dokument entfernen.
       // Sonst würden weitere Speichervorgänge dieselben Messungen duplizieren.
@@ -6542,17 +6868,19 @@ begin
 end;
 
 procedure TFreePDF64PDFiumCore.SaveAs(const AFileName: string);
-var
-  Destination, Temporary: string;
+begin
+  SaveAsWithMeasurements(AFileName, nil);
+end;
+
+procedure TFreePDF64PDFiumCore.SaveAsWithMeasurements(
+  const AFileName: string; const AMeasurements: TArray<TPDFMeasureAnnotation>);
+var Destination, Temporary, TabFile: string;
   Attempt: Integer;
+  Prepared: TFreePDF64PDFiumCore;
 begin
   if FDocument = nil then Exit;
   Destination := ExpandFileName(AFileName);
-  if SameText(Destination, FFileName) then
-    raise EPDFiumViewer.Create('Bitte unter einem neuen Dateinamen speichern.');
-  // Nie direkt in die Zieldatei schreiben.
-  // Die vorhandenen umfangreichen PDF-/Formularpruefungen laufen auf der
-  // Zwischenkopie. Erst danach wird die Zieldatei ersetzt.
+  TabFile := FFileName;
   Temporary := '';
   for Attempt := 1 to 100 do
   begin
@@ -6562,22 +6890,36 @@ begin
   end;
   if FileExists(Temporary) then
     raise EPDFiumViewer.Create('Kein freier Dateiname fuer die sichere PDF-Zwischenkopie.');
+  Prepared := TFreePDF64PDFiumCore.Create;
   try
-    SaveAsStage(Temporary);
-    // MOVEFILE_REPLACE_EXISTING erhaelt die alte Zieldatei, wenn das
-    // Ersetzen fehlschlaegt. Gleicher Ordner = gleiches Dateisystem.
-    if not MoveFileEx(PChar(Temporary), PChar(Destination),
-      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+    if FModified or (Length(AMeasurements) > 0) then
+      WriteMeasuredStage(Temporary, AMeasurements)
+    else if FSourceAccess <> nil then
+      TPDFSourceAccess(FSourceAccess).CopyTo(Temporary)
+    else if not CopyFile(PChar(FSourcePath), PChar(Temporary), True) then
       RaiseLastOSError;
-    FModified := False;
-    FStrokes.Clear;
-    FStrokePages.Clear;
-  except
-    // Bei Fehlern die unvollstaendige Zwischenkopie entfernen.
-    // Die bisherige Zieldatei bleibt unangetastet.
-    if FileExists(Temporary) then
-      DeleteFile(Temporary);
-    raise;
+    Prepared.OpenFile(Temporary, FSourcePassword);
+    if Prepared.PageCount <> FPageCount then
+      raise EPDFiumViewer.Create('Die gespeicherte PDF hat eine unerwartete Seitenzahl.');
+    // Erst erfolgreicher atomarer Austausch beendet die Undo-Sitzung.
+    // Bei Fehler bleiben altes Dokument und Objektzeiger gueltig.
+    if Prepared.FSourceAccess = nil then
+    begin
+      Prepared.CloseFile;
+      if not ReplaceSavedPDF(Temporary, Destination) then
+        raise EPDFiumViewer.Create('PDF-Datei konnte nicht ersetzt werden: ' + Destination);
+      Prepared.OpenFile(Destination, FSourcePassword);
+    end
+    else if not ReplaceSavedPDF(Temporary, Destination) then
+      raise EPDFiumViewer.Create('PDF-Datei konnte nicht ersetzt werden: ' + Destination);
+    Prepared.FSourcePath := Destination;
+    // "Speichern unter" bleibt wie bisher eine Kopie; Tab und Pfad
+    // bleiben unveraendert. Der neue Speicherstand ist die Kopie.
+    Prepared.FFileName := TabFile;
+    TakeDocumentFrom(Prepared);
+  finally
+    Prepared.Free;
+    if FileExists(Temporary) then DeleteFile(Temporary);
   end;
 end;
 
@@ -6606,6 +6948,7 @@ var
   XFAFormInfo: TPDFFormFillInfo;
   XFAForm, XFAPage, XFAAnnot: Pointer;
   XFAPageIndex, XFAAnnotIndex: Integer;
+  AddedStrokes: TList<TPair<Integer,Integer>>;
   XFAFieldName: string;
   function NativeFieldValue(AForm, An: Pointer): UnicodeString;
   var
@@ -6667,8 +7010,9 @@ var
     SetString(Result, PWideChar(@Buf[0]), (N div 2) - 1);
   end;
 begin
-  ClearTextActions;
   if FDocument = nil then Exit;
+  AddedStrokes := TList<TPair<Integer,Integer>>.Create;
+  try
   // Anzahl der Formular-Widgets vor dem Schreiben als Referenz merken.
   OriginalWidgetCount := FormWidgetCount;
   Target := ExpandFileName(AFileName);
@@ -6684,11 +7028,13 @@ begin
     P := FPDF_LoadPage(FDocument, FStrokePages[I]);
     if P = nil then raise EPDFiumViewer.Create('Markierungsseite konnte nicht geladen werden.');
     try
+      K := FPDFPage_GetAnnotCount(P);
       if S.IsCover then
         A := FPDFPage_CreateAnnot(P, 5) // PDF_ANNOT_SQUARE (PDFium: 5; 4 entspricht LINE)
       else
         A := FPDFPage_CreateAnnot(P, 15); // PDF_ANNOT_INK
       if A = nil then raise EPDFiumViewer.Create('PDF-Markierung konnte nicht erzeugt werden.');
+      AddedStrokes.Add(TPair<Integer,Integer>.Create(FStrokePages[I], K));
       try
         if (not S.IsCover) and (FPDFAnnot_AddInkStroke(A, @Points[0], Length(Points)) < 0) then
           raise EPDFiumViewer.Create('PDF-Markierungsstrich konnte nicht gespeichert werden.');
@@ -7190,8 +7536,22 @@ begin
   finally
     FPDF_CloseDocument(CheckDoc);
   end;
-  // Der geoeffnete PDFium-Dokumentzustand bleibt bis zum Reload erhalten.
-  // Die virtuelle Reihenfolge wird dabei NICHT zurueckgesetzt.
+  finally
+    try
+      for I := AddedStrokes.Count - 1 downto 0 do
+      begin
+        P := FPDF_LoadPage(FDocument, AddedStrokes[I].Key);
+        if P <> nil then
+        try
+          FPDFPage_RemoveAnnot(P, AddedStrokes[I].Value);
+        finally
+          FPDF_ClosePage(P);
+        end;
+      end;
+    finally
+      AddedStrokes.Free;
+    end;
+  end;
 end;
 
 function FPDFImageObj_GetImageFilterCount(ImageObject: Pointer): Integer; stdcall; external 'pdfium.dll';

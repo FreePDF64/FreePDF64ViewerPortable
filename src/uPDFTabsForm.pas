@@ -12,6 +12,12 @@ uses
   uFreePDFVCLRibbon33e;
 
 type
+  // Nicht interaktive Ladeanzeige: Mausaktionen gehen zum Dokument durch.
+  TPDFLoadOverlayPanel = class(TPanel)
+  protected
+    procedure WMNCHitTest(var Message: TMessage); message WM_NCHITTEST;
+  end;
+
   // Teilungsbutton mit orangefarbenem Rahmen; keine protected Color-Eigenschaft.
   TTabChevronButton = class(TSpeedButton)
   public
@@ -95,6 +101,16 @@ type
     FNavigationEvents: TApplicationEvents;
     FVCLRibbon: TFreePDFVCLRibbon;
     FFinalStatusTimer: TTimer;
+    FLoadStatusPanel: TPanel;
+    FLoadStatusPaint: TPaintBox;
+    FLoadAnimationTimer: TTimer;
+    FLoadStatusBrowser: TPDFBrowserForm;
+    FLoadStatusPhase: TPDFLoadPhase;
+    FLoadStatusText: string;
+    FLoadStatusPercent: Integer;
+    FLoadSampleDone, FLoadSampleTotal: Integer;
+    FLoadSampleTick, FLoadPhaseTick: UInt64;
+    FLoadRate: Double;
     FLastOrangeTool: Integer;
     FLastOrangeSave: Boolean;
     FUnsavedRibbonTabs: TList;
@@ -108,6 +124,10 @@ type
     procedure SyncVCLRibbonCommands;
     procedure FinalStatusTick(Sender: TObject);
     procedure UpdateFinalStatus;
+    procedure UpdateLoadStatus;
+    procedure PaintLoadStatus(Sender: TObject);
+    procedure AnimateLoadStatus(Sender: TObject);
+    procedure PositionLoadOverlay;
     procedure FillRibbonFonts;
   private
     FRibbonPreferenceMinimized: Boolean;
@@ -636,6 +656,11 @@ begin
   Canvas.Pen.Width := Max(1, MulDiv(Width, 2, 21));
   Canvas.Pen.Color := ArrowColor;
   Canvas.Polyline(P);
+end;
+
+procedure TPDFLoadOverlayPanel.WMNCHitTest(var Message: TMessage);
+begin
+  Message.Result := HTTRANSPARENT;
 end;
 
 procedure TOutlinedSplitButton.WndProc(var Message: TMessage);
@@ -4187,7 +4212,7 @@ begin
         'Hold the middle mouse button (mouse wheel) and drag to pan horizontally or vertically, regardless of the selected tool. Release it to resume normal tool behavior.' + sLineBreak + sLineBreak +
         'Choose another tool to turn off Hand Tool. In continuous view, mouse wheel scrolling uses the Windows scroll-line setting, DPI-scaled steps and smooth movement.');
       AddSection('Table of contents and loading',
-        'Use Contents to display embedded PDF bookmarks. The first PDF page is prioritized; “Opening PDF…” disappears as soon as the first page has rendered. Visible toolbars are not unnecessarily redrawn while loading.');
+        'Use Contents to display embedded PDF bookmarks. The first PDF page is prioritized so that you can use the document before preparation finishes. Visible toolbars are not unnecessarily redrawn while loading. A temporary overlay in the lower-right corner shows an animated indicator while PDFium opens the file, then actual preparation progress and an estimated remaining time. It disappears automatically without resizing the document view. Page images are still rendered on demand to save memory.');
       AddSection('Personal bookmarks',
         'Open View > Personal bookmarks and choose Add bookmark or Show bookmarks. The page and thumbnail context menus also offer both commands for the clicked page.' + sLineBreak + sLineBreak +
         'Right-click the bookmark list to add, rename or delete a bookmark; single-click a bookmark to jump to its page. Drag bookmarks to reorder them, or use the context menu to sort by name or page, filter the list and delete multiple selected bookmarks.' + sLineBreak + sLineBreak +
@@ -4283,8 +4308,8 @@ begin
         'Choose Edit > Edit PDF objects to enable the object editing mode. Click existing text, an image or a vector path to select it. When object bounds overlap, the smallest matching object is preferred. Drag the selected object to move it; drag the lower-right selection handle to resize it. Shift+click adds or removes an object, even if it is not adjacent to the other selected objects. Each selected object has its own blue selection frame. Multiple selection is limited to objects on the same PDF page. Hold Shift and drag to select multiple objects: left to right selects fully enclosed objects, right to left also selects intersecting objects. Drag the common frame to move them together.' + sLineBreak + sLineBreak +
         'Use the rotation handle above the selection to rotate the object with live preview and angle display; hold Shift to snap to 15-degree increments. The cursor shows a fixed left-right arrow.' + sLineBreak + sLineBreak +
         'The selection frame stays visible after a transformation. Use arrow keys for 1-pixel steps or Shift+arrow keys for 10-pixel steps. Press Esc once to exit object editing.' + sLineBreak + sLineBreak +
-        'A risk warning is shown when object editing is first enabled for an open PDF. Complex pages (Form XObjects or shadings) can then be edited. Top-level groups and shadings can be selected if PDFium provides valid bounds; nested objects are not individually selectable. On complex pages, visible text and path colors are explicitly carried over as RGBA; original CMYK and spot colors are not guaranteed. Undo cannot guarantee restoration of unrelated content. Save under a new filename and verify the result. Document properties (Ctrl+D) identify risk pages.' + sLineBreak + sLineBreak +
-        'Ctrl+click cycles through overlapping top-level objects without moving them. Press Delete or use the context menu to delete selected objects. Use Undo and Redo for transformations and deletions, then save the PDF and reopen it to verify the changes. Complex drawings may contain multiple independent PDF objects.');
+        'A risk warning is shown when object editing is first enabled for an open PDF. Complex pages (Form XObjects or shadings) can then be edited. Top-level groups and shadings can be selected if PDFium provides valid bounds; nested objects are not individually selectable. On complex pages, visible text and path colors are explicitly carried over as RGBA; original CMYK and spot colors are not guaranteed. Individual undo steps cannot guarantee restoration of unrelated content. Save under a new filename and verify the result. Document properties (Ctrl+D) identify risk pages.' + sLineBreak + sLineBreak +
+        'Ctrl+click cycles through overlapping top-level objects without moving them. Press Delete or use the context menu to delete selected objects. Ctrl+Z and Ctrl+Y undo and redo object moves, scaling, rotation and deletions. The history is maintained separately for each PDF tab, including page changes and leaving object editing. Successful saving starts a new history. Undoing the last step restores the last saved state if only PDF objects were changed. Ctrl+Shift+R restores the last saved state and discards all unsaved changes. Save and reopen the PDF to verify the result. Complex drawings may contain multiple independent PDF objects.');
       AddSection('Object placement and formatting',
         'Move inserted text, images and hyperlinks before confirming with OK; Esc cancels pending placement. Text and hyperlinks share font, size, bold, italic and underline controls.' + sLineBreak + sLineBreak +
         'Hyperlinks are blue; text color remains selectable for normal text.');
@@ -4585,8 +4610,8 @@ begin
         'Halten Sie die mittlere Maustaste (Mausrad) gedrückt und ziehen Sie die PDF horizontal oder vertikal, unabhängig vom ausgewählten Werkzeug. Nach dem Loslassen gilt wieder dessen normale Mausbedienung.' + sLineBreak + sLineBreak +
         'Beim Werkzeugwechsel wird das Handwerkzeug ausgeschaltet. In der fortlaufenden Ansicht berücksichtigt das Mausrad die Windows-Einstellung für Scrollzeilen, DPI-skalierte Schritte und eine sanfte Scrollbewegung.');
       AddSection('Inhaltsverzeichnis und Laden',
-        'Über „Inhalte“ zeigen Sie die eingebetteten PDF-Lesezeichen an. Die erste PDF-Seite wird bevorzugt geladen; „PDF wird geöffnet...“ verschwindet, sobald die erste Seite gerendert ist.' + sLineBreak + sLineBreak +
-        'Beim Laden werden bereits sichtbare Symbolleisten nicht unnötig neu gezeichnet.');
+        'Über „Inhalte“ zeigen Sie die eingebetteten PDF-Lesezeichen an. Die erste PDF-Seite wird bevorzugt geladen und kann bereits während des weiteren Aufbaus genutzt werden.' + sLineBreak + sLineBreak +
+        'Beim Laden werden bereits sichtbare Symbolleisten nicht unnötig neu gezeichnet. Eine temporäre Einblendung unten rechts zeigt während des Öffnens eine Animation, anschließend den tatsächlichen Aufbau der Seiten und ggf. der Miniaturleiste mit geschätzter Restzeit. Nach Abschluss verschwindet sie automatisch, ohne die PDF-Ansicht zu verkleinern oder zu vergrössern; Seitenbilder werden weiterhin bedarfsgerecht gerendert.');
       AddSection('Persönliche Lesezeichen',
         'Öffnen Sie Ansicht > Persönliche Lesezeichen und wählen Sie Lesezeichen hinzufügen oder Lesezeichen anzeigen. Beide Befehle stehen auch im Kontextmenü der PDF-Seite und der Miniaturansicht für die angeklickte Seite zur Verfügung.' + sLineBreak + sLineBreak +
         'Über das Kontextmenü der Lesezeichenliste können Sie Lesezeichen hinzufügen, umbenennen oder löschen. Ein einfacher Linksklick auf ein Lesezeichen springt zur entsprechenden Seite.' + sLineBreak + sLineBreak +
@@ -4694,8 +4719,8 @@ begin
         'Unter „Bearbeiten > PDF-Objekte bearbeiten“ den Objektmodus aktivieren. Vorhandene Texte, Bilder oder Vektorpfade anklicken, um sie auszuwählen. Das markierte Objekt mit gedrückter linker Maustaste verschieben oder über den rechten unteren Eckgriff skalieren.' + sLineBreak + sLineBreak +
         'Mit dem Drehgriff oberhalb des Auswahlrahmens das Objekt bei sichtbarer Live-Vorschau und Winkelanzeige drehen. Umschalt rastet in 15°-Schritten ein. Der Mauszeiger zeigt einen festen Links-Rechts-Pfeil.' + sLineBreak + sLineBreak +
         'Bei überlappenden Objektgrenzen wird das kleinste passende Objekt bevorzugt. Umschalt+Klick fügt ein Objekt hinzu oder wählt es ab, auch wenn es nicht direkt neben den anderen ausgewählten Objekten liegt. Jedes ausgewählte Objekt erhält einen eigenen blauen Auswahlrahmen. Die Mehrfachauswahl ist auf Objekte derselben PDF-Seite beschränkt. Mit Umschalt und gedrückter linker Maustaste mehrere Objekte einrahmen: von links nach rechts vollständig enthaltene, von rechts nach links auch angeschnittene Objekte. Den gemeinsamen Rahmen zum Verschieben ziehen. Der Auswahlrahmen bleibt nach einer Änderung sichtbar. Pfeiltasten verschieben um 1 Pixel, Umschalt+Pfeiltasten um 10 Pixel. Einmal ESC beendet die Objektbearbeitung.' + sLineBreak + sLineBreak +
-        'Beim erstmaligen Aktivieren der Objektbearbeitung einer geöffneten PDF erscheint ein Sicherheitshinweis. Danach können auch komplexe Seiten (Form-XObjects oder Farbverläufe) bearbeitet werden. Gruppen und Farbverläufe auf oberster Ebene sind bei gültigen PDFium-Koordinaten auswählbar; verschachtelte Einzelobjekte nicht. Auf komplexen Seiten werden sichtbare Text- und Pfadfarben explizit als RGBA übernommen; ursprüngliche CMYK- und Sonderfarben sind nicht garantiert. Rückgängig garantiert keine Wiederherstellung unbeteiligter Inhalte. Unter neuem Dateinamen speichern und Ergebnis prüfen. Die Dokumenteigenschaften (Strg+D) zeigen Risikoseiten an.' + sLineBreak + sLineBreak +
-        'Strg+Mausklick wechselt zwischen überlappenden Objekten auf oberster Ebene, ohne sie zu verschieben. Entf oder das Kontextmenü löscht ausgewählte Objekte. Rückgängig/Wiederholen unterstützt Objekttransformationen und Löschvorgänge. Änderungen speichern und die PDF erneut öffnen. Komplexe Zeichnungen können aus mehreren getrennten PDF-Objekten bestehen.');
+        'Beim erstmaligen Aktivieren der Objektbearbeitung einer geöffneten PDF erscheint ein Sicherheitshinweis. Danach können auch komplexe Seiten (Form-XObjects oder Farbverläufe) bearbeitet werden. Gruppen und Farbverläufe auf oberster Ebene sind bei gültigen PDFium-Koordinaten auswählbar; verschachtelte Einzelobjekte nicht. Auf komplexen Seiten werden sichtbare Text- und Pfadfarben explizit als RGBA übernommen; ursprüngliche CMYK- und Sonderfarben sind nicht garantiert. Einzelne Rückgängig-Schritte garantieren keine Wiederherstellung unbeteiligter Inhalte. Unter neuem Dateinamen speichern und Ergebnis prüfen. Die Dokumenteigenschaften (Strg+D) zeigen Risikoseiten an.' + sLineBreak + sLineBreak +
+        'Strg+Mausklick wechselt zwischen überlappenden Objekten auf oberster Ebene, ohne sie zu verschieben. Entf oder das Kontextmenü löscht ausgewählte Objekte. Strg+Z und Strg+Y machen Verschieben, Skalieren, Drehen und Löschen rückgängig oder wiederholen die Schritte. Jedes PDF-Register behält seine eigene Historie bei Seitenwechseln und beim Verlassen der Objektbearbeitung. Erst erfolgreiches Speichern beginnt eine neue Historie. Wenn ausschließlich PDF-Objekte geändert wurden, stellt der letzte Rückgängig-Schritt den Speicherstand wieder her. Strg+Umschalt+R stellt den letzten Speicherstand wieder her und verwirft alle ungespeicherten Änderungen. Änderungen speichern und die PDF erneut öffnen. Komplexe Zeichnungen können aus mehreren getrennten PDF-Objekten bestehen.');
       AddSection('Objektplatzierung und Schriftformatierung',
         'Verschieben Sie eingefügte Texte, Bilder und Hyperlinks vor der Bestätigung mit OK. ESC verwirft die Platzierung. Text und Hyperlinks verwenden gemeinsame Einstellungen für Schriftart, Größe, Fett, Kursiv und Unterstrichen.' + sLineBreak + sLineBreak +
         'Hyperlinks sind blau; die Textfarbe normaler Texte bleibt wählbar.');
@@ -5742,6 +5767,12 @@ begin
       ApplyPDFDialogDesign(Screen.Forms[TabIndex]);
   if FTabs <> nil then FTabs.Invalidate;
   if FEmptyTabStrip <> nil then FEmptyTabStrip.Invalidate;
+  if FLoadStatusPanel <> nil then
+  begin
+    FLoadStatusPanel.Color := Color;
+    if FViewerHeader <> nil then FLoadStatusPanel.Font.Color := FViewerHeader.Font.Color;
+    FLoadStatusPaint.Invalidate;
+  end;
   ApplyVCLRibbonDesign;
 end;
 
@@ -6434,6 +6465,27 @@ begin
   Header.Height := 0;
   Header.Visible := False;
   Header.BevelOuter := bvNone;
+  // Schwebende Ladeanzeige im Dokumentbereich, ohne zusaetzliche Zeile.
+  // alNone: Ein-/Ausblenden aendert niemals die Groesse der PDF-Ansicht.
+  FLoadStatusPanel := TPDFLoadOverlayPanel.Create(Self);
+  FLoadStatusPanel.Visible := False;
+  FLoadStatusPanel.Parent := Self;
+  FLoadStatusPanel.Align := alNone;
+  FLoadStatusPanel.Anchors := [akRight, akBottom];
+  FLoadStatusPanel.TabStop := False;
+  FLoadStatusPanel.SetBounds(0, 0, MulDiv(260, Dpi, 96), MulDiv(24, Dpi, 96));
+  FLoadStatusPanel.BevelOuter := bvNone;
+  FLoadStatusPanel.ParentBackground := False;
+  FLoadStatusPanel.Color := clBtnFace;
+  FLoadStatusPanel.DoubleBuffered := True;
+  FLoadStatusPaint := TPaintBox.Create(FLoadStatusPanel);
+  FLoadStatusPaint.Parent := FLoadStatusPanel;
+  FLoadStatusPaint.Align := alClient;
+  FLoadStatusPaint.OnPaint := PaintLoadStatus;
+  FLoadAnimationTimer := TTimer.Create(Self);
+  FLoadAnimationTimer.Enabled := False;
+  FLoadAnimationTimer.Interval := 75;
+  FLoadAnimationTimer.OnTimer := AnimateLoadStatus;
   FWelcomePanel := TScrollBox.Create(Self);
   FWelcomePanel.Visible := not FStartupDocumentPending;
   FWelcomePanel.Parent := Self;
@@ -8001,6 +8053,219 @@ begin
   end;
 end;
 
+procedure TPDFTabsForm.PositionLoadOverlay;
+var W, H, X, Y, PPI: Integer;
+begin
+  if FLoadStatusPanel = nil then Exit;
+  PPI := Max(96, CurrentPPI);
+  // Direkt an der rechten unteren Ecke des Clientbereichs.
+  // Das Overlay bleibt mausdurchlaessig und beansprucht keinen Layoutplatz.
+  W := Max(1, Min(MulDiv(260, PPI, 96), ClientWidth));
+  H := Max(1, MulDiv(24, PPI, 96));
+  X := Max(0, ClientWidth - W);
+  Y := Max(0, ClientHeight - H);
+  if (FLoadStatusPanel.Left <> X) or (FLoadStatusPanel.Top <> Y) or
+     (FLoadStatusPanel.Width <> W) or (FLoadStatusPanel.Height <> H) then
+    FLoadStatusPanel.SetBounds(X, Y, W, H);
+end;
+
+procedure TPDFTabsForm.AnimateLoadStatus(Sender: TObject);
+begin
+  if (FLoadStatusPaint <> nil) and FLoadStatusPanel.Visible then
+    FLoadStatusPaint.Invalidate;
+end;
+
+procedure TPDFTabsForm.PaintLoadStatus(Sender: TObject);
+var C: TCanvas; R, Track, Fill: TRect;
+  Pad, W, H, BarW, BarH, FillW, Gap, Offset, InnerWidth: Integer;
+  HasProgress: Boolean;
+begin
+  if FLoadStatusPaint = nil then Exit;
+  C := FLoadStatusPaint.Canvas;
+  C.Font.Assign(FLoadStatusPanel.Font);
+  W := FLoadStatusPaint.Width;
+  H := FLoadStatusPaint.Height;
+  Pad := Max(4, MulDiv(7, CurrentPPI, 96));
+  Gap := Max(3, MulDiv(5, CurrentPPI, 96));
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := FLoadStatusPanel.Color;
+  C.FillRect(Rect(0, 0, W, H));
+  // Eine feine Umrandung trennt das Overlay vom PDF-Seiteninhalt.
+  C.Brush.Color := RGB(172, 181, 193);
+  C.FrameRect(Rect(0, 0, W, H));
+  R := Rect(Pad, 0, Max(Pad, W - Pad), H);
+  HasProgress := FLoadStatusPhase in [plpOpening, plpFirstPage, plpPreparing];
+  if HasProgress and (W > 4 * Pad) then
+  begin
+    // Der Balken ist rechts angedockt; Text wird bei kleinen Fenstern gekuerzt.
+    BarW := Min(MulDiv(65, CurrentPPI, 96), W div 4);
+    BarH := Min(H, Max(1, MulDiv(6, CurrentPPI, 96)));
+    Track := Rect(W - Pad - BarW, (H - BarH) div 2,
+      W - Pad, (H - BarH) div 2 + BarH);
+    C.Brush.Color := RGB(213, 221, 231);
+    C.FillRect(Track);
+    C.Brush.Color := RGB(51, 120, 194);
+    InnerWidth := Track.Right - Track.Left;
+    if FLoadStatusPhase = plpPreparing then
+    begin
+      FillW := MulDiv(InnerWidth, FLoadStatusPercent, 100);
+      C.FillRect(Rect(Track.Left, Track.Top,
+        Track.Left + FillW, Track.Bottom));
+    end
+    else
+    begin
+      // Unbestimmt: kein erfundener Prozentwert beim PDFium-Open.
+      FillW := Max(1, InnerWidth div 4);
+      Offset := Integer((GetTickCount64 div 12) mod UInt64(InnerWidth + FillW)) - FillW;
+      Fill := Rect(Max(Track.Left, Track.Left + Offset), Track.Top,
+        Min(Track.Right, Track.Left + Offset + FillW), Track.Bottom);
+      if Fill.Right > Fill.Left then C.FillRect(Fill);
+    end;
+    R.Right := Max(R.Left, Track.Left - Gap);
+  end;
+  C.Brush.Style := bsClear;
+  // Font- und Textfarbe auch bei direktem GDI-Textzeichnen aktivieren.
+  C.TextWidth(FLoadStatusText);
+  SetTextColor(C.Handle, ColorToRGB(C.Font.Color));
+  SetBkMode(C.Handle, TRANSPARENT);
+  DrawText(C.Handle, PChar(FLoadStatusText), Length(FLoadStatusText), R,
+    DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX);
+  C.Brush.Style := bsSolid;
+end;
+
+procedure TPDFTabsForm.UpdateLoadStatus;
+var Browser: TPDFBrowserForm; P: TPDFLoadProgress;
+  NowTick, DeltaTick: UInt64;
+  Done, Total, Percent, SecondsLeft: Integer;
+  Text, ETA: string;
+  Rate: Double;
+  English, ShowStatus, Changed, RaiseOverlay: Boolean;
+begin
+  if (FLoadStatusPanel = nil) or (FLoadStatusPaint = nil) or
+     (csDestroying in ComponentState) then Exit;
+  Browser := nil;
+  if not FFullScreen then
+  begin
+    if FSplitHost <> nil then
+    begin
+      if FSplitActiveRight then Browser := PDFInTab(FSplitRightTab)
+      else Browser := PDFInTab(FSplitLeftTab);
+    end
+    else if FTabs <> nil then Browser := PDFInTab(FTabs.ActivePage);
+  end;
+  ShowStatus := not FFullScreen and
+    (((Browser <> nil) and not Browser.IsBasicImage) or
+     ((Browser = nil) and FStartupDocumentPending));
+  // Erst Ladezustand abfragen, dann Sichtbarkeit setzen. Ein bereits
+  // geladener Tab darf den Balken nicht kurz ein-/ausblenden.
+  P := Default(TPDFLoadProgress);
+  if ShowStatus and (Browser <> nil) then P := Browser.LoadProgress;
+  ShowStatus := ShowStatus and
+    (P.Phase in [plpOpening, plpFirstPage, plpPreparing]);
+  if not ShowStatus then
+  begin
+    // Kein Layoutwechsel der PDF, da die Ladeanzeige nicht ausgerichtet ist.
+    if FLoadStatusPanel.Visible then FLoadStatusPanel.Visible := False;
+    // Nach Abschluss oder Fehler keine Animation, Zeitberechnung oder
+    // Neuzeichnung.
+    if FLoadAnimationTimer.Enabled then FLoadAnimationTimer.Enabled := False;
+    FLoadStatusBrowser := nil;
+    FLoadSampleTick := 0;
+    FLoadRate := 0;
+    Exit;
+  end;
+  RaiseOverlay := not FLoadStatusPanel.Visible or
+    (Browser <> FLoadStatusBrowser);
+  NowTick := GetTickCount64;
+  English := SameText(PDFLanguage, 'en');
+  Done := P.PagesDone;
+  Total := P.PageCount;
+  if P.ThumbsEnabled then
+  begin
+    Inc(Done, P.ThumbsDone);
+    Inc(Total, P.PageCount);
+  end;
+  // Rate nur aus tatsaechlich erledigten Einheiten dieser aktiven PDF
+  // ermitteln. Bei Tab-/Phasenwechsel oder geaendertem Arbeitsumfang neu messen.
+  if (Browser <> FLoadStatusBrowser) or (P.Phase <> FLoadStatusPhase) or
+     (Total <> FLoadSampleTotal) or (Done < FLoadSampleDone) or
+     (FLoadSampleTick = 0) then
+  begin
+    FLoadStatusBrowser := Browser;
+    FLoadPhaseTick := NowTick;
+    FLoadSampleTick := NowTick;
+    FLoadSampleTotal := Total;
+    FLoadSampleDone := Done;
+    FLoadRate := 0;
+  end
+  else if (P.Phase = plpPreparing) and (Done > FLoadSampleDone) then
+  begin
+    DeltaTick := NowTick - FLoadSampleTick;
+    if DeltaTick > 0 then
+    begin
+      Rate := (Done - FLoadSampleDone) * 1000.0 / DeltaTick;
+      if FLoadRate <= 0 then FLoadRate := Rate
+      else FLoadRate := 0.65 * FLoadRate + 0.35 * Rate;
+      FLoadSampleTick := NowTick;
+      FLoadSampleDone := Done;
+    end;
+  end;
+  Percent := 0;
+  if Total > 0 then Percent := EnsureRange(MulDiv(Done, 100, Total), 0, 100);
+  if (P.Phase = plpPreparing) and (Done < Total) then
+    Percent := Min(99, Percent);
+  case P.Phase of
+    plpOpening:
+      if English then Text := 'Opening PDF ...'
+      else Text := 'PDF öffnen ...';
+    plpFirstPage:
+      if English then Text := 'First page ...'
+      else Text := 'Erste Seite ...';
+    plpPreparing:
+      begin
+        if P.PagesDone < P.PageCount then
+        begin
+          Text := Format('%d/%d', [P.PagesDone, P.PageCount]);
+        end
+        else
+        begin
+          Text := Format('Mini: %d/%d', [P.ThumbsDone, P.PageCount]);
+        end;
+        Text := Text + Format(' · %d%%', [Percent]);
+        // Bei Pausen durch Scrollen nicht an einer alten Restzeit festhalten.
+        if (FLoadRate > 0) and (NowTick - FLoadSampleTick <= 3000) then
+        begin
+          SecondsLeft := Max(1, Ceil(Min(5999.0, (Total - Done) / FLoadRate)));
+          if SecondsLeft < 60 then ETA := Format('%d s', [SecondsLeft])
+          else ETA := Format('%d:%2.2d min', [SecondsLeft div 60, SecondsLeft mod 60]);
+          Text := Text + ' · ~' + ETA;
+        end;
+      end;
+  else
+    Text := ''; // Abschluss-/Fehlerzustand wird oben ausgeblendet.
+  end;
+  if P.Phase in [plpOpening, plpFirstPage] then
+    Text := Text + Format('  ·  %d s', [Int64((NowTick - FLoadPhaseTick) div 1000)]);
+  Changed := (Text <> FLoadStatusText) or (Percent <> FLoadStatusPercent) or
+    (P.Phase <> FLoadStatusPhase);
+  FLoadStatusText := Text;
+  FLoadStatusPercent := Percent;
+  FLoadStatusPhase := P.Phase;
+  PositionLoadOverlay;
+  if RaiseOverlay then
+  begin
+    // Einmalig beim Einblenden oder Tabwechsel in den Vordergrund.
+    FLoadStatusPanel.BringToFront;
+    if not FLoadStatusPanel.Visible then FLoadStatusPanel.Visible := True;
+    Changed := True;
+  end;
+  if FLoadAnimationTimer.Enabled <> (P.Phase in [plpOpening, plpFirstPage]) then
+    FLoadAnimationTimer.Enabled := P.Phase in [plpOpening, plpFirstPage];
+  // Nur diesen kleinen Bereich invalidieren, niemals das PDF/gesamte Fenster.
+  if Changed or (P.Phase in [plpOpening, plpFirstPage]) then
+    FLoadStatusPaint.Invalidate;
+end;
+
 procedure TPDFTabsForm.FinalStatusTick(Sender: TObject);
 var
   I, J: Integer;
@@ -8027,6 +8292,7 @@ var
   Dirty: Boolean;
   ToolId: Integer;
 begin
+  UpdateLoadStatus;
   if FVCLRibbon = nil then Exit;
   if FUpdateAutoMenuItem <> nil then
     FVCLRibbon.SetUpdateAutoChecked(FUpdateAutoMenuItem.Checked);
@@ -8326,6 +8592,7 @@ begin
       if FVCLRibbon <> nil then FVCLRibbon.BeginCommandUpdate;
       try
         UpdateVCLRibbonVisibility(True);
+        UpdateLoadStatus;
         FTabs.Visible := True;
         if FTabSearchButton <> nil then FTabSearchButton.Enabled := True;
       finally
@@ -8343,6 +8610,7 @@ begin
   end;
   // Der optimierte Explorer-Direktstart benötigt keinen Startseitenwechsel.
   FWelcomePanel.Visible := Empty and not FStartupDocumentPending;
+  UpdateLoadStatus;
   FTabs.Visible := not Empty;
   UpdateVCLRibbonVisibility(not Empty or FStartupDocumentPending);
   if FTabSearchButton <> nil then FTabSearchButton.Enabled := not Empty;
@@ -8891,6 +9159,8 @@ end;
 
 destructor TPDFTabsForm.Destroy;
 begin
+  if FFinalStatusTimer <> nil then FFinalStatusTimer.Enabled := False;
+  if FLoadAnimationTimer <> nil then FLoadAnimationTimer.Enabled := False;
   FreeAndNil(FNavigationEvents);
   FreeAndNil(FUnsavedRibbonTabs);
   if Assigned(FUpdateStartupTimer) then FUpdateStartupTimer.Enabled := False;
@@ -12409,6 +12679,7 @@ var
 begin
   FWindowResizeTimer.Enabled := False;
   if (WindowState = wsMinimized) or FFullScreen or (FTabs = nil) then Exit;
+  if (FLoadStatusPanel <> nil) and FLoadStatusPanel.Visible then PositionLoadOverlay;
 
   // Im Split-Modus liegen die PDF-Formulare in den beiden Host-Panels.
   if (FSplitHost <> nil) and FSplitHost.Visible then
@@ -12611,6 +12882,26 @@ var
   I: Integer;
   PDF: TPDFBrowserForm;
 begin
+  // Strg+Z/Y arbeitet ausschliesslich mit der aktiven PDF-Ansicht.
+  // Texteingaben behalten ihr eigenes Windows-Undo.
+  if (Message.CharCode in [Ord('Z'), Ord('Y')]) and
+     (GetForegroundWindow = Handle) and (GetKeyState(VK_CONTROL) < 0) and
+     (GetKeyState(VK_MENU) >= 0) and (GetKeyState(VK_SHIFT) >= 0) and
+     not (Screen.ActiveControl is TCustomEdit) then
+  begin
+    PDF := nil;
+    if FFullScreen then PDF := FFullScreenPDF
+    else if FSplitHost <> nil then
+    begin
+      if FSplitActiveRight then PDF := PDFInTab(FSplitRightTab)
+      else PDF := PDFInTab(FSplitLeftTab);
+    end
+    else if FTabs <> nil then PDF := PDFInTab(FTabs.ActivePage);
+    if (PDF <> nil) and not PDF.IsBasicImage and (PDF.PDFiumView <> nil) and
+       PDF.PDFiumView.HandleObjectHistoryShortcut(Message.CharCode = Ord('Y')) then
+      Exit(True);
+  end;
+
   // Auch dann umschalten, wenn der PDF-Viewer selbst den Tastaturfokus hat.
   if (FSplitHost <> nil) and (Message.CharCode = VK_TAB) and
      (GetKeyState(VK_CONTROL) >= 0) and (GetKeyState(VK_MENU) >= 0) then
@@ -12860,6 +13151,7 @@ begin
     M := Screen.MonitorFromWindow(Handle);
     if M = nil then M := Screen.PrimaryMonitor;
     FFullScreen := True;
+    UpdateLoadStatus;
     // Das PageControl samt Reiterleiste komplett ausblenden. Ein
     // TabHeight von 1 laesst bei 4K/DPI einen sichtbaren Rest stehen.
     PDF := FFullScreenPDF;
@@ -12919,6 +13211,7 @@ begin
     PostMessage(Handle, WM_APP + 210, 0, 0);
     FFullScreenPDF := nil;
     FFullScreenPDFTab := nil;
+    UpdateLoadStatus;
   end;
   finally
     SendMessage(Handle, WM_SETREDRAW, 1, 0);

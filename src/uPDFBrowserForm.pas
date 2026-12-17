@@ -73,6 +73,7 @@ type
     FNavigationDone: Boolean;
     FNavigationSucceeded: Boolean;
     FPendingFirstDisplay: Boolean;
+    FLoadProgressFirstShown: Boolean;
     FClosing: Boolean;
     FToolbar: TPanel;
     FToolbarLayoutLocked: Boolean;
@@ -190,6 +191,7 @@ type
     procedure ClearPDFSearchHighlights;
     procedure PDFPageClickClearSearch(Sender: TObject);
     function GlobalViewerReady: Boolean;
+    function LoadProgress: TPDFLoadProgress;
     function GlobalPageCount: Integer;
     function GlobalFindOnPage(const ATerm: string; APage: Integer; AFlags: Cardinal = 0): TArray<TPDFTextMatch>;
     function GlobalExcerpt(APage, AChar, ALength: Integer): string;
@@ -485,6 +487,34 @@ begin
   end;
 end;
 
+function TPDFBrowserForm.LoadProgress: TPDFLoadProgress;
+begin
+  Result := Default(TPDFLoadProgress);
+  if FClosing then
+  begin
+    Result.Phase := plpFailed;
+    Exit;
+  end;
+  if FPDFLoadInProgress or not FNavigationDone then Exit;
+  if not FNavigationSucceeded or (FPDFiumView = nil) then
+  begin
+    Result.Phase := plpFailed;
+    Exit;
+  end;
+  // Die erste sichtbare Seite ist nur beim Oeffnen eine Ladephase.
+  // Spaetere Seitenwechsel/Zoomaktionen lassen den Balken nicht neu starten.
+  if not FLoadProgressFirstShown then
+  begin
+    if FPendingFirstDisplay or not FPDFiumView.FirstPageReady then
+    begin
+      Result.Phase := plpFirstPage;
+      Exit;
+    end;
+    FLoadProgressFirstShown := True;
+  end;
+  FPDFiumView.GetPreparationProgress(Result);
+end;
+
 function TPDFBrowserForm.GlobalViewerReady: Boolean;
 begin
   // Seitenzahl allein bedeutet noch nicht, dass der Viewer bereit ist.
@@ -631,6 +661,7 @@ begin
     FPDFiumView.ApplySavedThumbnailsAfterLoad;
     FNavigationDone := True;
     FNavigationSucceeded := True;
+    FLoadProgressFirstShown := False;
     FPendingFirstDisplay := True;
     TimerPDF.Enabled := True;
   except
@@ -1418,6 +1449,7 @@ begin
     end;
     Exit;
   end;
+  if FTabbedPDFMode then Exit;
   if FClosing or (csDestroying in ComponentState) or not HandleAllocated then Exit;
   if FLoadingHintWnd <> 0 then Exit;
 
@@ -1673,6 +1705,7 @@ begin
   FStartPage := 1;
   FNavigationDone := False;
   FNavigationSucceeded := False;
+  FLoadProgressFirstShown := False;
   FLoadRequested := True;
   SetAttachmentIndicator(AHasAttachments);
   RequestPDFLoad;

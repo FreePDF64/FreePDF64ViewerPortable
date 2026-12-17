@@ -17,6 +17,13 @@ const
   WM_PDF_RESIZE_TEXT = WM_APP + $5A3;
 
 type
+  TPDFLoadPhase = (plpOpening, plpFirstPage, plpPreparing, plpReady, plpFailed);
+  TPDFLoadProgress = record
+    Phase: TPDFLoadPhase;
+    PagesDone, PageCount, ThumbsDone: Integer;
+    ThumbsEnabled: Boolean;
+  end;
+
   // VCL-Ereignisse sind protected.
   // Ableitungen ermöglichen die direkte Ereigniszuweisung.
   // TBitBtn zeichnet die Glyph-Bitmap selbst (auch mit aktivem Windows-Theme).
@@ -490,6 +497,10 @@ type
     function ObjectScreenBounds(Img: TPDFiumImage; out ARect: TRect): Boolean;
     procedure ApplyObjectDrag(Img: TPDFiumImage; X, Y: Integer; AShift: TShiftState);
     procedure CancelObjectRotationPreview;
+    procedure CancelObjectGesture;
+    function ObjectHistoryActive: Boolean;
+    procedure UndoRedoObjectEdit(ARedo: Boolean);
+    procedure RefreshAfterSaveOrRestore(ATargetPage: Integer; ADiscardAll: Boolean);
     procedure UpdateObjectRotationPreview(Img: TPDFiumImage; X, Y: Integer; AShift: TShiftState);
     procedure ApplyRibbonOnlyLayout;
     procedure CommitSignature;
@@ -721,6 +732,7 @@ type
     procedure ExecuteRibbonPDFCommand(ACommandId: Integer);
     procedure SetRibbonSelection(ACommandId, AIndex: Integer; const AText: string);
     function CanRibbonUndo: Boolean;
+    function HandleObjectHistoryShortcut(ARedo: Boolean): Boolean;
     function CanRibbonRedo: Boolean;
     procedure TogglePageThumbnails;
     procedure SetPageThumbnailsVisible(AVisible: Boolean);
@@ -811,6 +823,7 @@ type
     property IsAcroForm: Boolean read GetIsAcroForm;
     property PageIndex: Integer read FPage;
     property FirstPageReady: Boolean read GetFirstPageReady;
+    procedure GetPreparationProgress(out AProgress: TPDFLoadProgress);
     property OnFirstPagePaint: TNotifyEvent read FOnFirstPagePaint write FOnFirstPagePaint;
   end;
 
@@ -2107,6 +2120,99 @@ begin
   FObjectPreviewAngle := 0;
 end;
 
+procedure TFreePDF64PDFiumView.CancelObjectGesture;
+var Pg: Integer;
+begin
+  Pg := FObjectSelectedPage;
+  CancelObjectRotationPreview;
+  FObjectDragging := False;
+  FObjectScaling := False;
+  FObjectRotating := False;
+  FObjectMarquee := False;
+  if (Pg >= 0) and (Pg < FPages.Count) and (PageImage(Pg) <> nil) then
+  begin
+    PageImage(Pg).MouseCapture := False;
+    PageImage(Pg).Cursor := crDefault;
+  end;
+  if FObjectEditMode then Screen.Cursor := crDefault;
+end;
+
+function TFreePDF64PDFiumView.ObjectHistoryActive: Boolean;
+begin
+  Result := False;
+  if FCore = nil then Exit;
+  if FObjectEditMode then Exit(True);
+  // Ausserhalb des Objektmodus keine andere aktive Werkzeug-Historie
+  // ueberspringen. Der Objektmodus bleibt jederzeit erneut aufrufbar.
+  if (ActiveRibbonToolCommand <> 0) or FInsertImageMode or
+     (FCore.Strokes.Count > 0) or (FStrokeRedo.Count > 0) or
+     FCore.CanUndoInsertedText or FCore.CanRedoInsertedText or
+     FCore.CanUndoNote or FCore.CanRedoNote or
+     (FMeasureUndo.Count > 0) or (FMeasureRedo.Count > 0) or
+     (FRedactionPreviews.Count > 0) or (FRedactionRedo.Count > 0) then Exit;
+  Result := FCore.CanUndoObjectTransform or FCore.CanRedoObjectTransform;
+end;
+
+function TFreePDF64PDFiumView.HandleObjectHistoryShortcut(ARedo: Boolean): Boolean;
+begin
+  Result := not FRedactionReportOpen and (FInlineFormEditor = nil) and
+    (FTextEditor = nil) and ObjectHistoryActive;
+  if Result then UndoRedoObjectEdit(ARedo);
+end;
+
+procedure TFreePDF64PDFiumView.UndoRedoObjectEdit(ARedo: Boolean);
+var Pg, OldPage, I: Integer; OK: Boolean;
+begin
+  if FCore = nil then Exit;
+  if ARedo then
+  begin
+    if not FCore.CanRedoObjectTransform then Exit;
+  end
+  else if not FCore.CanUndoObjectTransform then Exit;
+  OldPage := FObjectSelectedPage;
+  CancelObjectGesture;
+  if ARedo then OK := FCore.RedoObjectTransform(Pg)
+  else OK := FCore.UndoObjectTransform(Pg);
+  if OK then
+  begin
+    FObjectSelectedPage := -1;
+    FObjectSelectedIndex := -1;
+    SetLength(FObjectGroup, 0);
+    if not FCore.Modified or FCore.ObjectHistoryRebuilt then
+    begin
+      // Letztes Objekt-Undo bzw. Neuaufbau: das gespeicherte Dokument ist wieder aktiv.
+      // Auch bereits rueckgaengig gemachte Seiten erneut rendern.
+      for I := 0 to High(FLoadedPages) do FLoadedPages[I] := False;
+      for I := 0 to FThumbImages.Count - 1 do
+        TImage(FThumbImages[I]).Picture.Assign(nil);
+      FRenderPending := True;
+    end
+    else
+    begin
+      RefreshTextPage(Pg);
+      if (Pg >= 0) and (Pg < FThumbImages.Count) then
+        TImage(FThumbImages[Pg]).Picture.Assign(nil);
+    end;
+    if (OldPage >= 0) and (OldPage < FPages.Count) and
+       (PageImage(OldPage) <> nil) then PageImage(OldPage).Invalidate;
+    if (Pg >= 0) and (Pg < FCore.PageCount) then
+    begin
+      if Pg <> FPage then ShowPage(Pg)
+      else RenderVisiblePages;
+    end;
+    if FThumbScroll.Visible then FThumbTimer.Enabled := True;
+  end
+  else
+    PDFModernMessageDlg(ToolbarHint(
+      'Dieser Objekt-Bearbeitungsschritt konnte nicht wiederhergestellt werden. ' +
+      'Mit Strg+Umschalt+R können Sie den letzten Speicherstand vollständig wiederherstellen.',
+      'This object edit could not be restored. ' +
+      'Press Ctrl+Shift+R to restore the complete last saved state.'),
+      mtWarning, [mbOK], 0, False, SameText(PDFLanguage, 'en'));
+  UpdateSaveState;
+  UpdateTextUndoButtons;
+end;
+
 procedure TFreePDF64PDFiumView.UpdateObjectRotationPreview(Img: TPDFiumImage;
   X, Y: Integer; AShift: TShiftState);
 var
@@ -2177,7 +2283,7 @@ begin
   if not FObjectEditMode and not FObjectDocumentWarningAccepted then
   begin
     if PDFModernMessageDlg(ToolbarHint(
-      'Bei der PDF-Objektbearbeitung können insbesondere auf komplexen Seiten auch unveränderte Objekte, Farben oder Transparenzen beschädigt werden. Rückgängig garantiert keine vollständige Wiederherstellung. Speichern Sie unter einem neuen Dateinamen und prüfen Sie das Ergebnis.' + sLineBreak + sLineBreak + 'Bedienung:' + sLineBreak + '- Klick: Einzelobjekt auswählen.' + sLineBreak +
+      'Bei der PDF-Objektbearbeitung können insbesondere auf komplexen Seiten auch unveränderte Objekte, Farben oder Transparenzen beschädigt werden. Einzelne Rückgängig-Schritte können unbeteiligte Inhalte nicht immer wiederherstellen. Strg+Umschalt+R stellt den letzten Speicherstand vollständig wieder her (alle ungespeicherten Änderungen werden verworfen). Speichern Sie unter einem neuen Dateinamen und prüfen Sie das Ergebnis.' + sLineBreak + sLineBreak + 'Bedienung:' + sLineBreak + '- Klick: Einzelobjekt auswählen.' + sLineBreak +
       '- Strg+Klick: Überlappende Objekte wechseln.' + sLineBreak +
       '- Umschalt+Klick: Objekt hinzufügen/abwählen.' + sLineBreak +
       '- Umschalt+Ziehen: Auswahlrahmen aufziehen.' + sLineBreak +
@@ -2187,7 +2293,7 @@ begin
       '- Entf: Ausgewählte Objekte löschen.' + sLineBreak +
       '- Strg+Z/Y: Rückgängig/Wiederholen.' + sLineBreak +
       '- ESC: Objektbearbeitung beenden.' + sLineBreak + sLineBreak + 'Trotzdem fortfahren?',
-      'PDF object editing may damage unchanged objects, colors or transparency, especially on complex pages. Undo cannot guarantee full restoration. Save under a new filename and check the result.' + sLineBreak + sLineBreak + 'Controls:' + sLineBreak + '- Click: Select an object.' + sLineBreak +
+      'PDF object editing may damage unchanged objects, colors or transparency, especially on complex pages. Individual undo steps may not restore unrelated content. Ctrl+Shift+R restores the complete last saved state (discarding all unsaved changes). Save under a new filename and check the result.' + sLineBreak + sLineBreak + 'Controls:' + sLineBreak + '- Click: Select an object.' + sLineBreak +
       '- Ctrl+click: Cycle overlapping objects.' + sLineBreak +
       '- Shift+click: Add/remove an object.' + sLineBreak +
       '- Shift+drag: Draw a selection box.' + sLineBreak +
@@ -5658,7 +5764,7 @@ end;
 
 procedure TFreePDF64PDFiumView.PageKeyDown(Sender: TObject;
   var Key: Word; Shift: TShiftState);
-var ObjPage,ObjDX,ObjDY,ObjStep: Integer;
+var ObjDX,ObjDY,ObjStep: Integer;
     ObjPW,ObjPH: Single;
     ObjImg: TPDFiumImage;
 begin
@@ -5697,27 +5803,9 @@ begin
       Key := 0;
       Exit;
     end;
-    if (ssCtrl in Shift) and (Key = Ord('Z')) then
+    if (Shift = [ssCtrl]) and (Key in [Ord('Z'), Ord('Y')]) then
     begin
-      if FCore.UndoObjectTransform(ObjPage) then
-      begin
-        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
-        SetLength(FObjectGroup,0);
-        RefreshTextPage(ObjPage);
-      end;
-       UpdateTextUndoButtons;
-      Key := 0;
-      Exit;
-    end;
-    if (ssCtrl in Shift) and (Key = Ord('Y')) then
-    begin
-      if FCore.RedoObjectTransform(ObjPage) then
-      begin
-        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
-        SetLength(FObjectGroup,0);
-        RefreshTextPage(ObjPage);
-      end;
-       UpdateTextUndoButtons;
+      UndoRedoObjectEdit(Key = Ord('Y'));
       Key := 0;
       Exit;
     end;
@@ -5747,6 +5835,12 @@ begin
     end;
   end;
   if FRedactionReportOpen then Exit;
+  if (Shift = [ssCtrl]) and (Key in [Ord('Z'), Ord('Y')]) and
+     HandleObjectHistoryShortcut(Key = Ord('Y')) then
+  begin
+    Key := 0;
+    Exit;
+  end;
   if FInsertImageMode and (Length(FImageHistory) > 0) and
      (ssCtrl in Shift) and
      (Screen.ActiveCustomForm = Application.MainForm) and
@@ -7691,7 +7785,7 @@ procedure TFreePDF64PDFiumView.UpdateSaveState;
   end;
 begin
   SetButtonState(FQuickSave);
-  if FReloadMenuItem <> nil then FReloadMenuItem.Enabled := (FCore <> nil) and (FCore.FileName <> '') and FileExists(FCore.FileName);
+  if FReloadMenuItem <> nil then FReloadMenuItem.Enabled := (FCore <> nil) and FCore.HasSavedCheckpoint;
 end;
 
 procedure TFreePDF64PDFiumView.MoveSelectedThumb(Sender: TObject);
@@ -8420,7 +8514,7 @@ begin
   end;
   // ESC fuer PDF-Objektbearbeitung auch bei Fokus auf Ribbon/Hauptfenster.
   // Keine fremden Dialoge oder Eingabefelder abfangen.
-  if FObjectEditMode and (Msg.message = WM_KEYDOWN) and
+  if Showing and FObjectEditMode and (Msg.message = WM_KEYDOWN) and
      (Msg.wParam in [VK_ESCAPE, VK_DELETE]) and not FRedactionReportOpen and
      (Screen.ActiveCustomForm = Application.MainForm) and
      (FInlineFormEditor = nil) and (FTextEditor = nil) and
@@ -9655,7 +9749,7 @@ begin
   if FInsertAfterItem <> nil then
     FInsertAfterItem.Enabled := (FCore <> nil) and (FCore.PageCount > 0);
   if FReloadMenuItem <> nil then
-    FReloadMenuItem.Enabled := (FCore <> nil) and (FCore.FileName <> '') and FileExists(FCore.FileName);
+    FReloadMenuItem.Enabled := (FCore <> nil) and FCore.HasSavedCheckpoint;
   if FMoveUpItem <> nil then
     FMoveUpItem.Enabled := (FThumbSelected.Count = 1) and
       (FThumbSelected[0] > 0);
@@ -10221,64 +10315,84 @@ begin
   ReloadPDFClick(nil);
 end;
 
-procedure TFreePDF64PDFiumView.ReloadPDFClick(Sender: TObject);
-var
-  SourceFile: string;
-  Target: Integer;
-  WasRenderTimer, WasThumbTimer: Boolean;
+procedure TFreePDF64PDFiumView.RefreshAfterSaveOrRestore(
+  ATargetPage: Integer; ADiscardAll: Boolean);
+var WasRenderTimer, WasThumbTimer: Boolean;
 begin
-  if FCore = nil then Exit;
-  SourceFile := FCore.FileName;
-  if (SourceFile = '') or not FileExists(SourceFile) then Exit;
-  if HasUnsavedChanges and
-     (PDFModernMessageDlg(
-       Tr('Alle nicht gespeicherten Änderungen verwerfen und den letzten Speicherstand wiederherstellen?'),
-       mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then Exit;
-  // Der Benutzer hat das Verwerfen bestaetigt: auch den aktiven Editor
-  // schliessen, bevor das PDFium-Dokument ersetzt wird.
-  CancelSignature;
-  FinishInlineFormEdit(False);
-  if FFormFocusFrame <> nil then FFormFocusFrame.Visible := False;
-  FActiveFormWidgetIndex := -1;
-  Target := FPage;
   WasRenderTimer := FRenderTimer.Enabled;
   WasThumbTimer := FThumbTimer.Enabled;
   FRenderTimer.Enabled := False;
   FThumbTimer.Enabled := False;
   try
-    try
-      // OpenFile verwirft den geaenderten PDFium-Dokumentzustand und
-      // liest die zuletzt gespeicherte Originaldatei erneut ein.
-      FCore.OpenFile(SourceFile);
-      // Nicht gespeicherte Messungen erst nach erfolgreichem Neuladen verwerfen.
-      CancelMeasurement;
-      FMeasureRects.Clear;
-      FMeasureRedo.Clear;
-      FMeasureUndo.Clear;
-      FMeasureDirty := False;
-      UpdateTextUndoButtons;
-      SetLength(FPageSizesValid, 0);
-      SetLength(FLoadedPages, 0);
-      FPage := 0;
-      FLayoutPageLimit := Min(1, FCore.PageCount);
-      FThumbSelected.Clear;
-      FThumbAnchor := -1;
-      FResizePending := False;
-      PaintPage;
-      PopulateOutline;
-      BuildThumbnails;
-      if FCore.PageCount > 0 then
-        ShowPage(Min(Target, FCore.PageCount - 1));
-      UpdateSaveState;
-      FRenderPending := True;
-    except
-      on E: Exception do
-        PDFModernMessageDlg(Tr('PDF konnte nicht neu geladen werden: ') +
-          E.Message, mtError, [mbOK], 0);
+    FObjectSelectedPage := -1;
+    FObjectSelectedIndex := -1;
+    SetLength(FObjectGroup, 0);
+    SetLength(FObjectRiskAccepted, 0);
+    FObjectPreviewAngle := 0;
+    FObjectDragging := False;
+    FObjectScaling := False;
+    FObjectRotating := False;
+    FObjectMarquee := False;
+    if FFormFocusFrame <> nil then FFormFocusFrame.Visible := False;
+    FActiveFormWidgetIndex := -1;
+    FActiveFormWidgetPage := -1;
+    CancelMeasurement;
+    FMeasureRects.Clear;
+    FMeasureUndo.Clear;
+    FMeasureRedo.Clear;
+    FMeasureDirty := False;
+    ClearStrokeRedo;
+    if ADiscardAll then
+    begin
+      FRedactionPreviews.Clear;
+      FRedactionPreviewPages.Clear;
+      ClearRedactionRedo;
     end;
+    FDocumentFormType := FCore.FormType;
+    SetLength(FPageSizesValid, 0);
+    SetLength(FLoadedPages, 0);
+    FPage := 0;
+    FLayoutPageLimit := Min(1, FCore.PageCount);
+    FThumbSelected.Clear;
+    FThumbAnchor := -1;
+    FResizePending := False;
+    PaintPage;
+    PopulateOutline;
+    BuildThumbnails;
+    if FCore.PageCount > 0 then
+      ShowPage(Min(ATargetPage, FCore.PageCount - 1));
+    UpdateSaveState;
+    UpdateTextUndoButtons;
+    FRenderPending := True;
   finally
     FRenderTimer.Enabled := WasRenderTimer;
-    FThumbTimer.Enabled := WasThumbTimer and FThumbScroll.Visible;
+    FThumbTimer.Enabled := (WasThumbTimer or FThumbTimer.Enabled) and FThumbScroll.Visible;
+  end;
+end;
+
+procedure TFreePDF64PDFiumView.ReloadPDFClick(Sender: TObject);
+var Target: Integer;
+begin
+  if (FCore = nil) or not FCore.HasSavedCheckpoint then Exit;
+  if HasUnsavedChanges and
+     (PDFModernMessageDlg(
+       Tr('Alle nicht gespeicherten Änderungen verwerfen und den letzten Speicherstand wiederherstellen?'),
+       mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then Exit;
+  CancelObjectGesture;
+  CancelSignature;
+  FinishInlineFormEdit(False);
+  Target := FPage;
+  try
+    // Das alte Dokument bleibt bis zur erfolgreichen Wiederherstellung gueltig.
+    if not FCore.RestoreSavedDocument then
+      raise EPDFiumViewer.Create(ToolbarHint(
+        'Der letzte Speicherstand ist nicht lesbar.',
+        'The last saved state cannot be read.'));
+    RefreshAfterSaveOrRestore(Target, True);
+  except
+    on E: Exception do
+      PDFModernMessageDlg(Tr('PDF konnte nicht neu geladen werden: ') +
+        E.Message, mtError, [mbOK], 0);
   end;
 end;
 
@@ -13697,6 +13811,27 @@ begin
     FLoadedPages[FPage];
 end;
 
+procedure TFreePDF64PDFiumView.GetPreparationProgress(
+  out AProgress: TPDFLoadProgress);
+begin
+  AProgress := Default(TPDFLoadProgress);
+  if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  AProgress.PageCount := FCore.PageCount;
+  // Nur bereits erzeugte und layoutete Controls zaehlen. Keine
+  // zusaetzlichen PDFium-Aufrufe und kein vollstaendiges Rendern.
+  AProgress.PagesDone := EnsureRange(Min(FPages.Count, FLayoutPageLimit),
+    0, AProgress.PageCount);
+  AProgress.ThumbsEnabled := (FOutlinePanel <> nil) and
+    FOutlinePanel.Visible and (FThumbScroll <> nil) and FThumbScroll.Visible;
+  if AProgress.ThumbsEnabled then
+    AProgress.ThumbsDone := EnsureRange(FThumbImages.Count, 0, AProgress.PageCount);
+  if (AProgress.PagesDone < AProgress.PageCount) or
+     (AProgress.ThumbsEnabled and (AProgress.ThumbsDone < AProgress.PageCount)) then
+    AProgress.Phase := plpPreparing
+  else
+    AProgress.Phase := plpReady;
+end;
+
 procedure TFreePDF64PDFiumView.PaintPage(APreservePage: Boolean);
 var
   Pass, CW, CH: Integer;
@@ -14451,6 +14586,7 @@ end;
 
 function TFreePDF64PDFiumView.CanRibbonUndo: Boolean;
 begin
+  if ObjectHistoryActive then Exit(FCore.CanUndoObjectTransform);
   if FInsertImageMode and (Length(FImageHistory) > 0) then
     Exit(FImageHistoryIndex >= 0);
   // Gleiche Verfuegbarkeit wie die vorhandene Werkzeugleiste.
@@ -14459,6 +14595,7 @@ end;
 
 function TFreePDF64PDFiumView.CanRibbonRedo: Boolean;
 begin
+  if ObjectHistoryActive then Exit(FCore.CanRedoObjectTransform);
   if FInsertImageMode and (Length(FImageHistory) > 0) then
     Exit(FImageHistoryIndex + 1 < Length(FImageHistory));
   Result := (FTextRedoButton <> nil) and FTextRedoButton.Enabled;
@@ -14482,6 +14619,11 @@ begin
   begin
     if FTextUndoButton <> nil then FTextUndoButton.Enabled := FImageHistoryIndex >= 0;
     if FTextRedoButton <> nil then FTextRedoButton.Enabled := FImageHistoryIndex + 1 < Length(FImageHistory);
+  end;
+  if ObjectHistoryActive then
+  begin
+    if FTextUndoButton <> nil then FTextUndoButton.Enabled := FCore.CanUndoObjectTransform;
+    if FTextRedoButton <> nil then FTextRedoButton.Enabled := FCore.CanRedoObjectTransform;
   end;
   if FRedactionFinalizeButton <> nil then
   begin
@@ -14553,6 +14695,11 @@ var
   Pg, Index: Integer;
   Action: TPDFMeasureAction;
 begin
+  if ObjectHistoryActive then
+  begin
+    UndoRedoObjectEdit(False);
+    Exit;
+  end;
   if FInsertImageMode and (Length(FImageHistory) > 0) then
   begin
     if FImageHistoryIndex >= 0 then
@@ -14560,17 +14707,6 @@ begin
       Dec(FImageHistoryIndex);
       RestoreImagePlacement;
     end;
-    Exit;
-  end;
-  if FObjectEditMode and FCore.CanUndoObjectTransform then
-  begin
-    if FCore.UndoObjectTransform(Pg) then
-      begin
-        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
-        SetLength(FObjectGroup,0);
-        RefreshTextPage(Pg);
-      end;
-    UpdateTextUndoButtons;
     Exit;
   end;
   if (FShapeSelect <> nil) and (FShapeSelect.ItemIndex = 6) and
@@ -14635,6 +14771,11 @@ var
   Pg, Index: Integer;
   Action: TPDFMeasureAction;
 begin
+  if ObjectHistoryActive then
+  begin
+    UndoRedoObjectEdit(True);
+    Exit;
+  end;
   if FInsertImageMode and (Length(FImageHistory) > 0) then
   begin
     if FImageHistoryIndex + 1 < Length(FImageHistory) then
@@ -14642,17 +14783,6 @@ begin
       Inc(FImageHistoryIndex);
       RestoreImagePlacement;
     end;
-    Exit;
-  end;
-  if FObjectEditMode and FCore.CanRedoObjectTransform then
-  begin
-    if FCore.RedoObjectTransform(Pg) then
-      begin
-        FObjectSelectedIndex := -1; FObjectSelectedPage := -1;
-        SetLength(FObjectGroup,0);
-        RefreshTextPage(Pg);
-      end;
-    UpdateTextUndoButtons;
     Exit;
   end;
   if (FShapeSelect <> nil) and (FShapeSelect.ItemIndex = 6) and
@@ -16111,7 +16241,7 @@ begin
       FPageContextMenu.Items.Add(NoteItem);
       NoteItem := TMenuItem.Create(FPageContextMenu);
       NoteItem.Caption := Tr('PDF neu laden (Änderungen verwerfen)');
-      NoteItem.Enabled := (FCore.FileName <> '') and FileExists(FCore.FileName);
+      NoteItem.Enabled := FCore.HasSavedCheckpoint;
       NoteItem.OnClick := ReloadPDFClick;
       FPageContextMenu.Items.Add(NoteItem);
       FPageContextMenu.Popup(Mouse.CursorPos.X, Mouse.CursorPos.Y);
@@ -18417,7 +18547,7 @@ end;
 
 function TFreePDF64PDFiumView.SavePDFDirect: Boolean;
 var
-  SourceFile, TempFile: string;
+  SourceFile: string;
   Measurements: TArray<TPDFMeasureAnnotation>;
   I, RequiredCount: Integer;
   Missing: TStringList;
@@ -18443,11 +18573,10 @@ begin
   finally
     Missing.Free;
   end;
-  // Im selben Verzeichnis speichern, damit der abschließende Austausch auf demselben Laufwerk erfolgt.
-  TempFile := ChangeFileExt(SourceFile, '.freepdf64-saving-' +
-    IntToHex(GetTickCount, 8) + '.tmp');
   try
+    CancelObjectGesture;
     CommitPendingImageForSave;
+    TargetPage := FPage;
     if FMeasureRects.Count > 0 then
     begin
       SetLength(Measurements, FMeasureRects.Count);
@@ -18462,48 +18591,17 @@ begin
         Measurements[I].UnitIndex := FMeasureRects[I].UnitIndex;
         Measurements[I].Color := FMeasureRects[I].Color;
       end;
-      FCore.SaveAsWithMeasurements(TempFile, Measurements);
+      FCore.SaveAsWithMeasurements(SourceFile, Measurements);
     end
-    else if FCore.Modified then
-      FCore.SaveAs(TempFile)
-    else if not CopyFile(PChar(SourceFile), PChar(TempFile), True) then
-      RaiseLastOSError;
-    if not FileExists(TempFile) then
-      raise EPDFiumViewer.Create('Temporäre PDF-Datei ist leer.');
-    TargetPage := FPage;
-    // PDFium hält die Quelle geöffnet. Vor dem atomaren Umbenennen freigeben.
-    FCore.CloseFile;
-    if not MoveFileEx(PChar(TempFile), PChar(SourceFile),
-      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
-    begin
-      try FCore.OpenFile(SourceFile); except end;
-      raise EPDFiumViewer.Create(
-        'Originaldatei konnte nicht ersetzt werden. Temporäre Datei: ' + TempFile);
-    end;
-    FCore.OpenFile(SourceFile);
-    CancelMeasurement;
-    FMeasureRects.Clear;
-    FMeasureUndo.Clear;
-    FMeasureRedo.Clear;
-    FMeasureDirty := False;
-    SetLength(FPageSizesValid, 0);
-    SetLength(FLoadedPages, 0);
-    FPage := 0;
-    FLayoutPageLimit := Min(1, FCore.PageCount);
-    PaintPage;
-    PopulateOutline;
-    BuildThumbnails;
-    if FCore.PageCount > 0 then
-      ShowPage(Min(TargetPage, FCore.PageCount - 1));
+    else FCore.SaveAs(SourceFile);
     Inc(FSaveSuccessSerial);
-    UpdateSaveState;
+    RefreshAfterSaveOrRestore(TargetPage, False);
     Result := True;
   except
     on E: Exception do
       PDFModernMessageDlg(Tr('Speichern fehlgeschlagen: ') + E.Message,
         mtError, [mbOK], 0);
   end;
-  // Wiederherstellungskopie bei fehlgeschlagenem Austausch des Originals nicht löschen.
 end;
 
 procedure TFreePDF64PDFiumView.SaveClick(Sender: TObject);
@@ -18571,6 +18669,7 @@ begin
       try
         if SameText(ExpandFileName(D.FileName), ExpandFileName(FCore.FileName)) then
           raise EPDFiumViewer.Create('Bitte einen anderen Dateinamen wählen.');
+        CancelObjectGesture;
         CommitPendingImageForSave;
         if FMeasureRects.Count > 0 then
         begin
@@ -18588,12 +18687,9 @@ begin
           end;
           FCore.SaveAsWithMeasurements(D.FileName, Measurements);
         end
-        else if FCore.Modified then
-          FCore.SaveAs(D.FileName)
-        else if not CopyFile(PChar(FCore.FileName), PChar(D.FileName), False) then
-          RaiseLastOSError;
+        else FCore.SaveAs(D.FileName);
         Inc(FSaveSuccessSerial);
-        UpdateSaveState;
+        RefreshAfterSaveOrRestore(FPage, False);
         PDFModernMessageDlg(Tr('PDF gespeichert: ') + D.FileName, mtInformation, [mbOK], 0);
       except
         on E: Exception do PDFModernMessageDlg(Tr('Speichern fehlgeschlagen: ') + E.Message,
