@@ -12,18 +12,28 @@ procedure ShowPDFEmbeddedAttachments(const PDFFileName: string;
   PDFForm: TForm; AttachmentsButton: TBitBtn);
 
 implementation
-uses System.Types;
+uses System.Types, System.Generics.Collections, System.IOUtils;
 
 type
+  // Ein Eintrag ist entweder eine Dokumentanlage oder eine Dateianlage eines
+  // Seitenkommentars. Keine PDFium-Zeiger über das Schließen des Dokuments halten.
+  TPDFAttachmentEntry = record
+    Name: string;
+    DocIndex, PageIndex, AnnotIndex: Integer;
+  end;
+  TPDFAttachmentEntries = TList<TPDFAttachmentEntry>;
+
   TPDFAttachmentNoticeForm = class(TForm)
   private
     FAttachmentList: TListBox;
     FInfoLabel: TLabel;
     FExtractButton, FRemoveButton: TButton;
     FOpenedPDFs: TStringList;
+    FEntries: TPDFAttachmentEntries;
     FCloseButton: TButton;
     FSourcePDF: string;
     FPDFBrowser: TPDFBrowserForm;
+    procedure AssignEntries(const Entries: TPDFAttachmentEntries);
     procedure UpdateAttachmentState(Sender: TObject);
     procedure DisplaySavedPDF(const AFileName: string);
     procedure NoticeFormClose(Sender: TObject; var Action: TCloseAction);
@@ -37,13 +47,24 @@ type
     procedure RemoveButtonClick(Sender: TObject);
     procedure UpdatePosition(PDFForm: TForm);
   public
-    constructor CreateNotice(AOwner: TComponent; const AttachmentNames: TStrings; PDFForm: TForm; const PDFFileName: string);
+    constructor CreateNotice(AOwner: TComponent; const AttachmentNames: TPDFAttachmentEntries; PDFForm: TForm; const PDFFileName: string);
     destructor Destroy; override;
   end;
 
 
 function FPDF_LoadDocument(FileName, Password: PAnsiChar): Pointer; stdcall; external 'pdfium.dll';
 procedure FPDF_CloseDocument(Doc: Pointer); stdcall; external 'pdfium.dll';
+function FPDF_GetPageCount(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
+function FPDF_LoadPage(Doc: Pointer; PageIndex: Integer): Pointer; stdcall; external 'pdfium.dll';
+procedure FPDF_ClosePage(Page: Pointer); stdcall; external 'pdfium.dll';
+function FPDFPage_GetAnnotCount(Page: Pointer): Integer; stdcall; external 'pdfium.dll';
+function FPDFPage_GetAnnot(Page: Pointer; Index: Integer): Pointer; stdcall; external 'pdfium.dll';
+procedure FPDFPage_CloseAnnot(Annot: Pointer); stdcall; external 'pdfium.dll';
+function FPDFAnnot_GetSubtype(Annot: Pointer): Integer; stdcall; external 'pdfium.dll';
+function FPDFAnnot_GetFileAttachment(Annot: Pointer): Pointer; stdcall; external 'pdfium.dll';
+function FPDFPage_RemoveAnnot(Page: Pointer; Index: Integer): LongBool; stdcall; external 'pdfium.dll';
+function FPDF_GetSignatureCount(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
+function FPDF_GetSecurityHandlerRevision(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
 function FPDFDoc_GetAttachmentCount(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
 function FPDFDoc_GetAttachment(Doc: Pointer; Index: Integer): Pointer; stdcall; external 'pdfium.dll';
 function FPDFAttachment_GetFile(Attachment, Buffer: Pointer; BufferLen: Cardinal;
@@ -76,151 +97,290 @@ begin
   end;
 end;
 
-function PDFiumAttachmentNames(const SourcePDF: string; Names: TStrings): Boolean;
+function AttachmentName(Attachment: Pointer; out Name: string): Boolean;
 var
-  Doc, Attachment: Pointer;
-  PathUTF8: UTF8String;
-  I: Integer;
   Needed: Cardinal;
-  NameBuffer: TBytes;
-  Name: string;
+  Buffer: TBytes;
 begin
   Result := False;
-  Names.Clear;
+  Name := '';
+  if Attachment = nil then Exit;
+  Needed := FPDFAttachment_GetName(Attachment, nil, 0);
+  if (Needed < 2) or (Needed > 65536) or Odd(Needed) then Exit;
+  SetLength(Buffer, Integer(Needed) + 2);
+  if FPDFAttachment_GetName(Attachment, @Buffer[0], Needed) <> Needed then Exit;
+  Name := string(PWideChar(@Buffer[0]));
+  Result := True;
+end;
+
+function SafeAttachmentName(const Entry: TPDFAttachmentEntry): string;
+var I: Integer; Base: string;
+begin
+  Result := ExtractFileName(StringReplace(Entry.Name, '/', '\', [rfReplaceAll]));
+  for I := 1 to Length(Result) do
+    if (Ord(Result[I]) < 32) or CharInSet(Result[I], ['<','>',':','"','/','\','|','?','*']) then
+      Result[I] := '_';
+  Result := Trim(Result);
+  while (Result <> '') and CharInSet(Result[Length(Result)], ['.',' ']) do
+    Delete(Result, Length(Result), 1);
+  if Result = '' then Result := 'Attachment';
+  I := Pos('.', Result);
+  if I > 0 then Base := UpperCase(Trim(Copy(Result, 1, I-1))) else Base := UpperCase(Result);
+  if (Base = 'CON') or (Base = 'PRN') or (Base = 'AUX') or (Base = 'NUL') or
+     (Base = 'CONIN$') or (Base = 'CONOUT$') or
+     ((Length(Base) = 4) and ((Copy(Base, 1, 3) = 'COM') or (Copy(Base, 1, 3) = 'LPT')) and
+       CharInSet(Base[4], ['0'..'9', #$00B9, #$00B2, #$00B3])) then Result := '_' + Result;
+end;
+
+function CollectAttachmentEntries(Doc: Pointer; Entries: TPDFAttachmentEntries): Boolean;
+var
+  Page, Annot, Attachment: Pointer;
+  I, J, Count: Integer;
+  Entry: TPDFAttachmentEntry;
+  Complete: Boolean;
+  procedure Add(AAttachment: Pointer; ADoc, APage, AAnnot: Integer);
+  begin
+    if not AttachmentName(AAttachment, Entry.Name) then
+    begin
+      Complete := False;
+      Exit;
+    end;
+    Entry.DocIndex := ADoc;
+    Entry.PageIndex := APage;
+    Entry.AnnotIndex := AAnnot;
+    Entries.Add(Entry);
+  end;
+begin
+  Entries.Clear;
+  Result := False;
+  if Doc = nil then Exit;
+  Complete := True;
+  Count := FPDFDoc_GetAttachmentCount(Doc);
+  if Count < 0 then Complete := False;
+  for I := 0 to Count - 1 do
+    Add(FPDFDoc_GetAttachment(Doc, I), I, -1, -1);
+  // Dateianlagen der Seiten erst beim Öffnen der Anlagenliste ermitteln.
+  // Das normale Öffnen und Scrollen großer PDFs bleibt unverändert.
+  for I := 0 to FPDF_GetPageCount(Doc) - 1 do
+  begin
+    Page := FPDF_LoadPage(Doc, I);
+    if Page = nil then begin Complete := False; Continue; end;
+    try
+      Count := FPDFPage_GetAnnotCount(Page);
+      if Count < 0 then Complete := False;
+      for J := 0 to Count - 1 do
+      begin
+        Annot := FPDFPage_GetAnnot(Page, J);
+        if Annot = nil then begin Complete := False; Continue; end;
+        try
+          if FPDFAnnot_GetSubtype(Annot) = 17 then // FPDF_ANNOT_FILEATTACHMENT
+          begin
+            Attachment := FPDFAnnot_GetFileAttachment(Annot);
+            Add(Attachment, -1, I, J);
+          end;
+        finally
+          FPDFPage_CloseAnnot(Annot);
+        end;
+      end;
+    finally
+      FPDF_ClosePage(Page);
+    end;
+  end;
+  Result := Complete;
+end;
+
+function PDFiumAttachmentEntries(const SourcePDF: string; Entries: TPDFAttachmentEntries): Boolean;
+var Doc: Pointer; PathUTF8: UTF8String;
+begin
+  Entries.Clear;
   PathUTF8 := UTF8Encode(SourcePDF);
   Doc := FPDF_LoadDocument(PAnsiChar(PathUTF8), nil);
-  if Doc = nil then Exit;
+  if Doc = nil then Exit(False);
   try
-    for I := 0 to FPDFDoc_GetAttachmentCount(Doc) - 1 do
-    begin
-      Attachment := FPDFDoc_GetAttachment(Doc, I);
-      if Attachment = nil then Exit;
-      Needed := FPDFAttachment_GetName(Attachment, nil, 0);
-      if (Needed < 2) or (Needed > 65536) or (Needed mod 2 <> 0) then Exit;
-      SetLength(NameBuffer, Needed);
-      if FPDFAttachment_GetName(Attachment, @NameBuffer[0], Needed) <> Needed then Exit;
-      Name := PWideChar(@NameBuffer[0]);
-      Names.Add(Name);
-    end;
-    Result := True;
+    Result := CollectAttachmentEntries(Doc, Entries);
   finally
     FPDF_CloseDocument(Doc);
   end;
 end;
 
+// Der Kommentar-/Seitenhandle muss gültig bleiben, solange die Anlage gelesen wird.
+function OpenAttachment(Doc: Pointer; const Entry: TPDFAttachmentEntry;
+  out Page, Annot: Pointer): Pointer;
+var Name: string;
+begin
+  Result := nil;
+  Page := nil;
+  Annot := nil;
+  if Entry.PageIndex < 0 then
+  begin
+    if (Entry.DocIndex >= 0) and (Entry.DocIndex < FPDFDoc_GetAttachmentCount(Doc)) then
+      Result := FPDFDoc_GetAttachment(Doc, Entry.DocIndex);
+  end
+  else if Entry.PageIndex < FPDF_GetPageCount(Doc) then
+  begin
+    Page := FPDF_LoadPage(Doc, Entry.PageIndex);
+    if Page <> nil then
+      if (Entry.AnnotIndex >= 0) and (Entry.AnnotIndex < FPDFPage_GetAnnotCount(Page)) then
+      begin
+        Annot := FPDFPage_GetAnnot(Page, Entry.AnnotIndex);
+        if (Annot <> nil) and (FPDFAnnot_GetSubtype(Annot) = 17) then
+          Result := FPDFAnnot_GetFileAttachment(Annot);
+      end;
+  end;
+  if not AttachmentName(Result, Name) or (Name <> Entry.Name) then Result := nil;
+end;
+
+procedure CloseAttachmentHandles(Page, Annot: Pointer);
+begin
+  if Annot <> nil then FPDFPage_CloseAnnot(Annot);
+  if Page <> nil then FPDF_ClosePage(Page);
+end;
+
 function PDFiumChangeAttachments(const SourcePDF, TargetPDF: string;
-  FilesToAdd: TStrings; IndicesToDelete: TList): Boolean;
+  FilesToAdd: TStrings; EntriesToDelete: TPDFAttachmentEntries): Boolean;
 var
-  Doc, Attachment, CheckDoc: Pointer;
-  PathUTF8, CheckUTF8: UTF8String;
-  I, Index, Expected: Integer;
+  Doc, Attachment, Page, Annot: Pointer;
+  PathUTF8: UTF8String;
+  I, Expected: Integer;
   Data: TBytes;
   FS: TFileStream;
   W: TAttachmentWriter;
   Saved: Boolean;
+  Entry: TPDFAttachmentEntry;
+  Entries: TPDFAttachmentEntries;
+  TempFile: string;
 begin
   Result := False;
-  PathUTF8 := UTF8Encode(SourcePDF);
-  Doc := FPDF_LoadDocument(PAnsiChar(PathUTF8), nil);
-  if Doc = nil then Exit;
+  if SameText(ExpandFileName(SourcePDF), ExpandFileName(TargetPDF)) then Exit;
+  TempFile := TargetPDF + '.' + TGUID.NewGuid.ToString + '.tmp';
+  Entries := TPDFAttachmentEntries.Create;
   try
-    Expected := FPDFDoc_GetAttachmentCount(Doc);
-    if IndicesToDelete <> nil then
-      for I := IndicesToDelete.Count - 1 downto 0 do
-      begin
-        Index := NativeInt(IndicesToDelete[I]);
-        if (Index < 0) or (Index >= FPDFDoc_GetAttachmentCount(Doc)) or
-           not FPDFDoc_DeleteAttachment(Doc, Index) then Exit;
-        Dec(Expected);
-      end;
-    if FilesToAdd <> nil then
-      for I := 0 to FilesToAdd.Count - 1 do
-      begin
-        FS := TFileStream.Create(FilesToAdd[I], fmOpenRead or fmShareDenyWrite);
-        try
-          if FS.Size > High(Integer) then Exit;
-          SetLength(Data, Integer(FS.Size));
-          if Length(Data) > 0 then FS.ReadBuffer(Data[0], Length(Data));
-        finally
-          FS.Free;
-        end;
-        Attachment := FPDFDoc_AddAttachment(Doc, PWideChar(ExtractFileName(FilesToAdd[I])));
-        if Attachment = nil then Exit;
-        if Length(Data) > 0 then
-          Saved := FPDFAttachment_SetFile(Attachment, Doc, @Data[0], Cardinal(Length(Data)))
-        else
-          Saved := FPDFAttachment_SetFile(Attachment, Doc, nil, 0);
-        if not Saved then Exit;
-        Inc(Expected);
-      end;
-    FillChar(W, SizeOf(W), 0);
-    W.Version := 1;
-    W.WriteBlock := AttachmentWriteBlock;
-    W.Stream := TFileStream.Create(TargetPDF, fmCreate);
     try
-      Saved := FPDF_SaveAsCopy(Doc, @W, 0) <> 0;
+    PathUTF8 := UTF8Encode(SourcePDF);
+    Doc := FPDF_LoadDocument(PAnsiChar(PathUTF8), nil);
+    if Doc = nil then Exit;
+    try
+      // Änderungen an signierten oder verschlüsselten Dokumenten nicht erzwingen.
+      if (FPDF_GetSignatureCount(Doc) <> 0) or (FPDF_GetSecurityHandlerRevision(Doc) >= 0) then Exit;
+      if not CollectAttachmentEntries(Doc, Entries) then Exit;
+      Expected := Entries.Count;
+      if EntriesToDelete <> nil then
+        // Die Liste ist in Dokument-/Seiten-/Kommentarindex-Reihenfolge aufgebaut.
+        // Rückwärts löschen, damit sich die noch benötigten Indizes nicht verschieben.
+        for I := EntriesToDelete.Count - 1 downto 0 do
+        begin
+          Entry := EntriesToDelete[I];
+          Page := nil; Annot := nil;
+          try
+            Attachment := OpenAttachment(Doc, Entry, Page, Annot);
+            if Attachment = nil then Exit;
+            if Entry.PageIndex < 0 then
+            begin
+              if not FPDFDoc_DeleteAttachment(Doc, Entry.DocIndex) then Exit;
+            end
+            else
+            begin
+              FPDFPage_CloseAnnot(Annot); Annot := nil;
+              if not FPDFPage_RemoveAnnot(Page, Entry.AnnotIndex) then Exit;
+            end;
+            Dec(Expected);
+          finally
+            CloseAttachmentHandles(Page, Annot);
+          end;
+        end;
+      if FilesToAdd <> nil then
+        for I := 0 to FilesToAdd.Count - 1 do
+        begin
+          FS := TFileStream.Create(FilesToAdd[I], fmOpenRead or fmShareDenyWrite);
+          try
+            if FS.Size > High(Integer) then Exit;
+            SetLength(Data, Integer(FS.Size));
+            if Length(Data) > 0 then FS.ReadBuffer(Data[0], Length(Data));
+          finally
+            FS.Free;
+          end;
+          Attachment := FPDFDoc_AddAttachment(Doc, PWideChar(ExtractFileName(FilesToAdd[I])));
+          if Attachment = nil then Exit;
+          if Length(Data) > 0 then
+            Saved := FPDFAttachment_SetFile(Attachment, Doc, @Data[0], Cardinal(Length(Data)))
+          else
+            Saved := FPDFAttachment_SetFile(Attachment, Doc, nil, 0);
+          if not Saved then Exit;
+          Inc(Expected);
+        end;
+      FillChar(W, SizeOf(W), 0);
+      W.Version := 1;
+      W.WriteBlock := AttachmentWriteBlock;
+      W.Stream := TFileStream.Create(TempFile, fmCreate);
+      try
+        Saved := FPDF_SaveAsCopy(Doc, @W, 0) <> 0;
+      finally
+        W.Stream.Free;
+      end;
+      if not Saved then Exit;
     finally
-      W.Stream.Free;
+      FPDF_CloseDocument(Doc);
     end;
-    if not Saved then Exit;
+    if not PDFiumAttachmentEntries(TempFile, Entries) or (Entries.Count <> Expected) then Exit;
+    Result := MoveFileEx(PChar(TempFile), PChar(TargetPDF), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+    except
+      Result := False;
+    end;
   finally
-    FPDF_CloseDocument(Doc);
+    Entries.Free;
+    if FileExists(TempFile) then System.SysUtils.DeleteFile(TempFile);
   end;
-  CheckUTF8 := UTF8Encode(TargetPDF);
-  CheckDoc := FPDF_LoadDocument(PAnsiChar(CheckUTF8), nil);
-  if CheckDoc = nil then Exit;
-  try
-    Result := FPDFDoc_GetAttachmentCount(CheckDoc) = Expected;
-  finally
-    FPDF_CloseDocument(CheckDoc);
-  end;
-  if not Result then Winapi.Windows.DeleteFile(PChar(TargetPDF));
 end;
 
-
-function PDFiumExtractAttachment(const SourcePDF: string; Index: Integer;
+function PDFiumExtractAttachment(const SourcePDF: string; const Entry: TPDFAttachmentEntry;
   const TargetFile: string): Boolean;
 var
-  Doc, Attachment: Pointer;
+  Doc, Attachment, Page, Annot: Pointer;
   Utf8Name: UTF8String;
   Needed, Written: Cardinal;
   Data: TBytes;
   Stream: TFileStream;
+  TempFile: string;
 begin
   Result := False;
-  if (Index < 0) or not FileExists(SourcePDF) then Exit;
+  if not FileExists(SourcePDF) or SameText(ExpandFileName(SourcePDF), ExpandFileName(TargetFile)) then Exit;
   Utf8Name := UTF8Encode(SourcePDF);
   Doc := FPDF_LoadDocument(PAnsiChar(Utf8Name), nil);
   if Doc = nil then Exit;
+  TempFile := TargetFile + '.' + TGUID.NewGuid.ToString + '.tmp';
+  Page := nil; Annot := nil;
   try
-    if Index >= FPDFDoc_GetAttachmentCount(Doc) then Exit;
-    Attachment := FPDFDoc_GetAttachment(Doc, Index);
-    if Attachment = nil then Exit;
-    Needed := 0;
-    if not FPDFAttachment_GetFile(Attachment, nil, 0, Needed) then Exit;
-    if Needed > 512 * 1024 * 1024 then Exit;
-    SetLength(Data, Integer(Needed));
-    Written := 0;
-    if (Needed > 0) and
-       (not FPDFAttachment_GetFile(Attachment, @Data[0], Needed, Written) or
-        (Written <> Needed)) then Exit;
-    Stream := TFileStream.Create(TargetFile, fmCreate);
     try
-      if Needed > 0 then Stream.WriteBuffer(Data[0], Needed);
-      Result := True;
-    finally
-      Stream.Free;
+      Attachment := OpenAttachment(Doc, Entry, Page, Annot);
+      if Attachment = nil then Exit;
+      Needed := 0;
+      if not FPDFAttachment_GetFile(Attachment, nil, 0, Needed) then Exit;
+      if Needed > 512 * 1024 * 1024 then Exit;
+      SetLength(Data, Integer(Needed));
+      Written := 0;
+      if (Needed > 0) and
+         (not FPDFAttachment_GetFile(Attachment, @Data[0], Needed, Written) or
+          (Written <> Needed)) then Exit;
+      Stream := TFileStream.Create(TempFile, fmCreate);
+      try
+        if Needed > 0 then Stream.WriteBuffer(Data[0], Needed);
+      finally
+        Stream.Free;
+      end;
+      Result := MoveFileEx(PChar(TempFile), PChar(TargetFile), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+    except
+      Result := False;
     end;
   finally
+    CloseAttachmentHandles(Page, Annot);
     FPDF_CloseDocument(Doc);
+    if FileExists(TempFile) then System.SysUtils.DeleteFile(TempFile);
   end;
 end;
 
-
-
 constructor TPDFAttachmentNoticeForm.CreateNotice(
   AOwner: TComponent;
-  const AttachmentNames: TStrings;
+  const AttachmentNames: TPDFAttachmentEntries;
   PDFForm: TForm;
   const PDFFileName: string);
 var
@@ -337,9 +497,8 @@ begin
   FAttachmentList.OnDblClick := AttachmentDoubleClick;
   FAttachmentList.OnClick := UpdateAttachmentState;
   FOpenedPDFs := TStringList.Create;
-
-  if AttachmentNames <> nil then
-    FAttachmentList.Items.Assign(AttachmentNames);
+  FEntries := TPDFAttachmentEntries.Create;
+  AssignEntries(AttachmentNames);
 
   // Ausrichtung ausführen und anschließend Kopf- und Fußbereich
   // ausdrücklich vor die alClient-Liste legen. Dadurch können die
@@ -405,6 +564,26 @@ begin
 
 end;
 
+procedure TPDFAttachmentNoticeForm.AssignEntries(const Entries: TPDFAttachmentEntries);
+var Entry: TPDFAttachmentEntry;
+begin
+  // Nach Änderungen keine früher geöffneten PDF-Anlagen einem anderen Listenindex zuordnen.
+  FOpenedPDFs.Clear;
+  FEntries.Clear;
+  FAttachmentList.Items.BeginUpdate;
+  try
+    FAttachmentList.Items.Clear;
+    if Entries <> nil then
+      for Entry in Entries do
+      begin
+        FEntries.Add(Entry);
+        FAttachmentList.Items.Add(Entry.Name);
+      end;
+  finally
+    FAttachmentList.Items.EndUpdate;
+  end;
+end;
+
 procedure TPDFAttachmentNoticeForm.UpdateAttachmentState(Sender: TObject);
 begin
   if not Assigned(FAttachmentList) then Exit;
@@ -420,14 +599,12 @@ end;
 procedure TPDFAttachmentNoticeForm.DisplaySavedPDF(const AFileName: string);
 var
   Tab: TTabSheet;
-  Names: TStringList;
+  Names: TPDFAttachmentEntries;
 begin
-  Names := TStringList.Create;
+  Names := TPDFAttachmentEntries.Create;
   try
-    if PDFiumAttachmentNames(AFileName, Names) then
-      FAttachmentList.Items.Assign(Names)
-    else
-      FAttachmentList.Items.Clear;
+    PDFiumAttachmentEntries(AFileName, Names);
+    AssignEntries(Names);
   finally
     Names.Free;
   end;
@@ -446,6 +623,7 @@ end;
 destructor TPDFAttachmentNoticeForm.Destroy;
 begin
   FOpenedPDFs.Free;
+  FEntries.Free;
   inherited;
 end;
 
@@ -501,7 +679,8 @@ var
 begin
   Index := FAttachmentList.ItemIndex;
   if (Index < 0) or (FSourcePDF = '') or not FileExists(FSourcePDF) then Exit;
-  Name := ExtractFileName(FAttachmentList.Items[Index]);
+  if Index >= FEntries.Count then Exit;
+  Name := SafeAttachmentName(FEntries[Index]);
   Ext := LowerCase(ExtractFileExt(Name));
   Viewer := PDFTabsWindow;
 
@@ -559,7 +738,7 @@ begin
   // Die Endung beibehalten, damit Windows die passende Anwendung findet.
   TargetFile := TempBase + Ext;
   if Ext = '' then TargetFile := TempBase + '.bin';
-  if (not PDFiumExtractAttachment(FSourcePDF, Index, TargetFile)) or
+  if (not PDFiumExtractAttachment(FSourcePDF, FEntries[Index], TargetFile)) or
      not FileExists(TargetFile) then
   begin
     DeleteFile(TargetFile);
@@ -628,7 +807,7 @@ begin
       SaveDialog.Title := Tr('PDF-Anlage extrahieren');
       for I := 0 to FAttachmentList.Items.Count - 1 do
         if FAttachmentList.Selected[I] then
-          SaveDialog.FileName := ExtractFileName(FAttachmentList.Items[I]);
+          SaveDialog.FileName := SafeAttachmentName(FEntries[I]);
       SaveDialog.Filter := Tr('Alle Dateien (*.*)|*.*');
       SaveDialog.Options := SaveDialog.Options + [ofPathMustExist, ofOverwritePrompt, ofEnableSizing];
       if not SaveDialog.Execute then Exit;
@@ -658,7 +837,7 @@ begin
       TargetFile := Destination
     else
     begin
-      BaseName := ExtractFileName(FAttachmentList.Items[I]);
+      BaseName := SafeAttachmentName(FEntries[I]);
       if BaseName = '' then BaseName := 'Anlage_' + IntToStr(I + 1);
       TargetFile := IncludeTrailingPathDelimiter(Destination) + BaseName;
       if FileExists(TargetFile) then
@@ -668,7 +847,7 @@ begin
           Continue;
       end;
     end;
-    if PDFiumExtractAttachment(FSourcePDF, I, TargetFile) then
+    if PDFiumExtractAttachment(FSourcePDF, FEntries[I], TargetFile) then
     begin
       Inc(CountDone);
 
@@ -686,7 +865,6 @@ var
   OpenDialog: TOpenDialog;
   SaveDialog: TSaveDialog;
   NewPDF: string;
-  I: Integer;
   SelectedFiles: TStringList;
 begin
   if (FSourcePDF = '') or not FileExists(FSourcePDF) then
@@ -744,8 +922,6 @@ begin
     end;
 
     FSourcePDF := NewPDF;
-    for I := 0 to SelectedFiles.Count - 1 do
-      FAttachmentList.Items.Add(ExtractFileName(SelectedFiles[I]));
     DisplaySavedPDF(NewPDF);
     PDFModernMessageDlg(IntToStr(SelectedFiles.Count) + Tr(' Anlage(n) wurden hinzugefügt:') +
       sLineBreak + sLineBreak + ExtractFilePath(NewPDF) + ExtractFileName(NewPDF), mtInformation, [mbOK], 0);
@@ -778,7 +954,7 @@ end;
 procedure TPDFAttachmentNoticeForm.RemoveButtonClick(Sender: TObject);
 var
   NewPDF: string;
-  DeleteIndices: TList;
+  DeleteIndices: TPDFAttachmentEntries;
   SaveDialog: TSaveDialog;
   I, CountSelected: Integer;
 begin
@@ -820,10 +996,10 @@ begin
     Exit;
   end;
 
-  DeleteIndices := TList.Create;
+  DeleteIndices := TPDFAttachmentEntries.Create;
   try
     for I := 0 to FAttachmentList.Items.Count - 1 do
-      if FAttachmentList.Selected[I] then DeleteIndices.Add(Pointer(NativeInt(I)));
+      if FAttachmentList.Selected[I] then DeleteIndices.Add(FEntries[I]);
     if not PDFiumChangeAttachments(FSourcePDF, NewPDF, nil, DeleteIndices) then
     begin
       PDFModernMessageDlg(Tr('Anlagen konnten nicht entfernt werden.'),
@@ -835,15 +1011,13 @@ begin
   end;
 
   FSourcePDF := NewPDF;
-  for I := FAttachmentList.Items.Count - 1 downto 0 do
-    if FAttachmentList.Selected[I] then FAttachmentList.Items.Delete(I);
   DisplaySavedPDF(NewPDF);
   PDFModernMessageDlg(Tr('PDF mit entfernten Anlagen gespeichert:') +
     sLineBreak + sLineBreak + ExtractFilePath(NewPDF) + ExtractFileName(NewPDF), mtInformation, [mbOK], 0);
 end;
 
 procedure ShowPDFEmbeddedAttachmentsPrepared(const PDFFileName: string;
-  PDFForm: TForm; AttachmentsButton: TBitBtn; PreparedNames: TStrings); forward;
+  PDFForm: TForm; AttachmentsButton: TBitBtn; PreparedNames: TPDFAttachmentEntries); forward;
 
 procedure InitPDFTabAttachments(const AFileName: string; APDF: TPDFBrowserForm);
 var
@@ -860,11 +1034,11 @@ begin
   TThread.CreateAnonymousThread(
     procedure
     var
-      Names: TStringList;
+      Names: TPDFAttachmentEntries;
     begin
-      Names := TStringList.Create;
+      Names := TPDFAttachmentEntries.Create;
       try
-        PDFiumAttachmentNames(FileNameCopy, Names);
+        PDFiumAttachmentEntries(FileNameCopy, Names);
       except
         Names.Clear;
       end;
@@ -908,25 +1082,42 @@ procedure ShowPDFEmbeddedAttachmentsPrepared(
   const PDFFileName: string;
   PDFForm: TForm;
   AttachmentsButton: TBitBtn;
-  PreparedNames: TStrings);
+  PreparedNames: TPDFAttachmentEntries);
 var
-  AttachmentNames: TStringList;
+  AttachmentNames: TPDFAttachmentEntries;
   NoticeForm: TPDFAttachmentNoticeForm;
   SavedLeft, SavedTop: Integer;
   OldExStyle: Longint;
+  OldCursor: TCursor;
+  Complete: Boolean;
 begin
   // Nur bei einer existierenden PDF fortfahren.
   if (ExtractFileExt(PDFFileName).ToLower <> '.pdf') or
      not FileExists(PDFFileName) then
     Exit;
 
-  AttachmentNames := TStringList.Create;
+  AttachmentNames := TPDFAttachmentEntries.Create;
   NoticeForm := nil;
   try
     if PreparedNames <> nil then
-      AttachmentNames.Assign(PreparedNames)
+      AttachmentNames.AddRange(PreparedNames.ToArray)
     else
-      PDFiumAttachmentNames(PDFFileName, AttachmentNames);
+    begin
+      OldCursor := Screen.Cursor;
+      Screen.Cursor := crHourGlass;
+      try
+        Complete := PDFiumAttachmentEntries(PDFFileName, AttachmentNames);
+      finally
+        Screen.Cursor := OldCursor;
+      end;
+      if not Complete then
+      begin
+        if SameText(PDFLanguage, 'en') then
+          PDFModernMessageDlg('Some PDF attachments could not be read.', mtWarning, [mbOK], 0)
+        else
+          PDFModernMessageDlg('Einige PDF-Anlagen konnten nicht gelesen werden.', mtWarning, [mbOK], 0);
+      end;
+    end;
 
     // PDFium-Ergebnis nach Abschluss der asynchronen Anlagenerkennung
     // an den PDF-Tab melden. Nur hier steht die tatsaechliche Liste fest.

@@ -13,7 +13,8 @@ function EditPDFMetadata(AOwner: TComponent; const SourceFile: string;
 implementation
 
 uses System.IOUtils, System.RegularExpressions, Vcl.StdCtrls, Vcl.Controls,
-  Vcl.Dialogs, Vcl.Graphics, Winapi.Windows, Math, System.ZLib;
+  Vcl.Dialogs, Vcl.Graphics, Winapi.Windows, System.JSON, System.NetEncoding,
+  System.Variants, System.Win.ComObj, Winapi.ActiveX;
 
 // Verwendet die mitgelieferte PDFium-Bibliothek.
 function MetaFPDF_LoadDocument(FileName, Password: PAnsiChar): Pointer; stdcall;
@@ -25,6 +26,12 @@ function MetaFPDF_GetPageCount(Doc: Pointer): Integer; stdcall;
 function MetaFPDF_GetMetaText(Doc: Pointer; Tag: PAnsiChar; Buffer: Pointer;
   BufLen: Cardinal): Cardinal; stdcall;
   external 'pdfium.dll' name 'FPDF_GetMetaText';
+function MetaFPDF_GetSecurityHandlerRevision(Doc: Pointer): Integer; stdcall;
+  external 'pdfium.dll' name 'FPDF_GetSecurityHandlerRevision';
+function MetaFPDF_GetSignatureCount(Doc: Pointer): Integer; stdcall;
+  external 'pdfium.dll' name 'FPDF_GetSignatureCount';
+function MetaFPDFDoc_GetAttachmentCount(Doc: Pointer): Integer; stdcall;
+  external 'pdfium.dll' name 'FPDFDoc_GetAttachmentCount';
 
 function ReadPDFiumMeta(Doc: Pointer; const Key: AnsiString): string;
 var
@@ -64,6 +71,8 @@ begin
     try
       if MetaFPDF_GetPageCount(OriginalDoc) <> MetaFPDF_GetPageCount(NewDoc) then
         raise Exception.Create('PDFium page count differs after metadata update.');
+      if MetaFPDFDoc_GetAttachmentCount(OriginalDoc) <> MetaFPDFDoc_GetAttachmentCount(NewDoc) then
+        raise Exception.Create('PDFium attachment count differs after metadata update.');
       for I := 0 to 4 do
         if ReadPDFiumMeta(NewDoc, Keys[I]) <> Expected[I] then
           raise Exception.Create('PDFium metadata verification failed: ' + string(Keys[I]));
@@ -75,364 +84,485 @@ begin
   end;
 end;
 
-function Enc(const S: string): string;
-var I: Integer;
+const
+  RDFNS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+  DCNS = 'http://purl.org/dc/elements/1.1/';
+  PDFNS = 'http://ns.adobe.com/pdf/1.3/';
+  XMPNS = 'http://ns.adobe.com/xap/1.0/';
+
+function HasXMLNode(const Node: OleVariant): Boolean;
 begin
-  // PDF-Unicode-Text, UTF-16BE mit BOM, hexadezimal kodiert.
-  Result := '<FEFF';
-  for I := 1 to Length(S) do
-    Result := Result + IntToHex(Ord(S[I]), 4);
-  Result := Result + '>';
+  Result := not VarIsEmpty(Node) and not VarIsNull(Node);
+  if Result and (VarType(Node) = varDispatch) then
+    Result := TVarData(Node).VDispatch <> nil;
 end;
 
-function MatchValue(const S, Pattern: string): string;
-var M: TMatch;
+// Namespace-bewusste XML-Verarbeitung, auch bei mehreren rdf:Description,
+// abweichenden Präfixen, Attributen, leeren Elementen und Sprachalternativen.
+function UpdateXMP(const XMLFile: string; const Values: TPDFMetadataValues): TBytes;
+var
+  Doc, Descriptions, FirstDesc: OleVariant;
+  XML: string;
+  HR: HResult;
+  procedure SetField(const Tag, NS, Value, ContainerTag: string);
+  var
+    Desc, Attr, Node, Container, Item, NewAttr, Child: OleVariant;
+    I: Integer;
+    Found: Boolean;
+    procedure UpdateNode;
+    begin
+      if ContainerTag = '' then
+      begin
+        Child := Node.selectSingleNode('rdf:value');
+        if HasXMLNode(Child) then Child.text := Value
+        else
+        begin
+          Child := Node.selectSingleNode('*|@rdf:resource');
+          if HasXMLNode(Child) then
+            raise Exception.Create('Unsupported structured XMP property: ' + Tag);
+          Node.text := Value;
+        end;
+        Exit;
+      end;
+      Container := Node.selectSingleNode('rdf:Alt|rdf:Seq|rdf:Bag');
+      if not HasXMLNode(Container) then
+      begin
+        Child := Node.selectSingleNode('*|@rdf:resource');
+        if HasXMLNode(Child) then
+          raise Exception.Create('Unsupported structured XMP property: ' + Tag);
+        Node.text := '';
+        Container := Doc.createNode(1, ContainerTag, RDFNS);
+        Node.appendChild(Container);
+      end;
+      if string(Container.baseName) = 'Alt' then
+        Item := Container.selectSingleNode('rdf:li[@xml:lang="x-default"]')
+      else
+        Item := Container.selectSingleNode('rdf:li[1]');
+      if not HasXMLNode(Item) then
+      begin
+        Item := Doc.createNode(1, 'rdf:li', RDFNS);
+        if string(Container.baseName) = 'Alt' then
+        begin
+          NewAttr := Doc.createNode(2, 'xml:lang', 'http://www.w3.org/XML/1998/namespace');
+          NewAttr.nodeValue := 'x-default';
+          Item.attributes.setNamedItem(NewAttr);
+          Child := Container.selectSingleNode('rdf:li[1]');
+          if HasXMLNode(Child) then Container.insertBefore(Item, Child)
+          else Container.appendChild(Item);
+        end
+        else Container.appendChild(Item);
+      end;
+      Child := Item.selectSingleNode('rdf:value');
+      if HasXMLNode(Child) then Child.text := Value
+      else
+      begin
+        Child := Item.selectSingleNode('*|@rdf:resource');
+        if HasXMLNode(Child) then
+          raise Exception.Create('Unsupported structured XMP list item: ' + Tag);
+        Item.text := Value;
+      end;
+    end;
+  begin
+    Found := False;
+    for I := 0 to Integer(Descriptions.length) - 1 do
+    begin
+      Desc := Descriptions.item(I);
+      Attr := Desc.selectSingleNode('@' + Tag);
+      Node := Desc.selectSingleNode(Tag);
+      if HasXMLNode(Attr) then
+      begin
+        Found := True;
+        if ContainerTag = '' then Attr.nodeValue := Value
+        else
+        begin
+          Desc.removeAttributeNode(Attr);
+          if not HasXMLNode(Node) then
+          begin
+            Node := Doc.createNode(1, Tag, NS);
+            Desc.appendChild(Node);
+          end;
+        end;
+      end;
+      if HasXMLNode(Node) then
+      begin
+        Found := True;
+        UpdateNode;
+      end;
+    end;
+    if not Found and (Value <> '') then
+    begin
+      Node := Doc.createNode(1, Tag, NS);
+      FirstDesc.appendChild(Node);
+      UpdateNode;
+    end;
+  end;
 begin
-  M := TRegEx.Match(S, Pattern, [roSingleLine]);
-  if not M.Success then raise Exception.Create('Unsupported PDF structure: ' + Pattern);
-  Result := M.Groups[1].Value;
+  HR := OleInitialize(nil);
+  if HR < 0 then raise Exception.Create('XMP XML initialization failed.');
+  try
+    Doc := CreateOleObject('Msxml2.DOMDocument.6.0');
+    Doc.async := False;
+    Doc.validateOnParse := False;
+    Doc.resolveExternals := False;
+    Doc.preserveWhiteSpace := True;
+    Doc.setProperty('ProhibitDTD', True);
+    Doc.setProperty('SelectionLanguage', 'XPath');
+    Doc.setProperty('SelectionNamespaces',
+      'xmlns:rdf="' + RDFNS + '" xmlns:dc="' + DCNS +
+      '" xmlns:pdf="' + PDFNS + '" xmlns:xmp="' + XMPNS + '"');
+    if not Boolean(Doc.load(XMLFile)) then
+      raise Exception.Create('Invalid XMP XML packet.');
+    Descriptions := Doc.selectNodes('//rdf:RDF/rdf:Description[not(@rdf:about) or @rdf:about=""]');
+    if Integer(Descriptions.length) = 0 then
+      raise Exception.Create('Unsupported XMP document subject.');
+    FirstDesc := Descriptions.item(0);
+    SetField('dc:title', DCNS, Values[0], 'rdf:Alt');
+    SetField('dc:creator', DCNS, Values[1], 'rdf:Seq');
+    SetField('dc:description', DCNS, Values[2], 'rdf:Alt');
+    SetField('pdf:Keywords', PDFNS, Values[3], '');
+    SetField('xmp:CreatorTool', XMPNS, Values[4], '');
+    XML := string(Doc.xml);
+    // Die Ausgabe wird UTF-8. Eine alte XML-Kodierungsdeklaration darf nicht bleiben.
+    XML := TRegEx.Replace(XML, '^\s*<\?xml\s+.*?\?>', '', [roSingleLine]);
+    Result := TEncoding.UTF8.GetBytes(XML);
+  finally
+    FirstDesc := Unassigned;
+    Descriptions := Unassigned;
+    Doc := Unassigned;
+    OleUninitialize;
+  end;
+end;
+
+// QPDF gehört bereits zum Viewer (AES-Verschlüsselung). Selektive JSON-v2-
+// Abfragen lesen ausschließlich Trailer, Katalog, Info und XMP-Stream.
+// QPDF löst indirekte Längen, Objektstreams, XRef-Streams und Filter auf.
+// QPDF-Aufruf ohne Shell und ohne stdin-Argumentdatei. Anders als bei der
+// Verschlüsselung werden hier keine Passwörter übergeben.
+procedure RunMetadataQPDF(const Exe, Args, LogFile, Step: string);
+const
+  MaxDiagnosticBytes = 8192;
+var
+  SA: TSecurityAttributes;
+  SI: TStartupInfo;
+  PI: TProcessInformation;
+  InputHandle, LogHandle: THandle;
+  Cmd, Arg, Diagnostic, CurrentDir: string;
+  Lines: TStringList;
+  Code: DWORD;
+  FS: TFileStream;
+  Bytes: TBytes;
+begin
+  Cmd := '"' + Exe + '"';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Args;
+    for Arg in Lines do
+    begin
+      if Arg = '' then Continue;
+      // Dateipfade unter Windows können keine Anführungszeichen enthalten.
+      // Alle hier übergebenen Pfade sind Dateinamen, keine Verzeichnisse.
+      if Pos('"', Arg) > 0 then raise Exception.Create('Invalid QPDF argument.');
+      Cmd := Cmd + ' "' + Arg + '"';
+    end;
+  finally Lines.Free; end;
+  CurrentDir := ExtractFilePath(Exe);
+  UniqueString(Cmd);
+  ZeroMemory(@SA, SizeOf(SA)); SA.nLength := SizeOf(SA); SA.bInheritHandle := True;
+  InputHandle := CreateFile('NUL', GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE,
+    @SA, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if InputHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  try
+    LogHandle := CreateFile(PChar(LogFile), GENERIC_WRITE, FILE_SHARE_READ,
+      @SA, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if LogHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      ZeroMemory(@SI, SizeOf(SI)); SI.cb := SizeOf(SI);
+      SI.dwFlags := STARTF_USESTDHANDLES;
+      SI.hStdInput := InputHandle; SI.hStdOutput := LogHandle; SI.hStdError := LogHandle;
+      if not CreateProcess(PChar(Exe), PChar(Cmd), nil, nil, True,
+        CREATE_NO_WINDOW, nil, PChar(CurrentDir), SI, PI) then RaiseLastOSError;
+      try
+        if WaitForSingleObject(PI.hProcess, INFINITE) <> WAIT_OBJECT_0 then RaiseLastOSError;
+        if not GetExitCodeProcess(PI.hProcess, Code) then RaiseLastOSError;
+      finally
+        CloseHandle(PI.hThread); CloseHandle(PI.hProcess);
+      end;
+    finally CloseHandle(LogHandle); end;
+  finally CloseHandle(InputHandle); end;
+
+  if Code <> 0 then
+  begin
+    Diagnostic := '';
+    FS := TFileStream.Create(LogFile, fmOpenRead or fmShareDenyWrite);
+    try
+      // Begrenzte Fehlerausgabe (auch bei sehr großen oder beschädigten PDFs).
+      if FS.Size > MaxDiagnosticBytes then FS.Position := FS.Size - MaxDiagnosticBytes;
+      SetLength(Bytes, Integer(FS.Size - FS.Position));
+      if Length(Bytes) <> 0 then
+      begin
+        FS.ReadBuffer(Bytes[0], Length(Bytes));
+        Diagnostic := Trim(TEncoding.UTF8.GetString(Bytes));
+      end;
+    finally FS.Free; end;
+    if Length(Diagnostic) > 1800 then
+      Diagnostic := Copy(Diagnostic, Length(Diagnostic)-1799, 1800);
+    raise Exception.Create('QPDF metadata command failed: ' + Step + ' (' + IntToStr(Code) +
+      ')' + sLineBreak + Diagnostic);
+  end;
+end;
+
+function RequireJSONObject(Value: TJSONValue): TJSONObject;
+begin
+  if not (Value is TJSONObject) then
+    raise Exception.Create('Invalid QPDF metadata JSON structure.');
+  Result := TJSONObject(Value);
+end;
+
+function JSONObjectMember(Obj: TJSONObject; const Key: string): TJSONObject;
+begin
+  Result := RequireJSONObject(Obj.GetValue(Key));
+end;
+
+function JSONText(Obj: TJSONObject; const Key: string): string;
+var V: TJSONValue;
+begin
+  V := Obj.GetValue(Key);
+  if not (V is TJSONString) then
+    raise Exception.Create('Invalid QPDF metadata JSON value: ' + Key);
+  Result := V.Value;
+end;
+
+function JSONReference(Obj: TJSONObject; const Key: string; Optional: Boolean): string;
+var V: TJSONValue;
+begin
+  V := Obj.GetValue(Key);
+  if Optional and ((V = nil) or (V is TJSONNull)) then Exit('');
+  Result := JSONText(Obj, Key);
+  if not TRegEx.IsMatch(Result, '^\d+ \d+ R$') then
+    raise Exception.Create('Invalid QPDF metadata object reference: ' + Key);
+end;
+
+function ObjectOption(const Ref: string): string;
+begin
+  Result := '--json-object=' + StringReplace(Copy(Ref, 1, Length(Ref)-2), ' ', ',', [rfReplaceAll]);
+end;
+
+procedure SetJSONText(Obj: TJSONObject; const Key, Value: string);
+begin
+  Obj.RemovePair(Key).Free;
+  Obj.AddPair(Key, Value);
+end;
+
+function ReadMetadataJSON(const FileName: string): TJSONObject;
+var FS: TFileStream; Bytes: TBytes; V: TJSONValue;
+begin
+  FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    if (FS.Size <= 0) or (FS.Size > 32*1024*1024) then
+      raise Exception.Create('Invalid or oversized QPDF metadata JSON.');
+    SetLength(Bytes, Integer(FS.Size));
+    FS.ReadBuffer(Bytes[0], Length(Bytes));
+  finally FS.Free; end;
+  V := TJSONObject.ParseJSONValue(TEncoding.UTF8.GetString(Bytes));
+  if not (V is TJSONObject) then
+  begin
+    V.Free;
+    raise Exception.Create('Invalid QPDF metadata JSON.');
+  end;
+  Result := TJSONObject(V);
+end;
+
+function JSONObjects(Root: TJSONObject; Index: Integer): TJSONObject;
+var V: TJSONValue; A: TJSONArray;
+begin
+  V := Root.GetValue('qpdf');
+  if not (V is TJSONArray) then raise Exception.Create('Invalid QPDF metadata JSON.');
+  A := TJSONArray(V);
+  if A.Count <> 2 then raise Exception.Create('Invalid QPDF metadata JSON.');
+  Result := RequireJSONObject(A.Items[Index]);
+end;
+
+procedure CheckSourcePDF(const FileName: string);
+var Doc: Pointer; Name: UTF8String;
+begin
+  Name := UTF8String(FileName);
+  Doc := MetaFPDF_LoadDocument(PAnsiChar(Name), nil);
+  if Doc = nil then raise Exception.Create('PDFium cannot open the original PDF.');
+  try
+    if MetaFPDF_GetSecurityHandlerRevision(Doc) >= 0 then
+      raise Exception.Create('Encrypted PDFs are not supported.');
+    if MetaFPDF_GetSignatureCount(Doc) <> 0 then
+      raise Exception.Create('Digitally signed PDFs are not supported.');
+  finally MetaFPDF_CloseDocument(Doc); end;
 end;
 
 procedure AppendMetadata(const SourceFile, DestFile: string; const Values: TPDFMetadataValues);
-const Keys: array[0..4] of string = ('Title','Author','Subject','Keywords','Creator');
-var Src, Dst: TFileStream; Tail: TBytes; S, Trailer, Root, IDPart: string;
-    Prev, Size, NewObj, PosObj, PosXref: Int64; I, ReadSize, Got: Integer;
-    Scan: TBytes; ChunkText, Carry: string;
-    TempFile, XRefHeader: string;
-    IsXRefStream: Boolean;
-    MetaObj, MetaPos, XmpLength: Int64; XmpSource, XmpUpdated: string;
-    XmpBytes: TBytes; M: TMatch; ObjHead: string;
-    EncodedXmp: TBytes; DecodedXmp: TMemoryStream;
-    ZStream: TDecompressionStream; EncodedStream: TBytesStream;
-    IsFlate: Boolean;
-  function EscapeXML(const Value: string): string;
+const
+  Keys: array[0..4] of string = ('/Title','/Author','/Subject','/Keywords','/Creator');
+var
+  Src: TFileStream;
+  Exe, WorkDir, JSONFile, UpdateFile, XMLFile, TempFile, LogFile: string;
+  RootRef, InfoRef, MetaRef, Options: string;
+  TrailerJSON, ObjectsJSON, XMPJSON, UpdateJSON: TJSONObject;
+  Trailer, Info, Catalog, Header, UpdatedObjects, InfoObject, MetaObject, Stream, Dict: TJSONObject;
+  Arr: TJSONArray;
+  XMPBytes: TBytes;
+  I, MaxObject: Integer;
+  V: TJSONValue;
+  OldCursor: TCursor;
+  procedure Query(const Args, Step: string);
   begin
-    Result := StringReplace(Value, '&', '&amp;', [rfReplaceAll]);
-    Result := StringReplace(Result, '<', '&lt;', [rfReplaceAll]);
-    Result := StringReplace(Result, '>', '&gt;', [rfReplaceAll]);
-    Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
-    Result := StringReplace(Result, #39, '&apos;', [rfReplaceAll]);
-  end;
-  function AddMissingXMP(const XML, Tag, Value: string; IsList: Boolean): string;
-  var Prefix, NS, Body, Container: string; Closing: TMatch;
-  begin
-    Result := XML;
-    // Vorhandene, aber unbekannte Darstellungen nicht duplizieren.
-    if TRegEx.IsMatch(XML, '<' + Tag + '(?:\s|/|>)|\b' + Tag + '\s*=') then
-      raise Exception.Create('XMP field not supported: ' + Tag);
-    if Value = '' then Exit;
-    Prefix := Copy(Tag, 1, Pos(':', Tag)-1);
-    if Prefix = 'dc' then NS := 'http://purl.org/dc/elements/1.1/'
-    else if Prefix = 'pdf' then NS := 'http://ns.adobe.com/pdf/1.3/'
-    else if Prefix = 'xmp' then NS := 'http://ns.adobe.com/xap/1.0/'
-    else raise Exception.Create('Unsupported XMP namespace.');
-    Body := EscapeXML(Value);
-    if IsList then
-    begin
-      if Tag = 'dc:creator' then
-        Body := '<rdf:Seq><rdf:li>' + Body + '</rdf:li></rdf:Seq>'
-      else
-        Body := '<rdf:Alt><rdf:li xml:lang="x-default">' + Body + '</rdf:li></rdf:Alt>';
-    end;
-    Container := '<rdf:Description rdf:about="" xmlns:' + Prefix + '="' + NS + '">' +
-      '<' + Tag + '>' + Body + '</' + Tag + '></rdf:Description>' + #10;
-    Closing := TRegEx.Match(XML, '</rdf:RDF\s*>');
-    if not Closing.Success then raise Exception.Create('Unsupported RDF/XML packet.');
-    Result := Copy(XML, 1, Closing.Index-1) + Container + Copy(XML, Closing.Index, MaxInt);
-  end;
-  function ReplaceElement(const XML, Tag, Value: string): string;
-  var Pattern, Replacement: string; Match: TMatch;
-  begin
-    Pattern := '(<' + Tag + '(?:\s+[^>]*)?>)(.*?)(</' + Tag + '\s*>)';
-    Match := TRegEx.Match(XML, Pattern, [roSingleLine]);
-    if not Match.Success then
-      Exit(AddMissingXMP(XML, Tag, Value, False));
-    Replacement := Match.Groups[1].Value + EscapeXML(Value) + Match.Groups[3].Value;
-    Result := Copy(XML, 1, Match.Index-1) + Replacement +
-      Copy(XML, Match.Index+Match.Length, MaxInt);
-  end;
-  function ReplaceListValue(const XML, Tag, Value: string): string;
-  var Pattern, Replacement: string; Match: TMatch;
-  begin
-    Pattern := '(<' + Tag + '(?:\s+[^>]*)?>\s*<rdf:(?:Alt|Seq)>\s*<rdf:li(?:\s+[^>]*)?>)(.*?)(</rdf:li>)';
-    Match := TRegEx.Match(XML, Pattern, [roSingleLine]);
-    if not Match.Success then
-      Exit(AddMissingXMP(XML, Tag, Value, True));
-    Replacement := Match.Groups[1].Value + EscapeXML(Value) + Match.Groups[3].Value;
-    Result := Copy(XML, 1, Match.Index-1) + Replacement +
-      Copy(XML, Match.Index+Match.Length, MaxInt);
-  end;
-  // Gemeinsame Schreibroutine für Bytes; die PDF-Syntax bleibt ASCII.
-  procedure WriteEncoded(const Text: string; Encoding: TEncoding);
-  var
-    B: TBytes;
-  begin
-    B := Encoding.GetBytes(Text);
-    if Length(B) > 0 then
-      Dst.WriteBuffer(B[0], Length(B));
-  end;
-  procedure WriteASCII(const Text: string);
-  begin
-    WriteEncoded(Text, TEncoding.ASCII);
+    if FileExists(JSONFile) and not System.SysUtils.DeleteFile(JSONFile) then RaiseLastOSError;
+    RunMetadataQPDF(Exe, '--json-output=2' + #10 + Args + #10 +
+      ExpandFileName(SourceFile) + #10 + JSONFile, LogFile, Step);
   end;
 begin
   if SameText(ExpandFileName(SourceFile), ExpandFileName(DestFile)) then
     raise Exception.Create('Choose a different destination file.');
+  Exe := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'qpdf\qpdf.exe';
+  if not FileExists(Exe) then raise Exception.Create('QPDF missing.');
   Src := TFileStream.Create(SourceFile, fmOpenRead or fmShareDenyWrite);
   try
-    if Src.Size < 30 then
-      raise Exception.Create('Invalid PDF file.');
-    ReadSize := Integer(Min(Src.Size, Int64(2*1024*1024)));
-    SetLength(Tail, ReadSize);
-    Src.Position := Src.Size - ReadSize;
-    Src.ReadBuffer(Tail[0], ReadSize);
-    S := TEncoding.GetEncoding(28591).GetString(Tail);
-    if not TRegEx.IsMatch(S, 'startxref\s+\d+\s+%%EOF\s*$', [roSingleLine]) then
-      raise Exception.Create('Unsupported PDF ending.');
-    Prev := StrToInt64(MatchValue(S, 'startxref\s+(\d+)\s+%%EOF\s*$'));
-    if (Prev < 0) or (Prev >= Src.Size) then
-      raise Exception.Create('Invalid PDF cross-reference offset.');
-    // An incremental classic xref section may follow an existing xref stream.
-    // Der Zeiger /Prev erhält die vollständige vorherige Querverweiskette.
-    Src.Position := Prev;
-    SetLength(Tail, Integer(Min(Src.Size-Prev, Int64(16))));
-    Src.ReadBuffer(Tail[0], Length(Tail));
-    IsXRefStream := Copy(TrimLeft(TEncoding.ASCII.GetString(Tail)), 1, 4) <> 'xref';
-    if IsXRefStream then
-    begin
-      // Objektkopf und Dictionary lesen, nicht den komprimierten Stream.
-      Src.Position := Prev;
-      ReadSize := Integer(Min(Src.Size - Prev, Int64(65536)));
-      SetLength(Tail, ReadSize);
-      Src.ReadBuffer(Tail[0], ReadSize);
-      XRefHeader := TEncoding.GetEncoding(28591).GetString(Tail);
-      I := Pos('stream', XRefHeader);
-      if I = 0 then
-        raise Exception.Create('Invalid cross-reference stream.');
-      XRefHeader := Copy(XRefHeader, 1, I-1);
-      if not TRegEx.IsMatch(XRefHeader, '^\s*\d+\s+\d+\s+obj\s*<<', [roSingleLine]) or
-         not TRegEx.IsMatch(XRefHeader, '/Type\s*/XRef\b') then
-        raise Exception.Create('Unsupported cross-reference structure.');
-      Trailer := XRefHeader;
-    end
-    else
-    begin
-      // Klassische xref: Trailer vor dem letzten startxref.
-      I := S.LastIndexOf('trailer');
-      if I < 0 then raise Exception.Create('PDF trailer not found.');
-      Trailer := Copy(S, I+8, MaxInt);
-      I := Pos('startxref', Trailer);
-      if I <= 0 then raise Exception.Create('PDF trailer is incomplete.');
-      Trailer := Copy(Trailer, 1, I-1);
-    end;
-    Root := MatchValue(Trailer, '/Root\s+(\d+\s+\d+\s+R)');
-    Size := StrToInt64(MatchValue(Trailer, '/Size\s+(\d+)'));
-    if (Size < 1) or (Size > 99999999) then raise Exception.Create('Invalid PDF object count.');
-    if TRegEx.IsMatch(Trailer, '/Encrypt\b') then
-      raise Exception.Create('Encrypted PDFs are not supported.');
-    // PDFs mit Hybridreferenzen behalten ihre vorherige xref-Tabelle und /XRefStm.
-    // Eine angehängte klassische xref-Aktualisierung kann über /Prev auf die vorherige Revision verweisen.
-    // /XRefStm nicht in den neu erzeugten Trailer übernehmen.
-    // Nur lesender Scan mit begrenztem Speicherbedarf, auch für große PDFs.
-    // Overlap catches markers crossing a chunk boundary.
-    Src.Position := 0;
-    SetLength(Scan, 1024*1024);
-    Carry := '';
-    repeat
-      Got := Src.Read(Scan[0], Length(Scan));
-      if Got <= 0 then Break;
-      ChunkText := Carry + TEncoding.GetEncoding(28591).GetString(Scan, 0, Got);
-      if TRegEx.IsMatch(ChunkText, '/ByteRange\s*\[|/Type\s*/Sig\b|/FT\s*/Sig\b') then
-        raise Exception.Create('Digitally signed PDFs are not supported.');
-      if Length(ChunkText) > 256 then
-        Carry := Copy(ChunkText, Length(ChunkText)-255, 256)
-      else
-        Carry := ChunkText;
-    until False;
-    // Einen unkomprimierten XMP-Metadatenstrom suchen. Komplexe XMP-Strukturen ablehnen,
-    // statt widersprüchliche Info- und XMP-Werte zu erzeugen.
-    MetaObj := -1; XmpSource := '';
-    Src.Position := 0;
-    SetLength(Scan, 1024*1024);
-    Carry := '';
-    repeat
-      Got := Src.Read(Scan[0], Length(Scan));
-      if Got <= 0 then Break;
-      ChunkText := Carry + TEncoding.GetEncoding(28591).GetString(Scan, 0, Got);
-      for M in TRegEx.Matches(ChunkText, '/Metadata\s+(\d+)\s+0\s+R') do
-        MetaObj := StrToInt64(M.Groups[1].Value);
-      if Length(ChunkText)>255 then Carry := Copy(ChunkText, Length(ChunkText)-254, 255)
-      else Carry := ChunkText;
-    until False;
-    if MetaObj >= 0 then
-    begin
-      // Dieser Zweig unterstützt gewöhnliche unkomprimierte XML-XMP-Pakete,
-      // auch das mit Ghostscript erzeugte Testdokument PDF64-HowTo.pdf.
-      Src.Position := 0;
-      Carry := '';
-      MetaPos := -1;
-      repeat
-        Got := Src.Read(Scan[0], Length(Scan));
-        if Got <= 0 then Break;
-        ChunkText := Carry + TEncoding.GetEncoding(28591).GetString(Scan, 0, Got);
-        for M in TRegEx.Matches(ChunkText, '(?<!\d)' + IntToStr(MetaObj) + '\s+0\s+obj\s*<<(?:(?!endobj).)*?/Type\s*/Metadata\b', [roSingleLine]) do
-          MetaPos := Max(MetaPos, Src.Position-Got-Length(Carry)+M.Index-1);
-        if Length(ChunkText)>8191 then Carry := Copy(ChunkText, Length(ChunkText)-8190, 8191)
-        else Carry := ChunkText;
-      until False;
-      if MetaPos < 0 then raise Exception.Create('Compressed or unsupported XMP metadata object.');
-      Src.Position := MetaPos;
-      SetLength(Tail, Integer(Min(Src.Size-MetaPos, Int64(4*1024*1024))));
-      if Length(Tail)=0 then raise Exception.Create('Empty XMP metadata object.');
-      Src.ReadBuffer(Tail[0], Length(Tail));
-      ObjHead := TEncoding.GetEncoding(28591).GetString(Tail);
-      M := TRegEx.Match(ObjHead, '^\d+\s+0\s+obj\s*<<(.*?)>>\s*stream\r?\n', [roSingleLine]);
-      if not M.Success then raise Exception.Create('Unsupported XMP stream dictionary.');
-      XmpLength := StrToInt64(MatchValue(M.Groups[1].Value, '/Length\s+(\d+)'));
-      if (XmpLength < 0) or (XmpLength > 3*1024*1024) or
-         (M.Length + XmpLength > Length(Tail)) then
-        raise Exception.Create('Oversized or invalid XMP packet.');
-      IsFlate := TRegEx.IsMatch(M.Groups[1].Value,
-        '/Filter\s*(?:/FlateDecode\b|\[\s*/FlateDecode\s*\])');
-      if TRegEx.IsMatch(M.Groups[1].Value, '/Filter\b') and not IsFlate then
-        raise Exception.Create('Unsupported XMP compression filter.');
-      if IsFlate and TRegEx.IsMatch(M.Groups[1].Value, '/DecodeParms\b') then
-        raise Exception.Create('XMP with DecodeParms requires separate handling.');
-      if IsFlate then
+    CheckSourcePDF(SourceFile);
+    WorkDir := TPath.Combine(ExtractFilePath(ExpandFileName(DestFile)),
+      '.FreePDF64_Metadata_' + TGUID.NewGuid.ToString);
+    if not CreateDir(WorkDir) then RaiseLastOSError;
+    JSONFile := TPath.Combine(WorkDir, 'objects.json');
+    UpdateFile := TPath.Combine(WorkDir, 'update.json');
+    XMLFile := TPath.Combine(WorkDir, 'packet.xml');
+    TempFile := TPath.Combine(WorkDir, 'result.pdf');
+    LogFile := TPath.Combine(WorkDir, 'qpdf.log');
+    TrailerJSON := nil; ObjectsJSON := nil; XMPJSON := nil; UpdateJSON := nil;
+    OldCursor := Screen.Cursor; Screen.Cursor := crHourGlass;
+    try
+      Query('--json-object=trailer' + #10 + '--json-stream-data=none', 'JSON Trailer');
+      TrailerJSON := ReadMetadataJSON(JSONFile);
+      Trailer := JSONObjectMember(JSONObjectMember(JSONObjects(TrailerJSON, 1), 'trailer'), 'value');
+      V := Trailer.GetValue('/Encrypt');
+      if (V <> nil) and not (V is TJSONNull) then raise Exception.Create('Encrypted PDFs are not supported.');
+      RootRef := JSONReference(Trailer, '/Root', False);
+      InfoRef := JSONReference(Trailer, '/Info', True);
+      Options := ObjectOption(RootRef);
+      if InfoRef <> '' then Options := Options + #10 + ObjectOption(InfoRef);
+      Query(Options + #10 + '--json-stream-data=none', 'JSON Catalog/Info');
+      ObjectsJSON := ReadMetadataJSON(JSONFile);
+      Catalog := JSONObjectMember(JSONObjectMember(JSONObjects(ObjectsJSON, 1), 'obj:' + RootRef), 'value');
+      MetaRef := JSONReference(Catalog, '/Metadata', True);
+
+      UpdateJSON := TJSONObject.Create;
+      Arr := TJSONArray.Create; UpdateJSON.AddPair('qpdf', Arr);
+      Header := TJSONObject.Create; Arr.AddElement(Header);
+      Header.AddPair('jsonversion', TJSONNumber.Create(2));
+      UpdatedObjects := TJSONObject.Create; Arr.AddElement(UpdatedObjects);
+
+      if InfoRef <> '' then
       begin
-        SetLength(EncodedXmp, Integer(XmpLength));
-        if XmpLength > 0 then Move(Tail[M.Length], EncodedXmp[0], Integer(XmpLength));
-        EncodedStream := TBytesStream.Create(EncodedXmp);
-        try
-          ZStream := TDecompressionStream.Create(EncodedStream);
-          try
-            DecodedXmp := TMemoryStream.Create;
-            try
-              // Begrenzte Dekompression zum Schutz vor Dekompressionsbomben.
-              repeat
-                SetLength(EncodedXmp, 16384);
-                Got := ZStream.Read(EncodedXmp[0], Length(EncodedXmp));
-                if Got <= 0 then Break;
-                if DecodedXmp.Size + Got > 8*1024*1024 then
-                  raise Exception.Create('Decompressed XMP exceeds safety limit.');
-                DecodedXmp.WriteBuffer(EncodedXmp[0], Got);
-              until False;
-              SetLength(EncodedXmp, Integer(DecodedXmp.Size));
-              DecodedXmp.Position := 0;
-              if Length(EncodedXmp)>0 then DecodedXmp.ReadBuffer(EncodedXmp[0], Length(EncodedXmp));
-              XmpSource := TEncoding.UTF8.GetString(EncodedXmp);
-            finally DecodedXmp.Free; end;
-          finally ZStream.Free; end;
-        finally EncodedStream.Free; end;
+        Info := JSONObjectMember(JSONObjectMember(JSONObjects(ObjectsJSON, 1), 'obj:' + InfoRef), 'value');
+        Info := TJSONObject(Info.Clone);
       end
       else
-        XmpSource := TEncoding.UTF8.GetString(Tail, M.Length, Integer(XmpLength));
-      if not TRegEx.IsMatch(XmpSource, '<rdf:RDF\b') then
-        raise Exception.Create('XMP is not a supported RDF/XML packet.');
-      XmpUpdated := ReplaceListValue(XmpSource, 'dc:title', Values[0]);
-      XmpUpdated := ReplaceListValue(XmpUpdated, 'dc:creator', Values[1]);
-      XmpUpdated := ReplaceListValue(XmpUpdated, 'dc:description', Values[2]);
-      XmpUpdated := ReplaceElement(XmpUpdated, 'pdf:Keywords', Values[3]);
-      XmpUpdated := ReplaceElement(XmpUpdated, 'xmp:CreatorTool', Values[4]);
-      XmpBytes := TEncoding.UTF8.GetBytes(XmpUpdated);
-    end;
-    IDPart := '';
-    if TRegEx.IsMatch(Trailer, '/ID\s*\[\s*<[^>]+>\s*<[^>]+>\s*\]') then
-      IDPart := TRegEx.Match(Trailer, '/ID\s*\[\s*<[^>]+>\s*<[^>]+>\s*\]').Value;
-    NewObj := Size;
-    // Temporäre Datei stets exklusiv im Zielverzeichnis anlegen.
-    // Zieldatei des Benutzers niemals mit fmCreate öffnen.
-    TempFile := TPath.Combine(ExtractFilePath(DestFile),
-      '.' + ExtractFileName(DestFile) + '.' + TGUID.NewGuid.ToString + '.tmp');
-    try
-      Dst := TFileStream.Create(TempFile, fmCreate);
-      try
-        // Original-PDF streamen, ohne sie vollständig in den Speicher zu laden.
-        Src.Position := 0;
-        Dst.CopyFrom(Src, Src.Size);
-      // Das Ersatzobjekt für XMP als inkrementelle Revision anhängen,
-      // ohne den Katalog oder die Seitenobjekte zu verändern.
-      if MetaObj >= 0 then
       begin
-        MetaPos := Dst.Position;
-        WriteASCII(#10 + IntToStr(MetaObj) + ' 0 obj' + #10 +
-          '<< /Type /Metadata /Subtype /XML /Length ' + IntToStr(Length(XmpBytes)) +
-          ' >>' + #10 + 'stream' + #10);
-        if Length(XmpBytes)>0 then Dst.WriteBuffer(XmpBytes[0], Length(XmpBytes));
-        WriteASCII(#10 + 'endstream' + #10 + 'endobj' + #10);
+        V := JSONObjects(TrailerJSON, 0).GetValue('maxobjectid');
+        if (V = nil) or not TryStrToInt(V.Value, MaxObject) or
+          (MaxObject < 1) or (MaxObject >= MaxInt-1) then
+          raise Exception.Create('Invalid QPDF metadata object count.');
+        InfoRef := IntToStr(MaxObject+1) + ' 0 R';
+        Trailer := TJSONObject(Trailer.Clone);
+        InfoObject := TJSONObject.Create;
+        UpdatedObjects.AddPair('trailer', InfoObject);
+        InfoObject.AddPair('value', Trailer);
+        SetJSONText(Trailer, '/Info', InfoRef);
+        // Veraltete Felder eines XRef-Streams gehören nicht zum logischen Trailer.
+        for I := 0 to 6 do
+          case I of
+            0: Trailer.RemovePair('/Type').Free;
+            1: Trailer.RemovePair('/Length').Free;
+            2: Trailer.RemovePair('/Filter').Free;
+            3: Trailer.RemovePair('/DecodeParms').Free;
+            4: Trailer.RemovePair('/W').Free;
+            5: Trailer.RemovePair('/Index').Free;
+            6: Trailer.RemovePair('/Prev').Free;
+          end;
+        Trailer.RemovePair('/XRefStm').Free;
+        // /Size muss vorhanden bleiben; QPDF passt die Größe beim Schreiben an.
+        Info := TJSONObject.Create;
       end;
-      PosObj := Dst.Position;
-      WriteASCII(#10 + IntToStr(NewObj) + ' 0 obj' + #10 + '<<' + #10);
-      for I := 0 to 4 do WriteASCII('/' + Keys[I] + ' ' + Enc(Values[I]) + #10);
-      WriteASCII('>>' + #10 + 'endobj' + #10);
-      PosXref := Dst.Position;
-      WriteASCII('xref' + #10);
-      if MetaObj >= 0 then
-        WriteASCII(IntToStr(MetaObj) + ' 1' + #10 +
-          Format('%.10d 00000 n ', [MetaPos]) + #10);
-      WriteASCII(IntToStr(NewObj) + ' 1' + #10 +
-        Format('%.10d 00000 n ', [PosObj]) + #10);
-      WriteASCII('trailer' + #10 + '<< /Size ' + IntToStr(NewObj+1) +
-        ' /Root ' + Root + ' /Info ' + IntToStr(NewObj) + ' 0 R' +
-        ' /Prev ' + IntToStr(Prev) + ' ' + IDPart + ' >>' + #10 +
-        'startxref' + #10 + IntToStr(PosXref) + #10 + '%%EOF' + #10);
-      finally Dst.Free; end;
-    except
-      System.SysUtils.DeleteFile(TempFile);
-      raise;
-    end;
-    // Angehängten Dateiteil vor Freigabe der Ausgabe prüfen.
-    try
-      Dst := TFileStream.Create(TempFile, fmOpenRead or fmShareDenyNone);
-      try
-      if Dst.Size <= Src.Size then
-        raise Exception.Create('The generated PDF is incomplete.');
-      Dst.Position := PosXref;
-      SetLength(Tail, 4);
-      Dst.ReadBuffer(Tail[0], 4);
-      if TEncoding.ASCII.GetString(Tail) <> 'xref' then
-        raise Exception.Create('Generated PDF cross-reference validation failed.');
-      finally
-        Dst.Free;
+      InfoObject := TJSONObject.Create;
+      UpdatedObjects.AddPair('obj:' + InfoRef, InfoObject);
+      InfoObject.AddPair('value', Info);
+      for I := 0 to 4 do SetJSONText(Info, Keys[I], 'u:' + Values[I]);
+
+      if MetaRef <> '' then
+      begin
+        Query(ObjectOption(MetaRef) + #10 + '--json-stream-data=inline' + #10 + '--decode-level=generalized', 'JSON XMP');
+        XMPJSON := ReadMetadataJSON(JSONFile);
+        Stream := JSONObjectMember(JSONObjectMember(JSONObjects(XMPJSON, 1), 'obj:' + MetaRef), 'stream');
+        Dict := JSONObjectMember(Stream, 'dict');
+        V := Dict.GetValue('/Filter');
+        if (V <> nil) and not (V is TJSONNull) then
+          raise Exception.Create('Unsupported XMP compression filter.');
+        XMPBytes := TNetEncoding.Base64.DecodeStringToBytes(JSONText(Stream, 'data'));
+        if (Length(XMPBytes) = 0) or (Length(XMPBytes) > 8*1024*1024) then
+          raise Exception.Create('Invalid or oversized XMP packet.');
+        TFile.WriteAllBytes(XMLFile, XMPBytes);
+        try
+          XMPBytes := UpdateXMP(XMLFile, Values);
+        except
+          on E: Exception do raise Exception.Create('XMP update failed: ' + E.Message);
+        end;
+        Stream := TJSONObject(Stream.Clone);
+        MetaObject := TJSONObject.Create;
+        UpdatedObjects.AddPair('obj:' + MetaRef, MetaObject);
+        MetaObject.AddPair('stream', Stream);
+        Dict := JSONObjectMember(Stream, 'dict');
+        Dict.RemovePair('/Length').Free;
+        Dict.RemovePair('/Filter').Free;
+        Dict.RemovePair('/DecodeParms').Free;
+        // QPDF erwartet bei 'data' ungefaltetes Base64. Statt erneut zu kodieren,
+        // die bearbeitete UTF-8-XML-Datei unverändert als Streamdaten übergeben.
+        TFile.WriteAllBytes(XMLFile, XMPBytes);
+        Stream.RemovePair('data').Free;
+        SetJSONText(Stream, 'datafile', XMLFile);
       end;
-    except
-      System.SysUtils.DeleteFile(TempFile);
-      raise;
-    end;
-    // Die vollständige PDF und alle fünf Metadatenfelder mit der vorhandenen
-    // PDFium-Engine prüfen, bevor die Ausgabedatei bereitgestellt wird.
-    try
+      TFile.WriteAllBytes(UpdateFile, TEncoding.UTF8.GetBytes(UpdateJSON.ToJSON));
+      RunMetadataQPDF(Exe, ExpandFileName(SourceFile) + #10 + '--update-from-json=' + UpdateFile +
+        #10 + TempFile, LogFile, '--update-from-json');
+      RunMetadataQPDF(Exe, '--check' + #10 + TempFile, LogFile, '--check');
       VerifyMetadataWithPDFium(SourceFile, TempFile, Values);
-    except
-      System.SysUtils.DeleteFile(TempFile);
-      raise;
-    end;
-    // Ausgabe erst nach erfolgreicher PDFium-Prüfung bereitstellen. ReplaceFile erhält
-    // die bisherige Zieldatei, wenn der Austausch fehlschlägt (z. B. bei gesperrter Datei).
-    if FileExists(DestFile) then
-    begin
-      if not Winapi.Windows.ReplaceFile(PChar(DestFile), PChar(TempFile),
-        nil, 0, nil, nil) then
+      if FileExists(DestFile) then
       begin
-        System.SysUtils.DeleteFile(TempFile);
-        raise Exception.Create('Cannot replace the existing PDF. Close it in other applications and try again.');
-      end;
-    end
-    else if not Winapi.Windows.MoveFile(PChar(TempFile), PChar(DestFile)) then
-    begin
+        if not Winapi.Windows.ReplaceFile(PChar(DestFile), PChar(TempFile), nil, 0, nil, nil) then
+          raise Exception.Create('Cannot replace the existing PDF. Close it in other applications and try again.');
+      end
+      else if not Winapi.Windows.MoveFile(PChar(TempFile), PChar(DestFile)) then
+        raise Exception.Create('Cannot create the destination PDF.');
+    finally
+      Screen.Cursor := OldCursor;
+      UpdateJSON.Free; XMPJSON.Free; ObjectsJSON.Free; TrailerJSON.Free;
+      System.SysUtils.DeleteFile(JSONFile);
+      System.SysUtils.DeleteFile(UpdateFile);
+      System.SysUtils.DeleteFile(XMLFile);
       System.SysUtils.DeleteFile(TempFile);
-      raise Exception.Create('Cannot create the destination PDF.');
+      System.SysUtils.DeleteFile(LogFile);
+      RemoveDir(WorkDir);
     end;
   finally Src.Free; end;
 end;
 
 // Interne Schreibdiagnosen in verständliche vollständige DE/EN-Meldungen umsetzen.
-// Den ursprünglichen Ausnahmetext bewusst nicht an deutsche Oberflächenmeldungen anhängen.
+// QPDF-Rückgabecode und Originalmeldung bei einem Prozessfehler gezielt anzeigen.
 function MetadataErrorText(const Detail: string; English: Boolean): string;
 var D: string;
 begin
   D := LowerCase(Detail);
-  if Pos('cannot replace the existing pdf', D) > 0 then
+  if Pos('qpdf metadata command failed:', D) = 1 then
+  begin
+    if English then Result := 'QPDF could not process or validate the PDF. The destination file was not changed.'
+    else Result := 'QPDF konnte die PDF nicht verarbeiten oder prüfen. Die Zieldatei wurde nicht verändert.';
+    Result := Result + sLineBreak + sLineBreak + 'QPDF: ' +
+      Copy(Detail, Length('QPDF metadata command failed: ')+1, MaxInt);
+  end
+  else if Pos('cannot replace the existing pdf', D) > 0 then
   begin
     if English then Result := 'The existing PDF could not be replaced. Close it in other applications and try again.'
     else Result := 'Die vorhandene PDF-Datei konnte nicht ersetzt werden. Schließen Sie die Datei in anderen Anwendungen und versuchen Sie es erneut.';
@@ -452,6 +582,11 @@ begin
   begin
     if English then Result := 'Encrypted PDF files cannot currently be edited.'
     else Result := 'Verschlüsselte PDF-Dateien können derzeit nicht bearbeitet werden.';
+  end
+  else if Pos('qpdf missing', D) > 0 then
+  begin
+    if English then Result := 'qpdf\qpdf.exe is missing. It is required to save PDF metadata.'
+    else Result := 'qpdf\qpdf.exe fehlt. Es wird zum Speichern der PDF-Metadaten benötigt.';
   end
   else if (Pos('xmp', D) > 0) or (Pos('rdf/xml', D) > 0) then
   begin
