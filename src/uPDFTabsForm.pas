@@ -5,7 +5,7 @@ interface
 uses
   uPDFPortablePaths,
   uPDFLanguage,
-  System.SysUtils, System.RegularExpressions, System.Classes, System.Types, System.Net.HttpClient, System.JSON, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ShellAPI, Winapi.ShlObj,
+  System.SysUtils, System.RegularExpressions, System.Classes, System.Types, System.Net.HttpClient, System.JSON, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ShellAPI, Winapi.ShlObj, Winapi.Dwmapi,
   Vcl.Forms, Vcl.AppEvnts, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Buttons,
   Vcl.Dialogs, uPDFModernDialogs, Vcl.Menus, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, System.IniFiles, System.Win.Registry, Math,
   uPDFBrowserForm, uFreePDF64PDFiumView, uFreePDF64PDFiumCore, uPDFGlobalSearch, uPDFMergeTabs, uPDFVisualCompare,
@@ -247,6 +247,10 @@ type
     FTrackingTabsMouseLeave: Boolean;
     FTabHintWatchTimer: TTimer;
     FWindowResizeTimer: TTimer;
+    FLayoutMinimized: Boolean;
+    FLastLayoutClientWidth, FLastLayoutClientHeight: Integer;
+    FRestoreViewportCheck: Boolean;
+    FRestoringTaskbarWindow: Boolean;
     FTabFitTimer: TTimer;
     FTabFitPendingPage: TTabSheet;
     FTabFitRetryCount: Integer;
@@ -274,6 +278,7 @@ type
     FTrayEnabled: Boolean;
     FTrayVisible: Boolean;
     FTrayRestoreMaximized: Boolean;
+    FRestoringFromTray: Boolean;
     FExitFromTray: Boolean;
     FMainProgramButton: TButton;
     FTabSearchButton: TSpeedButton;
@@ -463,6 +468,7 @@ type
     procedure WMInitMenu(var Msg: TMessage); message WM_INITMENU;
     procedure CreateWnd; override;
     procedure DestroyWnd; override;
+    procedure AlignControls(AControl: TControl; var Rect: TRect); override;
     procedure HideAllAttachmentWindows;
     procedure RefreshAttachmentPositions;
     procedure TabsChange(Sender: TObject);
@@ -479,6 +485,11 @@ type
 
     procedure WindowMoved(var Msg: TWMMove); message WM_MOVE;
     procedure WindowSized(var Msg: TWMSize); message WM_SIZE;
+    procedure WMSysCommand(var Msg: TWMSysCommand); message WM_SYSCOMMAND;
+    function CanBufferTaskbarRestore: Boolean;
+    procedure BeginTaskbarRestore(out Wnd: HWND; out Cloaked: Boolean);
+    procedure PaintRestoredTaskbarWindow(Cloaked: Boolean);
+    procedure EndTaskbarRestore(Wnd: HWND; Cloaked: Boolean);
     procedure WindowResizeSettled(Sender: TObject);
     procedure TabFitTimerTick(Sender: TObject);
     procedure TabMouseUp(Sender: TObject; Button: TMouseButton;
@@ -1418,8 +1429,15 @@ begin
 end;
 
 procedure TPDFTabsForm.CreateWnd;
+var
+  DisableTransitions: BOOL;
 begin
   inherited CreateWnd;
+  // Nur fuer das Viewerfenster: keine DWM-Uebergangsbilder beim
+  // Minimieren/Wiederherstellen mit noch nicht gezeichneten Child-Controls.
+  DisableTransitions := True;
+  DwmSetWindowAttribute(Handle, DWMWA_TRANSITIONS_FORCEDISABLED,
+    @DisableTransitions, SizeOf(DisableTransitions));
   // Das Hauptfenster erhält ausdrücklich das Programmsymbol.
   // Bei MainFormOnTaskbar verwendet Windows das Fenstersymbol.
   Icon.Assign(Application.Icon);
@@ -1994,7 +2012,7 @@ begin
     FUpdateStartupTimer.Enabled := True;
   // Der Dateistart hat sein Ribbon-Layout bereits im Konstruktor erhalten.
   // Keine erneute Synchronisierung und kein Einklappen vor dem ersten Tab.
-  if not FStartupDocumentPending then
+  if not FStartupDocumentPending and not FRestoringFromTray then
     UpdateWelcomeView;
   if not FSessionPrompted then
   begin
@@ -5008,23 +5026,27 @@ end;
 
 procedure TPDFTabsForm.RestoreFromTray(Sender: TObject);
 begin
-  // Den vor dem Wechsel in den Infobereich vorhandenen Fensterzustand
-  // wiederherstellen (insbesondere Maximiert statt stets Normal).
-  Show;
-  if FTrayRestoreMaximized then
-  begin
-    WindowState := wsMaximized;
-    ShowWindow(Handle, SW_SHOWMAXIMIZED);
-  end
-  else
-  begin
-    WindowState := wsNormal;
-    ShowWindow(Handle, SW_SHOWNORMAL);
+  // Nach dem ersten Klick koennen noch weitere Tray-Nachrichten folgen.
+  if not FTrayVisible or FRestoringFromTray then Exit;
+  FRestoringFromTray := True;
+  try
+    // Fensterzustand und Dokumentoberflaeche vor dem Anzeigen vorbereiten.
+    // VCL stellt den Fensterzustand beim Show selbst wieder her.
+    if FTrayRestoreMaximized then
+      WindowState := wsMaximized
+    else
+      WindowState := wsNormal;
+    if not FStartupDocumentPending then
+      UpdateWelcomeView;
+    // OnShow ueberspringt die bereits erfolgte Oberflaechenaktualisierung.
+    // Kein nachtraegliches ShowWindow und keine erneute Layoutumschaltung.
+    Show;
+    BringToFront;
+    SetForegroundWindow(Handle);
+    SetTrayIcon(False);
+  finally
+    FRestoringFromTray := False;
   end;
-  UpdateWelcomeView;
-  BringToFront;
-  SetForegroundWindow(Handle);
-  SetTrayIcon(False);
 end;
 
 procedure TPDFTabsForm.ExitFromTray(Sender: TObject);
@@ -9595,7 +9617,6 @@ begin
       // Sichtbares Hauptfenster und Taskleisteneintrag ausblenden.
       // Die Form bleibt bestehen und wird ueber das Tray-Icon restauriert.
       Hide;
-      ShowWindow(Handle, SW_HIDE);
       Action := caNone;
       Exit;
     end;
@@ -12676,8 +12697,22 @@ var
   I: Integer;
   Tab: TTabSheet;
   PDF: TPDFBrowserForm;
+  CheckViewportOnly: Boolean;
+
+  procedure RefreshViewport(APDF: TPDFBrowserForm);
+  begin
+    // Nach Rueckkehr in dieselbe Fenstergroesse das vorhandene PDF-Layout
+    // behalten. Nur bei wirklich geaendertem Viewport erneut layouten.
+    if CheckViewportOnly then
+      APDF.RefitPDFOnTabActivation
+    else
+      APDF.RefreshPDFViewport;
+  end;
+
 begin
   FWindowResizeTimer.Enabled := False;
+  CheckViewportOnly := FRestoreViewportCheck;
+  FRestoreViewportCheck := False;
   if (WindowState = wsMinimized) or FFullScreen or (FTabs = nil) then Exit;
   if (FLoadStatusPanel <> nil) and FLoadStatusPanel.Visible then PositionLoadOverlay;
 
@@ -12689,7 +12724,7 @@ begin
         if FSplitLeft.Controls[I] is TPDFBrowserForm then
         begin
           PDF := TPDFBrowserForm(FSplitLeft.Controls[I]);
-          PDF.RefreshPDFViewport;
+          RefreshViewport(PDF);
           Break;
         end;
     if FSplitRight <> nil then
@@ -12697,7 +12732,7 @@ begin
         if FSplitRight.Controls[I] is TPDFBrowserForm then
         begin
           PDF := TPDFBrowserForm(FSplitRight.Controls[I]);
-          PDF.RefreshPDFViewport;
+          RefreshViewport(PDF);
           Break;
         end;
     Exit;
@@ -12708,29 +12743,151 @@ begin
   for I := 0 to Tab.ControlCount - 1 do
     if Tab.Controls[I] is TPDFBrowserForm then
     begin
-      TPDFBrowserForm(Tab.Controls[I]).RefreshPDFViewport;
+      RefreshViewport(TPDFBrowserForm(Tab.Controls[I]));
       Break;
     end;
 end;
 
-procedure TPDFTabsForm.WindowSized(var Msg: TWMSize);
+procedure TPDFTabsForm.AlignControls(AControl: TControl; var Rect: TRect);
 begin
-  inherited;
-  RememberNormalBounds;
-  if Msg.SizeType = SIZE_MINIMIZED then
+  // Beim Minimieren liefert Windows temporaere Clientmasse. Die letzte
+  // brauchbare Groesse von Ribbon, Tabs und Dokumentbereich beibehalten.
+  if FLayoutMinimized then Exit;
+  if HandleAllocated and IsIconic(Handle) then Exit;
+  inherited AlignControls(AControl, Rect);
+end;
+
+// Wie im FreePDF64-Hauptprogramm die native Wiederherstellung vor dem
+// ersten sichtbaren Zeichnen abdecken. Der spaetere Tray-Aufruf bleibt frei.
+function TPDFTabsForm.CanBufferTaskbarRestore: Boolean;
+begin
+  Result := HandleAllocated and Visible and (FVCLRibbon <> nil) and
+    (FTabs <> nil) and not FTrayVisible and not FRestoringFromTray and
+    not FRestoringTaskbarWindow and not (csDestroying in ComponentState);
+end;
+
+procedure TPDFTabsForm.BeginTaskbarRestore(out Wnd: HWND; out Cloaked: Boolean);
+const
+  ViewerCloakAttribute = 13; // DWMWA_CLOAK (Windows 8 und neuer)
+var
+  CloakValue: BOOL;
+begin
+  Wnd := Handle;
+  FRestoringTaskbarWindow := True;
+  CloakValue := True;
+  Cloaked := DwmSetWindowAttribute(Wnd, ViewerCloakAttribute,
+    @CloakValue, SizeOf(CloakValue)) >= 0;
+end;
+
+procedure TPDFTabsForm.PaintRestoredTaskbarWindow(Cloaked: Boolean);
+begin
+  if not HandleAllocated or not Visible or IsIconic(Handle) then Exit;
+  Realign;
+  RefreshAttachmentPositions;
+  // Die ohnehin ausstehende Anpassung des PDF-Viewports vorziehen.
+  // Bei identischem Viewport wird nur die bestehende Geometrie geprueft.
+  if (FWindowResizeTimer <> nil) and FWindowResizeTimer.Enabled then
+    WindowResizeSettled(nil);
+  // Rahmen, Hintergruende und alle Child-Fenster synchron fertig zeichnen.
+  RedrawWindow(Handle, nil, 0, RDW_INVALIDATE or RDW_ERASE or
+    RDW_FRAME or RDW_ALLCHILDREN or RDW_UPDATENOW);
+  if Cloaked then DwmFlush;
+end;
+
+procedure TPDFTabsForm.EndTaskbarRestore(Wnd: HWND; Cloaked: Boolean);
+const
+  ViewerCloakAttribute = 13;
+var
+  CloakValue: BOOL;
+begin
+  try
+    if Cloaked and IsWindow(Wnd) then
+    begin
+      CloakValue := False;
+      DwmSetWindowAttribute(Wnd, ViewerCloakAttribute,
+        @CloakValue, SizeOf(CloakValue));
+    end;
+  finally
+    FRestoringTaskbarWindow := False;
+  end;
+end;
+
+procedure TPDFTabsForm.WMSysCommand(var Msg: TWMSysCommand);
+var
+  Wnd: HWND;
+  Cloaked: Boolean;
+begin
+  if ((Msg.CmdType and $FFF0) = SC_RESTORE) and CanBufferTaskbarRestore and
+     IsIconic(Handle) then
   begin
-    FWindowResizeTimer.Enabled := False;
-    HideAllAttachmentWindows;
+    BeginTaskbarRestore(Wnd, Cloaked);
+    try
+      inherited;
+      PaintRestoredTaskbarWindow(Cloaked);
+    finally
+      EndTaskbarRestore(Wnd, Cloaked);
+    end;
+    if Visible and not IsIconic(Handle) then
+    begin
+      BringToFront;
+      SetForegroundWindow(Handle);
+    end;
   end
   else
+    inherited;
+end;
+
+procedure TPDFTabsForm.WindowSized(var Msg: TWMSize);
+var
+  WasMinimized, SameClientSize, BufferedRestore, Cloaked: Boolean;
+  Wnd: HWND;
+begin
+  if (Msg.SizeType <> SIZE_MINIMIZED) and
+     (Msg.SizeType <> SIZE_RESTORED) and (Msg.SizeType <> SIZE_MAXIMIZED) then
   begin
-    RefreshAttachmentPositions;
-    if (FTabs <> nil) and (FTabs.ActivePage <> nil) and
-       (FWindowResizeTimer <> nil) then
+    inherited;
+    Exit;
+  end;
+  WasMinimized := FLayoutMinimized;
+  FLayoutMinimized := Msg.SizeType = SIZE_MINIMIZED;
+  // Direkte Wiederherstellungen (z. B. Win+D) ohne SC_RESTORE abfangen.
+  BufferedRestore := WasMinimized and
+    ((Msg.SizeType = SIZE_RESTORED) or (Msg.SizeType = SIZE_MAXIMIZED)) and
+    CanBufferTaskbarRestore;
+  Wnd := 0;
+  Cloaked := False;
+  if BufferedRestore then BeginTaskbarRestore(Wnd, Cloaked);
+  try
+    inherited;
+    RememberNormalBounds;
+    if FLayoutMinimized then
     begin
-      FWindowResizeTimer.Enabled := False;
-      FWindowResizeTimer.Enabled := True;
+      FRestoreViewportCheck := False;
+      if FWindowResizeTimer <> nil then FWindowResizeTimer.Enabled := False;
+      HideAllAttachmentWindows;
+    end
+    else
+    begin
+      SameClientSize := (ClientWidth = FLastLayoutClientWidth) and
+        (ClientHeight = FLastLayoutClientHeight);
+      FLastLayoutClientWidth := ClientWidth;
+      FLastLayoutClientHeight := ClientHeight;
+      // Bei abgepufferter Wiederherstellung folgt Realign gesammelt
+      // in PaintRestoredTaskbarWindow, sonst wie bisher.
+      if WasMinimized and not FRestoringTaskbarWindow then Realign;
+      FRestoreViewportCheck := SameClientSize and
+        (WasMinimized or FRestoreViewportCheck);
+      if not FRestoringTaskbarWindow then RefreshAttachmentPositions;
+      if (FTabs <> nil) and (FTabs.ActivePage <> nil) and
+         (FWindowResizeTimer <> nil) then
+      begin
+        FWindowResizeTimer.Enabled := False;
+        FWindowResizeTimer.Enabled := True;
+      end;
     end;
+    if BufferedRestore then PaintRestoredTaskbarWindow(Cloaked);
+  finally
+    if BufferedRestore then EndTaskbarRestore(Wnd, Cloaked);
   end;
 end;
 
