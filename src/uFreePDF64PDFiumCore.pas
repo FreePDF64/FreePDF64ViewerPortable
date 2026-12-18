@@ -275,7 +275,8 @@ type
     procedure SaveAsStage(const AFileName: string);
     function PageHasFormWidgets(APage: Pointer): Boolean;
     function RenderNativeFormLayer(APage, ABitmap: Pointer;
-      AWidth, AHeight, ARotation: Integer): Boolean;
+      AWidth, AHeight, ARotation: Integer; AOffsetX: Integer = 0;
+      AOffsetY: Integer = 0): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -286,6 +287,8 @@ type
     procedure TakeDocumentFrom(ASource: TFreePDF64PDFiumCore);
     procedure RenderPage(APageIndex: Integer; ABitmap: TBitmap;
       AWidth, AHeight: Integer; ARotation: Integer = 0);
+    procedure RenderPageRegion(APageIndex: Integer; ABitmap: TBitmap;
+      AWidth, AHeight: Integer; const ARegion: TRect; ARotation: Integer = 0);
     procedure AddStroke(APageIndex: Integer; APoints: TPDFInkStroke);
     function HighlightText(APageIndex, AStartChar, ACharCount: Integer; AColor: TColor): Boolean;
     function HighlightArea(APageIndex: Integer; AX1, AY1, AX2, AY2: Double; AColor: TColor): Boolean;
@@ -439,7 +442,8 @@ type
     function SetFormWidgetText(APageIndex, AWidgetIndex: Integer;
       const AValue: string): Boolean;
     procedure DrawFormTextPreview(APageIndex: Integer; ABitmap: TBitmap;
-      AWidth, AHeight, ARotation: Integer);
+      AWidth, AHeight, ARotation: Integer; AOffsetX: Integer = 0;
+      AOffsetY: Integer = 0);
     function PDFVersion: string;
     function SecurityRevision: Integer;
     function SecurityPermissions: UInt64;
@@ -8057,7 +8061,7 @@ begin
 end;
 
 procedure TFreePDF64PDFiumCore.DrawFormTextPreview(APageIndex: Integer;
-  ABitmap: TBitmap; AWidth, AHeight, ARotation: Integer);
+  ABitmap: TBitmap; AWidth, AHeight, ARotation, AOffsetX, AOffsetY: Integer);
 var
   Page, Annot: Pointer;
   I, N, J, DX1, DY1, DX2, DY2, Temp: Integer;
@@ -8109,9 +8113,9 @@ begin
           // Es werden KEINE internen Zustandsnamen als Text ausgegeben.
           // Die Darstellung ist nur eine Viewer-Vorschau, kein /AP-Stream.
           if (StateLen > 1024) or
-             (FPDF_PageToDevice(Page, 0, 0, AWidth, AHeight, 0,
+             (FPDF_PageToDevice(Page, -AOffsetX, -AOffsetY, AWidth, AHeight, 0,
                 R.Left, R.Top, DX1, DY1) = 0) or
-             (FPDF_PageToDevice(Page, 0, 0, AWidth, AHeight, 0,
+             (FPDF_PageToDevice(Page, -AOffsetX, -AOffsetY, AWidth, AHeight, 0,
                 R.Right, R.Bottom, DX2, DY2) = 0) then Continue;
           if DX1 > DX2 then begin Temp := DX1; DX1 := DX2; DX2 := Temp; end;
           if DY1 > DY2 then begin Temp := DY1; DY1 := DY2; DY2 := Temp; end;
@@ -8174,9 +8178,9 @@ begin
         if FPDFAnnot_GetStringValue(Annot, 'V', @Buf[0], N) = 0 then Continue;
         Value := PWideChar(@Buf[0]);
         if Value = '' then Continue;
-        if (FPDF_PageToDevice(Page, 0, 0, AWidth, AHeight, 0,
+        if (FPDF_PageToDevice(Page, -AOffsetX, -AOffsetY, AWidth, AHeight, 0,
             R.Left, R.Top, DX1, DY1) = 0) or
-           (FPDF_PageToDevice(Page, 0, 0, AWidth, AHeight, 0,
+           (FPDF_PageToDevice(Page, -AOffsetX, -AOffsetY, AWidth, AHeight, 0,
             R.Right, R.Bottom, DX2, DY2) = 0) then Continue;
         if DX1 > DX2 then begin Temp := DX1; DX1 := DX2; DX2 := Temp; end;
         if DY1 > DY2 then begin Temp := DY1; DY1 := DY2; DY2 := Temp; end;
@@ -8246,7 +8250,7 @@ end;
 // Native Formularschicht: vorhandene Werte und Hervorhebung erhalten.
 // Die interaktiven Formularfunktionen bleiben hiervon unabhaengig.
 function TFreePDF64PDFiumCore.RenderNativeFormLayer(APage, ABitmap: Pointer;
-  AWidth, AHeight, ARotation: Integer): Boolean;
+  AWidth, AHeight, ARotation, AOffsetX, AOffsetY: Integer): Boolean;
 var
   FormInfo: TPDFFormFillInfo;
   FormHandle: Pointer;
@@ -8261,7 +8265,7 @@ begin
     try
       FPDF_SetFormFieldHighlightColor(FormHandle, 0, $0095CAFF);
       FPDF_SetFormFieldHighlightAlpha(FormHandle, 90);
-      FPDF_FFLDraw(FormHandle, ABitmap, APage, 0, 0,
+      FPDF_FFLDraw(FormHandle, ABitmap, APage, -AOffsetX, -AOffsetY,
         AWidth, AHeight, ((ARotation mod 4) + 4) mod 4, 0);
       Result := True;
     finally
@@ -8274,7 +8278,16 @@ end;
 
 procedure TFreePDF64PDFiumCore.RenderPage(APageIndex: Integer; ABitmap: TBitmap;
   AWidth, AHeight: Integer; ARotation: Integer);
+begin
+  RenderPageRegion(APageIndex, ABitmap, AWidth, AHeight,
+    Rect(0, 0, AWidth, AHeight), ARotation);
+end;
+
+procedure TFreePDF64PDFiumCore.RenderPageRegion(APageIndex: Integer;
+  ABitmap: TBitmap; AWidth, AHeight: Integer; const ARegion: TRect;
+  ARotation: Integer);
 var
+  RegionW, RegionH: Integer;
   Page, PdfBitmap: Pointer;
   NativeFormDrawn, NeedsFormPreview: Boolean;
   DocumentFormType: Integer;
@@ -8287,16 +8300,25 @@ begin
     raise EPDFiumViewer.Create('Ungültige PDF-Seite.');
   if (ABitmap = nil) or (AWidth < 1) or (AHeight < 1) then
     raise EPDFiumViewer.Create('Ungültige Bitmap-Abmessungen.');
+  if (ARegion.Left < 0) or (ARegion.Top < 0) or
+     (ARegion.Right > AWidth) or (ARegion.Bottom > AHeight) or
+     (ARegion.Right <= ARegion.Left) or (ARegion.Bottom <= ARegion.Top) then
+    raise EPDFiumViewer.Create('Ungültiger PDF-Seitenausschnitt.');
+  RegionW := ARegion.Right - ARegion.Left;
+  RegionH := ARegion.Bottom - ARegion.Top;
   Page := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if Page = nil then
     raise EPDFiumViewer.Create('PDF-Seite konnte nicht geladen werden.');
   try
-    PdfBitmap := FPDFBitmap_Create(AWidth, AHeight, 1);
+    PdfBitmap := FPDFBitmap_Create(RegionW, RegionH, 1);
     if PdfBitmap = nil then
       raise EPDFiumViewer.Create('PDFium-Bitmap konnte nicht angelegt werden.');
     try
-      FPDFBitmap_FillRect(PdfBitmap, 0, 0, AWidth, AHeight, $FFFFFFFF);
-      FPDF_RenderPageBitmap(PdfBitmap, Page, 0, 0, AWidth, AHeight,
+      FPDFBitmap_FillRect(PdfBitmap, 0, 0, RegionW, RegionH, $FFFFFFFF);
+      // PDFium transformiert die ganze Seitengroesse, rastert aber nur
+      // die Pixel innerhalb des kleinen Ziel-Bitmaps.
+      FPDF_RenderPageBitmap(PdfBitmap, Page, -ARegion.Left, -ARegion.Top,
+        AWidth, AHeight,
         ((ARotation mod 4) + 4) mod 4, $01 or $02);
       // Anzeige und Formularschicht getrennt halten. Normale Seiten
       // werden nicht erneut fuer die Formularvorschau geladen.
@@ -8305,25 +8327,26 @@ begin
       NeedsFormPreview := PageHasFormWidgets(Page);
       if (DocumentFormType = 1) and NeedsFormPreview then
         NativeFormDrawn := RenderNativeFormLayer(Page, PdfBitmap,
-          AWidth, AHeight, ARotation);
+          AWidth, AHeight, ARotation, ARegion.Left, ARegion.Top);
       // XFA weiterhin ueber den bisherigen Vorschaupfad behandeln.
       if DocumentFormType in [2, 3] then
         NeedsFormPreview := True;
       ABitmap.PixelFormat := pf32bit;
-      ABitmap.SetSize(AWidth, AHeight);
+      ABitmap.SetSize(RegionW, RegionH);
       // PDFium liefert BGRA. Die VCL-ScanLine-Indizierung wird hier
        // direkt verwendet, damit das Bild nicht vertikal gespiegelt wird.
       // Pufferadresse und Stride nur einmal aus PDFium lesen.
       SourceBuffer := NativeUInt(FPDFBitmap_GetBuffer(PdfBitmap));
       SourceStride := FPDFBitmap_GetStride(PdfBitmap);
-      for Y := 0 to AHeight - 1 do
+      for Y := 0 to RegionH - 1 do
       begin
         SourceRow := PPixelRow(SourceBuffer + NativeUInt(Y) * NativeUInt(SourceStride));
-        Move(SourceRow^, ABitmap.ScanLine[Y]^, AWidth * 4);
+        Move(SourceRow^, ABitmap.ScanLine[Y]^, RegionW * 4);
       end;
       // Nur bei fehlender nativer Form-Umgebung alten M2.1-Pfad verwenden.
       if NeedsFormPreview and not NativeFormDrawn then
-        DrawFormTextPreview(APageIndex, ABitmap, AWidth, AHeight, ARotation);
+        DrawFormTextPreview(APageIndex, ABitmap, AWidth, AHeight, ARotation,
+          ARegion.Left, ARegion.Top);
     finally
       FPDFBitmap_Destroy(PdfBitmap);
     end;

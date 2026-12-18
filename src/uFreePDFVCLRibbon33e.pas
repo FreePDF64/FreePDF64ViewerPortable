@@ -3426,7 +3426,7 @@ begin
     S := Trim(FZoomEdit.Text);
     S := StringReplace(S, '%', '', [rfReplaceAll]);
     S := Trim(S);
-    if TryStrToInt(S, N) and (N >= 8) and (N <= 1000) and
+    if TryStrToInt(S, N) and (N >= 8) and (N <= PDFMaxZoomPercent) and
        Assigned(FOnCommand) then
       FOnCommand(Self, 221, IntToStr(N));
     // Fokus entfernen, damit die nächste Statusaktualisierung den tatsächlichen PDF-Zoom anzeigt.

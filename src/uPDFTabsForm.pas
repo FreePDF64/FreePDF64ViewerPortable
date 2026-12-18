@@ -4243,9 +4243,9 @@ begin
         'Use the arrow buttons to change pages. Zoom in predefined steps or click 100 % for original size. '
         + 'Fit page adjusts the current page to the viewport. Switch between one/two pages and continuous/page-by-page scrolling. The View ribbon and matching Favorites commands reflect the active PDF view; the layout buttons show the current mode and their hints describe the switch.');
       AddSection('Zoom levels and default zoom',
-        'The zoom drop-down and the plus/minus buttons use the same predefined levels: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800 and 1000 %.' + sLineBreak + sLineBreak +
+        'The zoom drop-down and the plus/minus buttons use the same predefined levels: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800, 1000, 1250, 1600, 2000, 3200, 4800 and 6400 %.' + sLineBreak + sLineBreak +
         'Choose Page width, Page height, Fit page or a percentage to adjust the view. Under Options > Default view > Default zoom, select the initial zoom for newly opened PDFs, including files opened from Windows Explorer.' + sLineBreak + sLineBreak +
-        'Last zoom uses the last remembered zoom setting. The default zoom is saved locally in the INI file. For oversized pages, zoom is limited to the supported rendering size.' + sLineBreak + sLineBreak +
+        'Last zoom uses the last remembered zoom setting. The default zoom is saved locally in the INI file. At high zoom, only the visible page area is rendered. Extremely large pages or documents may still be limited by the coordinate range.' + sLineBreak + sLineBreak +
         'Restored workspaces and sessions retain their saved view settings.');
       AddSection('Split view and thumbnails',
         'Select two PDF tabs with Ctrl+Click, then choose Split view to display them side by side. Drag the divider to adjust the pane widths. Click inside a PDF or press Tab to change the active pane; a blue border identifies it.' + sLineBreak + sLineBreak +
@@ -4645,9 +4645,9 @@ begin
         'Mit den Pfeiltasten zur vorherigen oder nächsten Seite wechseln. Der direkte 100-%-Button zeigt die Originalgröße; '
         + 'die Zoomtasten verwenden feste Stufen. „Seite anpassen“ passt die aktuelle Seite an den sichtbaren Bereich an.');
       AddSection('Zoomstufen und Standardvergrößerung',
-        'Das Zoom-Dropdown und die Plus-/Minus-Schaltflächen verwenden dieselben festen Zoomstufen: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800 und 1000 %.' + sLineBreak + sLineBreak +
+        'Das Zoom-Dropdown und die Plus-/Minus-Schaltflächen verwenden dieselben festen Zoomstufen: 10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800, 1000, 1250, 1600, 2000, 3200, 4800 und 6400 %.' + sLineBreak + sLineBreak +
         'Wählen Sie „Seitenbreite“, „Seitenhöhe“, „Ganze Seite“ oder einen Prozentwert, um die Ansicht anzupassen. Unter „Optionen > Standardansicht > Standardvergrößerung“ legen Sie die Vergrößerung beim Öffnen neuer PDFs fest, auch beim Öffnen über den Windows-Explorer.' + sLineBreak + sLineBreak +
-        '„Letzte Vergrößerung“ verwendet die zuletzt gemerkte Vergrößerung. Die Standardvergrößerung wird lokal in der INI-Datei gespeichert. Bei zu großen Seiten wird die Vergrößerung auf die technisch darstellbare Größe begrenzt.' + sLineBreak + sLineBreak +
+        '„Letzte Vergrößerung“ verwendet die zuletzt gemerkte Vergrößerung. Die Standardvergrößerung wird lokal in der INI-Datei gespeichert. Bei hoher Vergrößerung wird nur der sichtbare Seitenausschnitt gerendert. Extrem große Seiten oder Dokumente können durch den Koordinatenbereich begrenzt sein.' + sLineBreak + sLineBreak +
         'Wiederhergestellte Arbeitsbereiche und Sitzungen behalten ihre gespeicherten Ansichtseinstellungen.');
       AddSection('Zweifensteransicht und Miniaturen',
         'Mit Strg+Klick zwei PDF-Registerkarten auswählen und über „Ansicht teilen“ nebeneinander anzeigen. Den Mitteltrenner mit der Maus verschieben, um die Fensterbreiten anzupassen.' + sLineBreak + sLineBreak +
@@ -5808,7 +5808,7 @@ begin
     0: FLastPDFZoom := -1;
     1: FLastPDFZoom := 0;
     4: FLastPDFZoom := -3;
-  else FLastPDFZoom := EnsureRange(P, 8, 1000); end;
+  else FLastPDFZoom := EnsureRange(P, 8, PDFMaxZoomPercent); end;
 end;
 
 // Alte INI-Werte 0..4 bleiben unverändert interpretierbar.
@@ -5860,7 +5860,7 @@ begin
     -1: Selected := Defaults[0];
     -3: Selected := Defaults[2];
     -4: Selected := Defaults[3];
-    8..1000: Selected := IntToStr(FDefaultZoom) + ' %';
+    8..PDFMaxZoomPercent: Selected := IntToStr(FDefaultZoom) + ' %';
   else Selected := Defaults[1]; end;
   FVCLRibbon.SetComboValue(243, Selected);
 end;

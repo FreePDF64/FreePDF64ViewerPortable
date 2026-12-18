@@ -938,9 +938,8 @@ end;
 procedure TPDFBrowserForm.SetPDFZoomPercent(APercent: Integer);
 begin
   if (FPDFiumView = nil) or not FNavigationSucceeded or IsBasicImage then Exit;
-  if (APercent < 8) or (APercent > 1000) then Exit;
-  FPDFiumView.RestoreWorkspaceView(APercent * FPDFiumView.CurrentPPI / 7200.0,
-    False, FPDFiumView.WorkspaceScrollX, FPDFiumView.WorkspaceScrollY);
+  if (APercent < 8) or (APercent > PDFMaxZoomPercent) then Exit;
+  FPDFiumView.SetZoomPercent(APercent);
 end;
 
 procedure TPDFBrowserForm.ZoomPDF(AIncrease: Boolean);

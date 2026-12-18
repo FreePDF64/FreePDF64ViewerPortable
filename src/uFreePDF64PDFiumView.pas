@@ -11,8 +11,10 @@ uses
   System.NetEncoding, System.Character, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, uFreePDF64PDFiumCore, uPDFSignatureDialog, uPDFSignatureLibrary, uPDFMetadataEditor, uPDFEncryption;
 
 const
-  PDFZoomSteps: array[0..14] of Integer =
-    (10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800, 1000);
+  PDFMaxZoomPercent = 6400;
+  PDFZoomSteps: array[0..20] of Integer =
+    (10, 25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400, 600, 800,
+      1000, 1250, 1600, 2000, 3200, 4800, PDFMaxZoomPercent);
   WM_PDF_FINISH_TEXT = WM_APP + $5A2;
   WM_PDF_RESIZE_TEXT = WM_APP + $5A3;
 
@@ -153,6 +155,9 @@ type
   private
     FAfterPaint: TNotifyEvent;
     FSeparatorLeft, FSeparatorTop: Boolean;
+    FRegionMode: Boolean;
+    FBitmapRegion: TRect;
+    FBitmapPageWidth, FBitmapPageHeight: Integer;
     FNotePaintEpoch: UInt64;
     FNotePaintWidth, FNotePaintHeight, FNotePaintPage: Integer;
     FNotePaintRects: TArray<TRect>;
@@ -263,7 +268,7 @@ type
     FArrowKey: Word;
     FWheelSpeed: Double;
     FScrollPixelCarry: Double;
-    FLastScrollPosition: Integer;
+    FLastScrollPosition, FLastHorzScrollPosition: Integer;
     FRenderScrollDirection: Integer;
     FLastPageRenderFinished: UInt64;
     FScrollRenderPending: Boolean;
@@ -709,12 +714,15 @@ type
       WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure ZoomClick(Sender: TObject);
     procedure Zoom100Click(Sender: TObject);
-    procedure ZoomByFactor(AFactor: Double);
+    procedure ZoomByFactor(AFactor: Double; AAtMouse: Boolean = False);
     procedure FitClick(Sender: TObject);
     procedure PrintClick(Sender: TObject);
     procedure HelpClick(Sender: TObject);
     procedure ResizeView(Sender: TObject);
     procedure PaintPage(APreservePage: Boolean = False);
+    function VisibleImageRegion(Img: TPDFiumImage; out R: TRect): Boolean;
+    procedure RenderPageImage(APage: Integer);
+    procedure DrawRegionLiveStroke(Img: TPDFiumImage);
     function GetFirstPageReady: Boolean;
     function GetIsAcroForm: Boolean;
   protected
@@ -771,6 +779,7 @@ type
     procedure TogglePDFObjectEditing;
     procedure RefreshLanguage;
     procedure SetFullScreenDisplay(AEnabled: Boolean);
+    procedure SetZoomPercent(APercent: Integer);
     procedure ZoomIn;
     procedure ZoomOut;
     procedure ReleasePDFForExternalChange;
@@ -1830,15 +1839,67 @@ procedure TPDFiumImage.Paint;
 var
   B: TBitmap;
   C: TCanvas;
-  R, Clip: TRect;
-  ClipKind: Integer;
+  R, Clip, Dest, Src: TRect;
+  ClipKind, DW, DH, SW, SH: Integer;
   OldBrushColor: COLORREF;
   Copied: Boolean;
 begin
   Copied := False;
+  // Ausschnittsbilder nie durch TImage auf die komplette Seite strecken.
+  // Auch eine alte Bitmap waehrend eines Zoomschritts nur im sichtbaren
+  // Bereich skalieren; kein GDI-Zielpuffer in voller Seitengroesse.
+  if FRegionMode or ((FBitmapPageWidth > 0) and
+      ((FBitmapRegion.Right - FBitmapRegion.Left <> FBitmapPageWidth) or
+       (FBitmapRegion.Bottom - FBitmapRegion.Top <> FBitmapPageHeight))) then
+  begin
+    C := TPDFGraphicCanvasAccess(Self).Canvas;
+    ClipKind := GetClipBox(C.Handle, Clip);
+    if ClipKind = NULLREGION then Exit;
+    if ClipKind = ERROR then Exit;
+    if not IntersectRect(Clip, Clip, ClientRect) then Exit;
+    R := Rect(0, 0, 0, 0);
+    if (Picture.Graphic is TBitmap) and (FBitmapPageWidth > 0) and
+       (FBitmapPageHeight > 0) then
+    begin
+      B := TBitmap(Picture.Graphic);
+      if not B.Empty then
+      begin
+        Dest := Rect(Round(Double(FBitmapRegion.Left) * Width / FBitmapPageWidth),
+          Round(Double(FBitmapRegion.Top) * Height / FBitmapPageHeight),
+          Round(Double(FBitmapRegion.Right) * Width / FBitmapPageWidth),
+          Round(Double(FBitmapRegion.Bottom) * Height / FBitmapPageHeight));
+        DW := Dest.Right - Dest.Left;
+        DH := Dest.Bottom - Dest.Top;
+        if (DW > 0) and (DH > 0) and IntersectRect(R, Clip, Dest) then
+        begin
+          if (R.Left <> Clip.Left) or (R.Top <> Clip.Top) or
+             (R.Right <> Clip.Right) or (R.Bottom <> Clip.Bottom) then
+            Winapi.Windows.FillRect(C.Handle, Clip, GetStockObject(WHITE_BRUSH));
+          if (DW = B.Width) and (DH = B.Height) then
+            BitBlt(C.Handle, R.Left, R.Top, R.Width, R.Height,
+              B.Canvas.Handle, R.Left - Dest.Left, R.Top - Dest.Top, SRCCOPY)
+          else
+          begin
+            Src := Rect(Floor(Double(R.Left - Dest.Left) * B.Width / DW),
+              Floor(Double(R.Top - Dest.Top) * B.Height / DH),
+              Ceil(Double(R.Right - Dest.Left) * B.Width / DW),
+              Ceil(Double(R.Bottom - Dest.Top) * B.Height / DH));
+            SW := Src.Right - Src.Left;
+            SH := Src.Bottom - Src.Top;
+            if (SW > 0) and (SH > 0) then
+              StretchBlt(C.Handle, R.Left, R.Top, R.Width, R.Height,
+                B.Canvas.Handle, Src.Left, Src.Top, SW, SH, SRCCOPY);
+          end;
+        end;
+      end;
+    end;
+    if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+      Winapi.Windows.FillRect(C.Handle, Clip, GetStockObject(WHITE_BRUSH));
+    Copied := True;
+  end;
   // Nur fertige, unskalierte und undurchsichtige Seiten direkt kopieren.
   // Zoomvorschau, transparente Bilder und Platzhalter bleiben bei TImage.
-  if (Picture.Graphic is TBitmap) and not Stretch and not Transparent then
+  if not Copied and (Picture.Graphic is TBitmap) and not Stretch and not Transparent then
   begin
     B := TBitmap(Picture.Graphic);
     if not B.Empty and not B.Transparent and (B.AlphaFormat = afIgnored) and
@@ -2543,6 +2604,7 @@ var
   CacheNotes: Boolean;
   NoteRects: TArray<TRect>;
 begin
+  if Sender is TPDFiumImage then DrawRegionLiveStroke(TPDFiumImage(Sender));
   DrawMeasurement(Sender);
   DrawObjectSelection(Sender);
   // Transparente Signaturvorschau auf der PDF-Seite (nicht im PDF gespeichert).
@@ -2742,7 +2804,9 @@ begin
     end;
   end;
   if (FCore = nil) or (FPage < 0) or (FPage >= FPages.Count) then Exit;
-  if (Sender = FPages[FPage]) and GetFirstPageReady and
+  if ((Sender = FPages[FPage]) or
+      ((Sender is TPDFiumImage) and TPDFiumImage(Sender).FRegionMode and
+       (Abs(TPDFiumImage(Sender).Tag - FPage) <= 1))) and GetFirstPageReady and
      Assigned(FOnFirstPagePaint) then
     FOnFirstPagePaint(Self);
 end;
@@ -4570,6 +4634,17 @@ end;
 
 procedure TFreePDF64PDFiumView.FinishPreparedOpen;
 begin
+  for var I := 0 to FPages.Count - 1 do
+  begin
+    PageImage(I).Visible := False;
+    PageImage(I).Picture.Assign(nil);
+    PageImage(I).FBitmapRegion := Rect(0, 0, 0, 0);
+    PageImage(I).FBitmapPageWidth := 0;
+    PageImage(I).FBitmapPageHeight := 0;
+  end;
+  SetLength(FLoadedPages, 0);
+  FScroll.HorzScrollBar.Position := 0;
+  FScroll.VertScrollBar.Position := 0;
   FObjectDocumentWarningAccepted := False;
   SetLength(FObjectRiskAccepted, 0);
   FObjectEditMode := False;
@@ -4678,7 +4753,7 @@ begin
   case FInitialZoomChoice of
     -1: begin FViewMode := 0; FViewSelect.ItemIndex := 0; end;
     -3: begin FViewMode := 4; FViewSelect.ItemIndex := 4; end;
-    8..1000: begin
+    8..PDFMaxZoomPercent: begin
       FFitMode := False;
       FViewMode := 3;
       FViewSelect.ItemIndex := 3;
@@ -5290,10 +5365,7 @@ begin
       for PageIndex := 0 to High(FLoadedPages) do
         if FLoadedPages[PageIndex] then
         begin
-          FCore.RenderPage(PageIndex, PageImage(PageIndex).Picture.Bitmap,
-            PageImage(PageIndex).Width, PageImage(PageIndex).Height);
-          DrawPageStrokes(PageIndex);
-          PageImage(PageIndex).Invalidate;
+          RenderPageImage(PageIndex);
         end;
     if FCore.PageCount > 0 then UpdateVisiblePage;
     Exit;
@@ -5398,11 +5470,7 @@ begin
   for I := 0 to High(FLoadedPages) do
     if FLoadedPages[I] and (Abs(I - AMatch.PageIndex) <= 2) then
     begin
-      FCore.RenderPage(I, PageImage(I).Picture.Bitmap,
-        PageImage(I).Width, PageImage(I).Height);
-      DrawPageStrokes(I);
-      DrawSearchHighlight(I);
-      PageImage(I).Invalidate;
+      RenderPageImage(I);
     end;
 end;
 
@@ -5491,20 +5559,12 @@ begin
     if (OldPage >= 0) and (OldPage <= High(FLoadedPages)) and
        FLoadedPages[OldPage] and (PageImage(OldPage) <> nil) then
     begin
-      FCore.RenderPage(OldPage, PageImage(OldPage).Picture.Bitmap,
-        PageImage(OldPage).Width, PageImage(OldPage).Height);
-      DrawPageStrokes(OldPage);
-      DrawSearchHighlight(OldPage);
-      PageImage(OldPage).Invalidate;
+      RenderPageImage(OldPage);
     end;
     if (Pg <> OldPage) and (Pg >= 0) and (Pg <= High(FLoadedPages)) and
        FLoadedPages[Pg] and (PageImage(Pg) <> nil) then
     begin
-      FCore.RenderPage(Pg, PageImage(Pg).Picture.Bitmap,
-        PageImage(Pg).Width, PageImage(Pg).Height);
-      DrawPageStrokes(Pg);
-      DrawSearchHighlight(Pg);
-      PageImage(Pg).Invalidate;
+      RenderPageImage(Pg);
     end;
     if FPage <> Pg then ShowPage(Pg);
     EnsureSearchMatchVisible(Pg, Idx, Cnt);
@@ -5561,6 +5621,10 @@ begin
   else
     FScroll.VertScrollBar.Position := 0;
 
+  Img := PageImage(APage);
+  if (Img <> nil) and Img.Visible and
+     ((Img.Left >= FScroll.ClientWidth) or (Img.Left + Img.Width <= 0)) then
+    FScroll.HorzScrollBar.Position := Max(0, FScroll.HorzScrollBar.Position + Img.Left);
   FPage := APage;
   FLastScrollPosition := FScroll.VertScrollBar.Position;
   FRenderPending := True;
@@ -6040,9 +6104,9 @@ begin
   if ssCtrl in Shift then
   begin
     if WheelDelta > 0 then
-      ZoomByFactor(1.10)
+      ZoomByFactor(1.10, True)
     else
-      ZoomByFactor(1 / 1.10);
+      ZoomByFactor(1 / 1.10, True);
     Exit;
   end;
   // Windows-Mausradeinstellungen mit DPI-skalierter logischer Zeilenhöhe.
@@ -6249,7 +6313,7 @@ begin
     FViewMode := 3;
     FViewSelect.ItemIndex := 3;
     FZoom := Max(8.0 * CurrentPPI / 7200.0,
-                 Min(1000.0 * CurrentPPI / 7200.0, AZoom));
+                 Min(PDFMaxZoomPercent * CurrentPPI / 7200.0, AZoom));
     FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
     PaintPage;
   end;
@@ -6357,87 +6421,85 @@ begin
   if FOutlinePanel.Visible <> ASidebar then ToggleOutline(nil);
 end;
 
-procedure TFreePDF64PDFiumView.ZoomByFactor(AFactor: Double);
+procedure TFreePDF64PDFiumView.ZoomByFactor(AFactor: Double; AAtMouse: Boolean);
 var
   Img: TPDFiumImage;
-  AnchorPage, I, Distance, BestDistance: Integer;
-  OldImageY, OldImageH, NewImageY, NewImageH: Integer;
-  AnchorScreenY, NewScrollPos, MaxScrollPos: Integer;
-  AnchorRatio: Double;
-  AnchorOffset: Integer;
-  P: TPoint;
+  AnchorPage, I, BestDistance, Distance, NewX, NewY: Integer;
+  Anchor, P, Offset: TPoint;
+  RatioX, RatioY, TargetZoom: Double;
 begin
   StopWheelScroll;
-
-  FinishInlineFormEdit(True);
   if (FCore = nil) or (FCore.PageCount = 0) then Exit;
-
-  // Den Zoomanker aus der sichtbaren Seitengeometrie bestimmen.
-  // FPage wird anhand eines anderen Bezugspunkts im Viewport ermittelt.
-  AnchorPage := EnsureRange(FPage, 0, FCore.PageCount - 1);
-  AnchorScreenY := FScroll.ClientHeight div 2;
-  if FContinuous then
+  TargetZoom := EnsureRange(FZoom * AFactor, 8.0 * CurrentPPI / 7200.0,
+    PDFMaxZoomPercent * CurrentPPI / 7200.0);
+  if Abs(TargetZoom - FZoom) < 0.000001 then Exit;
+  FinishInlineFormEdit(True);
+  Anchor := Point(FScroll.ClientWidth div 2, FScroll.ClientHeight div 2);
+  if AAtMouse then
   begin
-    BestDistance := MaxInt;
-    for I := 0 to FPages.Count - 1 do
+    P := FScroll.ScreenToClient(Mouse.CursorPos);
+    if PtInRect(FScroll.ClientRect, P) then Anchor := P;
+  end;
+  AnchorPage := EnsureRange(FPage, 0, FCore.PageCount - 1);
+  BestDistance := MaxInt;
+  for I := 0 to FPages.Count - 1 do
+  begin
+    Img := PageImage(I);
+    if (Img = nil) or not Img.Visible or (Img.Height <= 0) then Continue;
+    Distance := Max(0, Max(Img.Left - Anchor.X, Anchor.X - (Img.Left + Img.Width))) +
+      Max(0, Max(Img.Top - Anchor.Y, Anchor.Y - (Img.Top + Img.Height)));
+    if Distance < BestDistance then
     begin
-      Img := PageImage(I);
-      if (Img = nil) or not Img.Visible or (Img.Height <= 0) then Continue;
-      P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
-      Distance := Max(0, Max(P.Y - AnchorScreenY,
-        AnchorScreenY - (P.Y + Img.Height)));
-      if Distance < BestDistance then
-      begin
-        BestDistance := Distance;
-        AnchorPage := I;
-        if Distance = 0 then Break;
-      end;
+      BestDistance := Distance;
+      AnchorPage := I;
+      if Distance = 0 then Break;
     end;
   end;
   Img := PageImage(AnchorPage);
-  AnchorRatio := 0.5;
-  AnchorOffset := 0;
-  if (Img <> nil) and (Img.Height > 0) then
+  RatioX := 0.5;
+  RatioY := 0.5;
+  Offset := Point(0, 0);
+  if (Img <> nil) and (Img.Width > 0) and (Img.Height > 0) then
   begin
-    P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
-    OldImageY := P.Y;
-    OldImageH := Img.Height;
-    AnchorRatio := EnsureRange((AnchorScreenY - OldImageY) / OldImageH,
-      0.0, 1.0);
-    // Liegt die Mitte im Seitenabstand, den Abstand zur Seitenkante erhalten.
-    AnchorOffset := AnchorScreenY - OldImageY - Round(AnchorRatio * OldImageH);
+    RatioX := EnsureRange((Anchor.X - Img.Left) / Img.Width, 0.0, 1.0);
+    RatioY := EnsureRange((Anchor.Y - Img.Top) / Img.Height, 0.0, 1.0);
+    Offset := Point(Anchor.X - Img.Left - Round(RatioX * Img.Width),
+      Anchor.Y - Img.Top - Round(RatioY * Img.Height));
   end;
-
   FFitMode := False;
   FViewMode := 3;
   FViewSelect.ItemIndex := 3;
-  FZoom := Max(8.0 * CurrentPPI / 7200.0,
-               Min(1000.0 * CurrentPPI / 7200.0, FZoom * AFactor));
-  // Alte Bitmap als skalierte Vorschau zeigen. PDFium erst rendern,
-  // wenn fuer 100 ms kein weiterer Zoomschritt eingetroffen ist.
+  FZoom := TargetZoom;
   FZoomRenderPending := True;
   FLastZoomTick := GetTickCount64;
   PaintPage;
-
-  // LayoutAllPages hat die Bildgroessen neu berechnet. Scrolloffset anhand
-  // desselben relativen Punktes der gleichen PDF-Seite korrigieren.
   Img := PageImage(AnchorPage);
-  if (Img <> nil) and (Img.Height > 0) then
+  if (Img <> nil) and Img.Visible then
   begin
-    P := FScroll.ScreenToClient(Img.ClientToScreen(Point(0, 0)));
-    NewImageY := P.Y;
-    NewImageH := Img.Height;
-    NewScrollPos := FScroll.VertScrollBar.Position + NewImageY +
-      Round(AnchorRatio * NewImageH) + AnchorOffset - FScroll.ClientHeight div 2;
-    MaxScrollPos := Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight);
-    FScroll.VertScrollBar.Position := EnsureRange(NewScrollPos, 0, MaxScrollPos);
+    NewX := FScroll.HorzScrollBar.Position + Img.Left +
+      Round(RatioX * Img.Width) + Offset.X - Anchor.X;
+    NewY := FScroll.VertScrollBar.Position + Img.Top +
+      Round(RatioY * Img.Height) + Offset.Y - Anchor.Y;
+    FScroll.HorzScrollBar.Position := EnsureRange(NewX, 0,
+      Max(0, FScroll.HorzScrollBar.Range - FScroll.ClientWidth));
+    FScroll.VertScrollBar.Position := EnsureRange(NewY, 0,
+      Max(0, FScroll.VertScrollBar.Range - FScroll.ClientHeight));
   end;
-
   FLastScrollPosition := FScroll.VertScrollBar.Position;
+  FLastHorzScrollPosition := FScroll.HorzScrollBar.Position;
   UpdateVisiblePage;
-  // Bildgroesse hat sich geaendert. Rahmengeometrie neu
-  // aus PDF-Koordinaten berechnen statt alte Pixelmasse beizubehalten.
   UpdateFormFocusFrame;
+end;
+
+procedure TFreePDF64PDFiumView.SetZoomPercent(APercent: Integer);
+begin
+  if (FCore = nil) or (FCore.PageCount = 0) or (FZoom <= 0) then Exit;
+  ZoomByFactor(EnsureRange(APercent, 8, PDFMaxZoomPercent) * CurrentPPI /
+    (7200.0 * FZoom));
+  // Eine explizite Prozentwahl beendet den Fit-Modus auch bei gleichem Zoom.
+  FFitMode := False;
+  FViewMode := 3;
+  FViewSelect.ItemIndex := 3;
 end;
 
 procedure TFreePDF64PDFiumView.ZoomIn;
@@ -7832,6 +7894,19 @@ begin
     // Nur die zwei getauschten Positionen muessen ihre Bilder tauschen.
     if (Index < FPages.Count) and (Target < FPages.Count) then
     begin
+      if PageImage(Index).FRegionMode or PageImage(Target).FRegionMode or
+         (PageImage(Index).FBitmapPageWidth <> PageImage(Index).Picture.Bitmap.Width) or
+         (PageImage(Target).FBitmapPageWidth <> PageImage(Target).Picture.Bitmap.Width) or
+         (PageImage(Index).FBitmapPageHeight <> PageImage(Index).Picture.Bitmap.Height) or
+         (PageImage(Target).FBitmapPageHeight <> PageImage(Target).Picture.Bitmap.Height) then
+      begin
+        PageImage(Index).Picture.Assign(nil);
+        PageImage(Target).Picture.Assign(nil);
+        if Index < Length(FLoadedPages) then FLoadedPages[Index] := False;
+        if Target < Length(FLoadedPages) then FLoadedPages[Target] := False;
+      end
+      else
+      begin
       SwapPicture := TPicture.Create;
       try
         SwapPicture.Assign(PageImage(Index).Picture);
@@ -7839,6 +7914,16 @@ begin
         PageImage(Target).Picture.Assign(SwapPicture);
       finally
         SwapPicture.Free;
+      end;
+      var SwapW := PageImage(Index).FBitmapPageWidth;
+      var SwapH := PageImage(Index).FBitmapPageHeight;
+      var SwapRegion := PageImage(Index).FBitmapRegion;
+      PageImage(Index).FBitmapPageWidth := PageImage(Target).FBitmapPageWidth;
+      PageImage(Index).FBitmapPageHeight := PageImage(Target).FBitmapPageHeight;
+      PageImage(Index).FBitmapRegion := PageImage(Target).FBitmapRegion;
+      PageImage(Target).FBitmapPageWidth := SwapW;
+      PageImage(Target).FBitmapPageHeight := SwapH;
+      PageImage(Target).FBitmapRegion := SwapRegion;
       end;
     end;
     if (Index < Length(FLoadedPages)) and
@@ -8665,10 +8750,7 @@ begin
         if (Pg >= 0) and (Pg < Length(FLoadedPages)) and
            FLoadedPages[Pg] and (PageImage(Pg) <> nil) then
         begin
-          FCore.RenderPage(Pg, PageImage(Pg).Picture.Bitmap,
-            PageImage(Pg).Width, PageImage(Pg).Height);
-          DrawPageStrokes(Pg);
-          PageImage(Pg).Invalidate;
+          RenderPageImage(Pg);
         end;
       end;
     finally
@@ -11376,7 +11458,7 @@ begin
   finally
     Ini.Free;
   end;
-  if (Z < 800) or (Z > 100000) then
+  if (Z < 800) or (Z > PDFMaxZoomPercent * 100) then
   begin
     ShowPage(P);
     if (FScroll <> nil) and FScroll.CanFocus then FScroll.SetFocus;
@@ -11493,7 +11575,7 @@ begin
       Ini.WriteString(Section, Key, S);
       if Action = 0 then
       begin
-        Ini.WriteInteger(Section, '_zoom_' + Key, EnsureRange(Z, 800, 100000));
+        Ini.WriteInteger(Section, '_zoom_' + Key, EnsureRange(Z, 800, PDFMaxZoomPercent * 100));
         Ini.WriteInteger(Section, '_x_' + Key, RX);
         Ini.WriteInteger(Section, '_y_' + Key, RY);
       end;
@@ -13080,7 +13162,14 @@ begin
     Img := PageImage(I);
     if (Img = nil) or not Img.Visible then Continue;
     // Seiten sind direkte Kinder der ScrollBox; Top ist viewportrelativ.
-    D := Abs((Img.Top + Img.Height div 2) - Y);
+    if Img.FRegionMode then
+    begin
+      D := Max(0, Max(Img.Top - Y, Y - (Img.Top + Img.Height)));
+      if (Img.Left >= FScroll.ClientWidth) or (Img.Left + Img.Width <= 0) then
+        Inc(D, 100000000);
+    end
+    else
+      D := Abs((Img.Top + Img.Height div 2) - Y);
     if D < Dist then begin Dist := D; Best := I; end;
   end;
   // Nur eine tatsaechliche Aenderung der sichtbaren Seite soll die
@@ -13183,7 +13272,7 @@ begin
       if (FPage >= 0) and (FPage < FPages.Count) then
       begin
         ImgResize := PageImage(FPage);
-        if ImgResize <> nil then
+        if (ImgResize <> nil) and not ImgResize.FRegionMode then
         begin
           CenterX := FScroll.ScreenToClient(
             ImgResize.ClientToScreen(Point(ImgResize.Width div 2, 0))).X;
@@ -13203,6 +13292,14 @@ begin
   // Seitenwechsel durch Mausrad/Scrollleiste sofort erfassen.
   // Der nachfolgende Hintergrund-Layoutzweig beendet den Timer frueh;
   // ohne diesen Abgleich bleibt die Miniaturauswahl sonst stehen.
+  if FScroll.HorzScrollBar.Position <> FLastHorzScrollPosition then
+  begin
+    FLastHorzScrollPosition := FScroll.HorzScrollBar.Position;
+    UpdateVisiblePage;
+    FScrollRenderPending := True;
+    FLastScrollTick := GetTickCount64;
+    FRenderPending := True;
+  end;
   PositionNow := FScroll.VertScrollBar.Position;
   if PositionNow <> FLastScrollPosition then
   begin
@@ -13253,8 +13350,8 @@ begin
        ((FLastScrollTick <> 0) and
         (GetTickCount64 - FLastScrollTick < 450)) then Exit;
     // Navigation hat Vorrang vor dem sukzessiven Layout.
-    if (FPage >= 0) and (FPage < Length(FLoadedPages)) and
-       (not FLoadedPages[FPage]) then
+    if (not GetFirstPageReady) and (FPage >= 0) and
+       (FPage < Length(FLoadedPages)) and (not FLoadedPages[FPage]) then
     begin
       RenderVisiblePages;
       Exit;
@@ -13288,13 +13385,71 @@ begin
     RenderVisiblePages;
 end;
 
+function TFreePDF64PDFiumView.VisibleImageRegion(Img: TPDFiumImage;
+  out R: TRect): Boolean;
+begin
+  R := Rect(0, 0, 0, 0);
+  Result := (Img <> nil) and Img.Visible and
+    IntersectRect(R, Rect(0, 0, Img.Width, Img.Height),
+      Rect(-Img.Left, -Img.Top, FScroll.ClientWidth - Img.Left,
+        FScroll.ClientHeight - Img.Top));
+end;
+
+procedure TFreePDF64PDFiumView.RenderPageImage(APage: Integer);
+var
+  Img: TPDFiumImage;
+  R: TRect;
+  NewBitmap: TBitmap;
+begin
+  if (APage < 0) or (APage >= Length(FLoadedPages)) then Exit;
+  Img := PageImage(APage);
+  if Img = nil then Exit;
+  if not Img.Visible then
+  begin
+    Img.Picture.Assign(nil);
+    FLoadedPages[APage] := False;
+    Exit;
+  end;
+  if Img.FRegionMode then
+  begin
+    if not VisibleImageRegion(Img, R) then
+    begin
+      Img.Picture.Assign(nil);
+      FLoadedPages[APage] := False;
+      Exit;
+    end;
+    // Kleiner Vorlauf in alle Richtungen, damit Scrollen nicht fuer
+    // jeden Pixel ein erneutes PDFium-Rendering ausloest.
+    InflateRect(R, 256, 256);
+    IntersectRect(R, R, Img.ClientRect);
+  end
+  else
+    R := Img.ClientRect;
+  NewBitmap := TBitmap.Create;
+  try
+    FCore.RenderPageRegion(APage, NewBitmap, Img.Width, Img.Height, R);
+    Img.FBitmapRegion := R;
+    Img.FBitmapPageWidth := Img.Width;
+    Img.FBitmapPageHeight := Img.Height;
+    Img.Stretch := False;
+    Img.Picture.Bitmap.Assign(NewBitmap);
+    FLoadedPages[APage] := True;
+  finally
+    NewBitmap.Free;
+  end;
+  DrawPageStrokes(APage);
+  DrawSearchHighlight(APage);
+  DrawTextSelection(APage);
+  Img.Invalidate;
+end;
+
 procedure TFreePDF64PDFiumView.RenderVisiblePages;
 var
   I, BestIndex, BestDistance, Distance, TopOnScreen, BottomOnScreen: Integer;
   CachedCount, EvictIndex, EvictDistance, EffectiveCacheCount: Integer;
   ScanFirst, ScanLast, ScrollDirection: Integer;
   Img: TPDFiumImage;
-  NewBitmap: TBitmap;
+  Region: TRect;
   InView, Scrolling, VisiblePage, Ahead: Boolean;
   CacheBytes, RemovedBytes, CacheLimit: Int64;
   WheelActive, CanReplace: Boolean;
@@ -13349,6 +13504,27 @@ begin
         InView := (BottomOnScreen >= -4 * FScroll.ClientHeight) and
           (TopOnScreen <= 5 * FScroll.ClientHeight);
       if (FCore.PageCount <= 64) and not Scrolling then InView := True;
+      if Img.FRegionMode then
+      begin
+        // Keine Ausschnitte fuer unsichtbare Seiten vorladen. Auch
+        // horizontales Verschieben kann einen neuen Ausschnitt erfordern.
+        VisiblePage := VisibleImageRegion(Img, Region);
+        if not VisiblePage then
+        begin
+          if not FLoadedPages[I] and not Img.Picture.Bitmap.Empty then
+            Img.Picture.Assign(nil);
+          Continue;
+        end;
+        InView := True;
+        if FLoadedPages[I] and
+          ((Img.FBitmapPageWidth <> Img.Width) or
+           (Img.FBitmapPageHeight <> Img.Height) or
+           (Region.Left < Img.FBitmapRegion.Left) or
+           (Region.Top < Img.FBitmapRegion.Top) or
+           (Region.Right > Img.FBitmapRegion.Right) or
+           (Region.Bottom > Img.FBitmapRegion.Bottom)) then
+          FLoadedPages[I] := False;
+      end;
       // Beim Scrollen nur in Bewegungsrichtung und in unmittelbarer
       // Umgebung vorladen. Sichtbare Seiten behalten absoluten Vorrang.
       // Auch beide Seiten einer Doppelreihe sind damit Renderkandidaten.
@@ -13388,17 +13564,24 @@ begin
     CachedCount := 0;
     CacheBytes := 0;
     for I := 0 to High(FLoadedPages) do
-      if FLoadedPages[I] then
+      if I <> BestIndex then
       begin
-        Inc(CachedCount);
         Img := PageImage(I);
-        if Img <> nil then
-          Inc(CacheBytes, Int64(Img.Picture.Bitmap.Width) *
-            Img.Picture.Bitmap.Height * 4);
+        if (Img = nil) or not (Img.Picture.Graphic is TBitmap) or
+           TBitmap(Img.Picture.Graphic).Empty then Continue;
+        if not FLoadedPages[I] and not VisibleImageRegion(Img, Region) then
+        begin
+          Img.Picture.Assign(nil);
+          Continue;
+        end;
+        Inc(CachedCount);
+        Inc(CacheBytes, Int64(Img.Picture.Bitmap.Width) *
+          Img.Picture.Bitmap.Height * 4);
       end;
       Img := PageImage(BestIndex);
       VisiblePage := (Img.Top + Img.Height >= 0) and
         (Img.Top <= FScroll.ClientHeight);
+      if Img.FRegionMode then VisiblePage := VisibleImageRegion(Img, Region);
       // Zwischen spekulativen Renderauftraegen Zeit fuer Eingabe und Paint lassen.
       // Sichtbare Seiten werden niemals durch diese Pause verzoegert.
       if not VisiblePage and (WheelActive or Scrolling) and
@@ -13440,20 +13623,7 @@ begin
           Exit;
         end;
       end;
-      // Rendern in einen separaten Puffer: keine leere/halbfertige Seite.
-      NewBitmap := TBitmap.Create;
-      try
-        FCore.RenderPage(BestIndex, NewBitmap, Img.Width, Img.Height);
-        Img.Picture.Bitmap.Assign(NewBitmap);
-        Img.Stretch := False;
-        FLoadedPages[BestIndex] := True;
-      finally
-        NewBitmap.Free;
-      end;
-      DrawPageStrokes(BestIndex);
-      DrawSearchHighlight(BestIndex);
-      DrawTextSelection(BestIndex);
-      Img.Invalidate;
+      RenderPageImage(BestIndex);
       FLastPageRenderFinished := GetTickCount64;
     end;
 
@@ -13488,7 +13658,8 @@ begin
             BottomOnScreen := TopOnScreen + Img.Height;
             // Aktuell sichtbare Seiten im Rendercache behalten.
             if Img.Visible and (BottomOnScreen >= 0) and
-              (TopOnScreen <= FScroll.ClientHeight) then Continue;
+              (TopOnScreen <= FScroll.ClientHeight) and
+              (not Img.FRegionMode or VisibleImageRegion(Img, Region)) then Continue;
           end;
           if Distance > EvictDistance then
           begin
@@ -13520,7 +13691,7 @@ var
   PairPW, PairPH, MaxPairWidth, MaxPairHeight, QW, QH: Single;
   PreviousScrollY, PreviousScrollX: Integer;
   LayoutWidth: Integer;
-  SafeZoom, AnchorRatio: Double;
+  SafeZoom, AnchorRatio, TotalHeight, MaxDimension: Double;
   AnchorPage, AnchorTop, AnchorOffset, OldHeight: Integer;
   AnchorValid: Boolean;
 begin
@@ -13629,15 +13800,27 @@ begin
           S := (FScroll.ClientHeight - 32) / PH;
       FZoom := Max(0.1, Min(5.0, S));
     end;
-    // Nur bereits aufgebaute Seiten prüfen; keine zusätzlichen PDF-Seiten laden.
-    // Die Bitmap-Grenze gilt für physische Pixel, auch bei hoher DPI.
+    // Geometrie und Rastergroesse voneinander trennen. Nur die
+    // Integer-Koordinaten des VCL-Layouts brauchen eine Sicherheitsgrenze.
+    // Bei extremen Formaten / Dokumentlaengen bleibt der echte Zoom im
+    // Status sichtbar, statt Koordinaten nachtraeglich abzuschneiden.
     SafeZoom := FZoom;
+    MaxDimension := 1;
+    TotalHeight := 0;
     for I := 0 to Min(FCore.PageCount, Max(1, FLayoutPageLimit)) - 1 do
     begin
       if not CachedPageSize(I, PW, PH) then
       begin PW := 595; PH := 842; end;
-      if Max(PW, PH) > 0 then
-        SafeZoom := Min(SafeZoom, 12000.0 / Max(PW, PH));
+      MaxDimension := Max(MaxDimension, Max(PW, PH));
+      TotalHeight := TotalHeight + Max(1, PH);
+    end;
+    SafeZoom := Min(SafeZoom, 1000000.0 / MaxDimension);
+    // Noch nicht aufgebaute Seiten konservativ einplanen, ohne sie zu laden.
+    if FContinuous then
+    begin
+      TotalHeight := TotalHeight +
+        Double(Max(0, FCore.PageCount - FLayoutPageLimit)) * 842;
+      SafeZoom := Min(SafeZoom, 1000000000.0 / Max(1.0, TotalHeight));
     end;
     FZoom := SafeZoom;
     // Zoom auch beim ersten Laden und nach Arbeitsbereich-Wiederherstellung anzeigen.
@@ -13656,8 +13839,6 @@ begin
       end;
       W := Max(1, Round(PW * FZoom));
       H := Max(1, Round(PH * FZoom));
-      W := Min(12000, W);
-      H := Min(12000, H);
       if I = 0 then Img := FImage
       else if I < FPages.Count then
         Img := TPDFiumImage(FPages[I])
@@ -13675,19 +13856,29 @@ begin
         Img.OnMouseWheel := ScrollMouseWheel;
         FPages.Add(Img);
       end;
-      // Gecachte Bitmap nur verwerfen, wenn sich die Rendergroesse
-      // geaendert hat. Das spart PDFium-Rendering beim Vollbildwechsel.
-      if (Img.Picture.Bitmap.Width <> W) or
-         (Img.Picture.Bitmap.Height <> H) then
+      // Normale Seiten behalten den bestehenden Vollseiten-Cache.
+      // Ab 64 MiB pro Seite (oder sehr langer Kante) nur Ausschnitte.
+      Img.FRegionMode := (Int64(W) * H > Int64(16) * 1024 * 1024) or
+        (W > 12000) or (H > 12000);
+      if (Img.FBitmapPageWidth <> W) or (Img.FBitmapPageHeight <> H) or
+         Img.Picture.Bitmap.Empty then
       begin
-        // Altes Seitenbild bis zum vollstaendigen Rendern behalten.
-        // Nur bei gleichem Seitenverhaeltnis voruebergehend skalieren.
-        // Bei abweichendem Verhaeltnis darf es nicht verzerrt werden.
-        Img.Stretch := (Img.Picture.Bitmap.Width > 0) and
-          (Img.Picture.Bitmap.Height > 0) and
+        Img.Stretch := not Img.FRegionMode and
+          (Img.FBitmapRegion.Left = 0) and (Img.FBitmapRegion.Top = 0) and
+          (Img.FBitmapRegion.Right = Img.FBitmapPageWidth) and
+          (Img.FBitmapRegion.Bottom = Img.FBitmapPageHeight) and
+          (Img.Picture.Bitmap.Width > 0) and (Img.Picture.Bitmap.Height > 0) and
           (Abs((Img.Picture.Bitmap.Width / Img.Picture.Bitmap.Height) -
                (W / H)) < 0.005);
         FLoadedPages[I] := False;
+        // Nur den unmittelbar sichtbaren Altbestand als Zoomvorschau
+        // behalten; alte grosse Bitmaps ferner Seiten freigeben.
+        if (Img.FRegionMode or
+            (Img.FBitmapPageWidth <> Img.Picture.Bitmap.Width) or
+            (Img.FBitmapPageHeight <> Img.Picture.Bitmap.Height)) and
+           ((Img.Top + Img.Height < PreviousScrollY - FScroll.ClientHeight) or
+            (Img.Top > PreviousScrollY + 2 * FScroll.ClientHeight)) then
+          Img.Picture.Assign(nil);
       end
       else
         Img.Stretch := False;
@@ -13805,10 +13996,18 @@ begin
 end;
 
 function TFreePDF64PDFiumView.GetFirstPageReady: Boolean;
+var
+  I: Integer;
+  R: TRect;
 begin
   Result := (FCore <> nil) and (FCore.PageCount > 0) and
     (Length(FLoadedPages) > FPage) and (FPage >= 0) and
     FLoadedPages[FPage];
+  if not Result and FTwoPage and (FPage >= 0) then
+    for I := Max(0, FPage - 1) to Min(FPages.Count - 1, FPage + 1) do
+      if (I < Length(FLoadedPages)) and FLoadedPages[I] and
+         PageImage(I).FRegionMode and VisibleImageRegion(PageImage(I), R) then
+        Exit(True);
 end;
 
 procedure TFreePDF64PDFiumView.GetPreparationProgress(
@@ -14149,6 +14348,31 @@ begin
   end;
 end;
 
+procedure TFreePDF64PDFiumView.DrawRegionLiveStroke(Img: TPDFiumImage);
+var
+  C: TCanvas;
+  X, Y, I: Integer;
+  P: TPDFInkPoint;
+  First: Boolean;
+begin
+  if not Img.FRegionMode or (FCurrentStroke = nil) or
+     FCurrentStroke.IsCover or (Img.Tag <> FStrokePage) then Exit;
+  C := TPDFGraphicCanvasAccess(Img).Canvas;
+  C.Pen.Color := FCurrentStroke.StrokeColor;
+  C.Pen.Width := Max(1, Round(FCurrentStroke.LineWidth * FZoom));
+  C.Pen.Style := psSolid;
+  First := True;
+  for I := 0 to FCurrentStroke.Count - 1 do
+  begin
+    P := FCurrentStroke[I];
+    if not FCore.PagePointToDevice(Img.Tag, Img.Width, Img.Height, P.X, P.Y, X, Y) then Continue;
+    if First then
+    begin C.MoveTo(X, Y); First := False; end
+    else C.LineTo(X, Y);
+  end;
+  C.Pen.Width := 1;
+end;
+
 procedure TFreePDF64PDFiumView.DrawLivePreview;
 var
   Img: TPDFiumImage;
@@ -14158,9 +14382,15 @@ var
   First: Boolean;
 begin
   if FCurrentStroke = nil then Exit;
-  if (not FCurrentStroke.IsCover) and (FPreviewBitmap = nil) then Exit;
   if (FStrokePage < 0) or (FStrokePage >= FPages.Count) then Exit;
   Img := PageImage(FStrokePage);
+  if Img.FRegionMode then
+  begin
+    Img.Invalidate;
+    Img.Update;
+    Exit;
+  end;
+  if (not FCurrentStroke.IsCover) and (FPreviewBitmap = nil) then Exit;
   B := Img.Picture.Bitmap;
   if FCurrentStroke.IsCover then
   begin
@@ -14210,10 +14440,7 @@ begin
     if (I >= Length(FLoadedPages)) or not FLoadedPages[I] then Continue;
     Img := PageImage(I);
     if Img = nil then Continue;
-    FCore.RenderPage(I, Img.Picture.Bitmap, Img.Width, Img.Height);
-    DrawPageStrokes(I);
-    DrawSearchHighlight(I);
-    DrawTextSelection(I);
+    RenderPageImage(I);
     Img.Invalidate;
   end;
 end;
@@ -14221,7 +14448,7 @@ end;
 procedure TFreePDF64PDFiumView.DrawTextSelection(APage: Integer);
 var
   A, B, StartChar, EndChar, I, X1, Y1, X2, Y2: Integer;
-  BorderRect: TRect;
+  BorderRect, FillRectLocal, BitmapBounds: TRect;
   Img: TPDFiumImage;
   Boxes: TArray<TPDFInkRect>;
   Box: TPDFInkRect;
@@ -14250,6 +14477,7 @@ begin
     if APage = B then EndChar := FSelAnchorChar + 1 else EndChar := FCore.TextCharCount(APage);
   end;
   if EndChar <= StartChar then Exit;
+  BitmapBounds := Rect(0, 0, Img.Picture.Bitmap.Width, Img.Picture.Bitmap.Height);
   Boxes := FCore.MatchCharRects(APage, StartChar, EndChar - StartChar);
   Overlay := TBitmap.Create;
   try
@@ -14264,8 +14492,12 @@ begin
          FCore.PagePointToDevice(APage, Img.Width, Img.Height, Box.Right, Box.Bottom, X2, Y2) then
         if (X1 <> X2) and (Y1 <> Y2) then
           begin
+            Dec(X1, Img.FBitmapRegion.Left); Dec(X2, Img.FBitmapRegion.Left);
+            Dec(Y1, Img.FBitmapRegion.Top); Dec(Y2, Img.FBitmapRegion.Top);
+            if not IntersectRect(FillRectLocal, BitmapBounds,
+              Rect(Min(X1, X2), Min(Y1, Y2), Max(X1, X2), Max(Y1, Y2))) then Continue;
             Winapi.Windows.AlphaBlend(Img.Picture.Bitmap.Canvas.Handle,
-              Min(X1, X2), Min(Y1, Y2), Abs(X2-X1), Abs(Y2-Y1),
+              FillRectLocal.Left, FillRectLocal.Top, FillRectLocal.Width, FillRectLocal.Height,
               Overlay.Canvas.Handle, 0, 0, 1, 1, Blend);
             // Grosszuegiger hellblauer Auswahlrahmen mit Abstand zu den Buchstaben.
             // An den Bildraendern begrenzen, damit kein Zeichnen ausserhalb erfolgt.
@@ -14564,10 +14796,7 @@ begin
   if (APage >= 0) and (APage < Length(FLoadedPages)) and
      FLoadedPages[APage] and (PageImage(APage) <> nil) then
   begin
-    FCore.RenderPage(APage, PageImage(APage).Picture.Bitmap,
-      PageImage(APage).Width, PageImage(APage).Height);
-    DrawPageStrokes(APage);
-    PageImage(APage).Invalidate;
+    RenderPageImage(APage);
   end;
 end;
 
@@ -14648,10 +14877,7 @@ begin
   if (APageIndex >= 0) and (APageIndex < Length(FLoadedPages)) and
      FLoadedPages[APageIndex] then
   begin
-    FCore.RenderPage(APageIndex, PageImage(APageIndex).Picture.Bitmap,
-      PageImage(APageIndex).Width, PageImage(APageIndex).Height);
-    DrawPageStrokes(APageIndex);
-    PageImage(APageIndex).Invalidate;
+    RenderPageImage(APageIndex);
     // Nach Austausch der Bitmap ist synchrones Neuzeichnen erforderlich:
     // Sonst kann die Objektauswahl bis zur nächsten
     // unabhängigen WM_PAINT-Nachricht verschwinden (z. B. bei Mausbewegung oder Scrollen).
@@ -15059,10 +15285,7 @@ begin
       if (FTextEditorPage >= 0) and (FTextEditorPage < Length(FLoadedPages)) and
          FLoadedPages[FTextEditorPage] then
       begin
-        FCore.RenderPage(FTextEditorPage, PageImage(FTextEditorPage).Picture.Bitmap,
-          PageImage(FTextEditorPage).Width, PageImage(FTextEditorPage).Height);
-        DrawPageStrokes(FTextEditorPage);
-        PageImage(FTextEditorPage).Invalidate;
+        RenderPageImage(FTextEditorPage);
       end;
       UpdateSaveState;
       UpdateTextUndoButtons;
@@ -15662,6 +15885,13 @@ var
   BlockedForms, BlockedShadings, BlockedOther: Integer;
   RiskTransparency: Boolean;
 begin
+  if (Sender is TPDFiumImage) and
+     ((TPDFiumImage(Sender).Width > 32767) or (TPDFiumImage(Sender).Height > 32767)) then
+  begin
+    var FullPoint := TPDFiumImage(Sender).ScreenToClient(Mouse.CursorPos);
+    X := FullPoint.X;
+    Y := FullPoint.Y;
+  end;
   if FLinkPlacement and (Sender is TPDFiumImage) and (Button<>mbMiddle) then
   begin
     Img := TPDFiumImage(Sender);
@@ -16014,7 +16244,10 @@ begin
     var LinkRect: TRect;
     if FCore.GetMovableLinkDeviceRect(FLinkMovePage,
       TPDFiumImage(Sender).Width, TPDFiumImage(Sender).Height,
-      X, Y, LinkRect) and (TPDFiumImage(Sender).Picture.Bitmap <> nil) then
+      X, Y, LinkRect) and not TPDFiumImage(Sender).Picture.Bitmap.Empty and
+      (TPDFiumImage(Sender).FBitmapPageWidth = TPDFiumImage(Sender).Width) and
+      (TPDFiumImage(Sender).FBitmapPageHeight = TPDFiumImage(Sender).Height) and
+      IntersectRect(LinkRect, LinkRect, TPDFiumImage(Sender).FBitmapRegion) then
     begin
       if FLinkDragOverlay = nil then
       begin
@@ -16027,6 +16260,8 @@ begin
       FLinkDragOffset := Point(X - LinkRect.Left, Y - LinkRect.Top);
       FLinkDragOverlay.Picture.Bitmap.SetSize(
         LinkRect.Right - LinkRect.Left, LinkRect.Bottom - LinkRect.Top);
+      OffsetRect(LinkRect, -TPDFiumImage(Sender).FBitmapRegion.Left,
+        -TPDFiumImage(Sender).FBitmapRegion.Top);
       FLinkDragOverlay.Picture.Bitmap.Canvas.CopyRect(
         Rect(0, 0, FLinkDragOverlay.Picture.Bitmap.Width,
           FLinkDragOverlay.Picture.Bitmap.Height),
@@ -16671,7 +16906,7 @@ begin
   FShapeStart := Point(X, Y);
   FPreviewLastRectValid := False;
   FreeAndNil(FPreviewBitmap);
-  if not FCurrentStroke.IsCover then
+  if not FCurrentStroke.IsCover and not TPDFiumImage(Sender).FRegionMode then
   begin
   FPreviewBitmap := TBitmap.Create;
   // Bitmap-Daten direkt kopieren, ohne Assign/Formatkonvertierung.
@@ -16767,6 +17002,13 @@ var
   GripTolerance: Integer;
   OldHorz, OldVert: Integer;
 begin
+  if (Sender is TPDFiumImage) and
+     ((TPDFiumImage(Sender).Width > 32767) or (TPDFiumImage(Sender).Height > 32767)) then
+  begin
+    var FullPoint := TPDFiumImage(Sender).ScreenToClient(Mouse.CursorPos);
+    X := FullPoint.X;
+    Y := FullPoint.Y;
+  end;
   if FLinkPlacement and not FDraggingPage and (Sender is TPDFiumImage) then
   begin
     ObjImg := TPDFiumImage(Sender);
@@ -17138,6 +17380,13 @@ var
   TextX, TextY, TextWidth: Double;
   LinkTextBounds: TPDFInkRect;
 begin
+  if (Sender is TPDFiumImage) and
+     ((TPDFiumImage(Sender).Width > 32767) or (TPDFiumImage(Sender).Height > 32767)) then
+  begin
+    var FullPoint := TPDFiumImage(Sender).ScreenToClient(Mouse.CursorPos);
+    X := FullPoint.X;
+    Y := FullPoint.Y;
+  end;
   if FLinkPlacement and not FDraggingPage and (Sender is TPDFiumImage) then
   begin
     if Button=mbLeft then
@@ -17494,9 +17743,7 @@ begin
     if (FStrokePage >= 0) and (FStrokePage < Length(FLoadedPages)) and
        FLoadedPages[FStrokePage] then
     begin
-      FCore.RenderPage(FStrokePage, PageImage(FStrokePage).Picture.Bitmap,
-        PageImage(FStrokePage).Width, PageImage(FStrokePage).Height);
-      DrawPageStrokes(FStrokePage);
+      RenderPageImage(FStrokePage);
     end;
     Exit;
   end;
@@ -17511,9 +17758,7 @@ begin
   if (FStrokePage >= 0) and (FStrokePage < Length(FLoadedPages)) and
      FLoadedPages[FStrokePage] then
   begin
-    FCore.RenderPage(FStrokePage, PageImage(FStrokePage).Picture.Bitmap,
-      PageImage(FStrokePage).Width, PageImage(FStrokePage).Height);
-    DrawPageStrokes(FStrokePage);
+    RenderPageImage(FStrokePage);
   end;
 end;
 
@@ -17536,7 +17781,9 @@ var
         Img.Picture.Bitmap.Canvas.Pen.Color := clBlack;
         if FCore.PagePointToDevice(APage, Img.Width, Img.Height,
           AStroke[1].X, AStroke[1].Y, X2, Y2) then
-          Img.Picture.Bitmap.Canvas.Rectangle(X, Y, X2, Y2);
+          Img.Picture.Bitmap.Canvas.Rectangle(X - Img.FBitmapRegion.Left,
+            Y - Img.FBitmapRegion.Top, X2 - Img.FBitmapRegion.Left,
+            Y2 - Img.FBitmapRegion.Top);
       end;
       Exit;
     end;
@@ -17547,6 +17794,8 @@ var
       P := AStroke[J];
       if not FCore.PagePointToDevice(APage, Img.Width, Img.Height,
         P.X, P.Y, X, Y) then Continue;
+      Dec(X, Img.FBitmapRegion.Left);
+      Dec(Y, Img.FBitmapRegion.Top);
       if J = 0 then Img.Picture.Bitmap.Canvas.MoveTo(X, Y)
       else Img.Picture.Bitmap.Canvas.LineTo(X, Y);
     end;
@@ -17562,7 +17811,7 @@ begin
   for I := 0 to FCore.Strokes.Count - 1 do
     if FCore.StrokePages[I] = FCore.SourcePageIndex(APage) then
       DrawOne(FCore.Strokes[I]);
-  if (FCurrentStroke <> nil) and (FStrokePage = APage) then
+  if (FCurrentStroke <> nil) and (FStrokePage = APage) and not Img.FRegionMode then
     DrawOne(FCurrentStroke);
   // Vormerkungen werden ausschliesslich in die Bildschirm-Bitmap gezeichnet.
   // Sie gelangen weder in den PDF-Inhalt noch in den Speicherpfad.
@@ -17585,7 +17834,9 @@ begin
         Img.Picture.Bitmap.Canvas.Pen.Color := clBlack;
         Img.Picture.Bitmap.Canvas.Pen.Style := psSolid;
         Img.Picture.Bitmap.Canvas.Pen.Width := 1;
-        Img.Picture.Bitmap.Canvas.Rectangle(PX1, PY1, PX2, PY2);
+        Img.Picture.Bitmap.Canvas.Rectangle(PX1 - Img.FBitmapRegion.Left,
+          PY1 - Img.FBitmapRegion.Top, PX2 - Img.FBitmapRegion.Left,
+          PY2 - Img.FBitmapRegion.Top);
       end;
     end;
 end;
@@ -17606,7 +17857,7 @@ var
   IsCurrent: Boolean;
   procedure PaintMatchRect(const ARect: TRect);
   var
-    Bounds: TRect;
+    Bounds, FillBounds: TRect;
     TextHeight, Margin: Integer;
   begin
     Bounds := ARect;
@@ -17621,9 +17872,12 @@ var
     Bounds.Right := Min(Img.Width, Bounds.Right);
     Bounds.Bottom := Min(Img.Height, Bounds.Bottom);
     if (Bounds.Right <= Bounds.Left) or (Bounds.Bottom <= Bounds.Top) then Exit;
+    OffsetRect(Bounds, -Img.FBitmapRegion.Left, -Img.FBitmapRegion.Top);
+    if not IntersectRect(FillBounds, Bounds,
+      Rect(0, 0, Img.Picture.Bitmap.Width, Img.Picture.Bitmap.Height)) then Exit;
     Winapi.Windows.AlphaBlend(Img.Picture.Bitmap.Canvas.Handle,
-      Bounds.Left, Bounds.Top, Bounds.Right - Bounds.Left,
-      Bounds.Bottom - Bounds.Top, Overlay.Canvas.Handle, 0, 0, 1, 1, Blend);
+      FillBounds.Left, FillBounds.Top, FillBounds.Width, FillBounds.Height,
+      Overlay.Canvas.Handle, 0, 0, 1, 1, Blend);
     // Füllung und Außenrahmen verwenden exakt dieselben Grenzen.
     Img.Picture.Bitmap.Canvas.Brush.Style := bsClear;
     Img.Picture.Bitmap.Canvas.Pen.Style := psSolid;
