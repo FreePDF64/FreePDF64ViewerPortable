@@ -397,7 +397,7 @@ type
     property Strokes: TObjectList<TPDFInkStroke> read FStrokes;
     property StrokePages: TList<Integer> read FStrokePages;
     function LinkAtPoint(APageIndex, AWidth, AHeight, X, Y: Integer;
-      out ATarget: TPDFLinkTarget): Boolean;
+      out ATarget: TPDFLinkTarget; AOverText: PBoolean = nil): Boolean;
     function PageSize(APageIndex: Integer; out AWidth, AHeight: Single): Boolean;
     function FindTextPage(const AText: string; AStartPage: Integer): Integer;
     function FindAllTextMatches(const AText: string): TArray<TPDFTextMatch>;
@@ -5001,7 +5001,7 @@ begin
 end;
 
 function TFreePDF64PDFiumCore.LinkAtPoint(APageIndex, AWidth, AHeight,
-  X, Y: Integer; out ATarget: TPDFLinkTarget): Boolean;
+  X, Y: Integer; out ATarget: TPDFLinkTarget; AOverText: PBoolean): Boolean;
 var
   Page, Link, Action, Dest, TP, Web: Pointer;
   I, J, K, Hit, A, B, AtPos, DotPos: Integer;
@@ -5015,6 +5015,7 @@ var
   URL: UTF8String;
 begin
   Result := False;
+  if AOverText <> nil then AOverText^ := False;
   ATarget.URI := '';
   ATarget.PageIndex := -1;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) or
@@ -5079,6 +5080,13 @@ begin
         Hit := FPDFText_GetCharIndexAtPos(TP, PX, PY, 3, 3);
         if Hit < 0 then Exit;
         if FPDFText_GetCharBox(TP, Hit, CL, CR, CB, CT) = 0 then Exit;
+        // Textcursor nur unmittelbar am Zeichen. Die grosszuegigere
+        // Link-Toleranz bleibt fuer die vorhandene Link-Erkennung erhalten.
+        // Bereits geladenen Text und vorhandene Zeichengrenzen wiederverwenden.
+        if AOverText <> nil then
+          AOverText^ := (CR > CL) and (CT > CB) and
+            (PX >= CL - 0.5) and (PX <= CR + 0.5) and
+            (PY >= CB - 0.5) and (PY <= CT + 0.5);
         A := Hit;
         B := Hit;
         while (A > 0) and (Hit - A < 256) do
