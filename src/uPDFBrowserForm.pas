@@ -245,6 +245,8 @@ type
     property SearchTerm: string read FSearchTerm write SetSearchTerm;
     property StartPage: Integer read FStartPage write FStartPage;
     property StandalonePDFMode: Boolean read FStandalonePDFMode write FStandalonePDFMode;
+  private
+    // Temporaere Messung; ausschliesslich UI-Thread, keine Fensterereignisse.
   end;
 // Vorladen nur beim Erststart; Besitzuebergabe an das PDF-Formular.
 procedure StartStartupPDFLoad(const AFileName: string);
@@ -692,7 +694,9 @@ begin
   if FNavigationSucceeded and (FPDFiumView <> nil) then
   begin
     if FPDFiumView.FirstPageReady and Visible then
+    begin
       FPDFiumView.Update;
+    end;
     try
       SaveRecentPageCount(PDFFileName, FPDFiumView.GlobalPageCount);
     except
@@ -1509,10 +1513,12 @@ begin
     TimerPDF.Enabled := False;
     TimerPDF.OnTimer := TimerPDFTimer;
   end;
-  TimerPDF.Interval := 35;
-  // PDFium nicht synchron aus AddPDF/OnShow starten: zuerst muss die
-  // VCL die Hauptfenster- und Werkzeugleisten-Paint-Nachrichten abarbeiten.
-  // Der kurze 35-ms-Timer startet das Laden im naechsten UI-Durchlauf.
+  if FTabbedPDFMode then
+    TimerPDF.Interval := 15
+  else
+    TimerPDF.Interval := 35;
+  // PDFium weiterhin erst im naechsten UI-Durchlauf laden.
+  // Im eingebetteten Tab kuerzer auf den fertigen Ladeauftrag warten.
   TimerPDF.Enabled := False;
   TimerPDF.Enabled := True;
 end;
@@ -1669,6 +1675,19 @@ begin
       UpdateWindow(FToolbar.Handle);
     UpdateWindow(Handle);
   end;
+  // Ein bereits im Hintergrund fertig geoeffnetes PDF im aktiven Tab
+  // direkt uebernehmen. Die bestehenden Paint-Aufrufe bleiben erhalten;
+  // die Anlagenanzeige wird erst in FinishBackgroundLoad aktualisiert.
+  // Fehler, Kennwort und eigenstaendige Fenster behalten den alten Pfad.
+  if FTabbedPDFMode and (FBackgroundLoad <> nil) then
+    if TInterlocked.CompareExchange(FBackgroundLoad.Finished, 0, 0) <> 0 then
+      if (not FBackgroundLoad.PasswordRequired) and
+         (FBackgroundLoad.ErrorText = '') and (FBackgroundLoad.Core <> nil) and
+         (FBackgroundLoad.FileName = PDFFileName) then
+      begin
+        FinishBackgroundLoad;
+        Exit;
+      end;
   // Sichtbarer, mittiger Hinweis vor dem synchronen PDFium-Aufruf.
   SetLoadingHint(True);
   // PDFium-Datei und Seitenanzahl werden ohne VCL-Zugriffe geladen.
@@ -3019,6 +3038,8 @@ begin
   // Kein synchroner PDFium-Aufruf aus OnShow: zuerst muessen die
   // Symbolleisten und das neue TabSheet von Windows gezeichnet werden.
   TimerPDF.Enabled := False;
+  if FTabbedPDFMode and (not FNavigationDone) and (TimerPDF.Interval > 15) then
+    TimerPDF.Interval := 15;
   TimerPDF.Enabled := True;
 end;
 

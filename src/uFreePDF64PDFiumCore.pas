@@ -230,6 +230,18 @@ type
   TFreePDF64PDFiumCore = class
   private
     FDocument: Pointer;
+    // Maximal ein pausierter Renderauftrag pro Core. Keine VCL-/Thread-Aufrufe
+    // im PDFium-Pausecallback; Ausgabe erst nach vollstaendiger Rasterung.
+    FProgressPage, FProgressBitmap: Pointer;
+    FProgressIndex, FProgressWidth, FProgressHeight, FProgressRotation: Integer;
+    FProgressRegion: TRect;
+    FProgressStarted, FProgressDisabled: Boolean;
+    FProgressIdleSince: UInt64;
+    FAsyncRender: TObject;
+    FAsyncDisabled: Boolean;
+    FThumbAsyncRender: TObject;
+    FThumbAsyncDisabled: Boolean;
+    FAsyncNoNotes: TArray<Boolean>;
     FSourceAccess: TObject; // stabiler, nur lesender Speicherstand
     FSourcePassword: AnsiString;
     FSourcePath: string;
@@ -255,6 +267,8 @@ type
     FNoteActionPos: Integer;
     FObjectActions: TList<TPDFObjectTransformAction>;
     FObjectActionPos: Integer;
+    procedure RememberNoNotes(APageIndex: Integer; ANoNotes: Boolean);
+    function GetProgressivePending: Boolean;
     procedure MarkNonObjectModified;
     procedure InitializeLoadedDocument;
     procedure WriteMeasuredStage(const AFileName: string;
@@ -289,6 +303,20 @@ type
       AWidth, AHeight: Integer; ARotation: Integer = 0);
     procedure RenderPageRegion(APageIndex: Integer; ABitmap: TBitmap;
       AWidth, AHeight: Integer; const ARegion: TRect; ARotation: Integer = 0);
+    function RenderPageRegionStep(APageIndex: Integer; ABitmap: TBitmap;
+      AWidth, AHeight: Integer; const ARegion: TRect;
+      ARotation: Integer = 0): Boolean;
+    procedure CancelProgressiveRender(AKeepPage: Boolean = False;
+      AKeepAsync: Boolean = False);
+    procedure ReleaseIdleProgressivePage;
+    function RenderThumbnailStep(APageIndex: Integer; ABitmap: TBitmap;
+      AWidth, AHeight: Integer; AAsyncAllowed: Boolean): Boolean;
+    procedure CancelThumbnailRender(ARelease: Boolean = False);
+    procedure ReleaseIdleThumbnail;
+    function KnownNoNotes(APageIndex: Integer): Boolean;
+    procedure ReuseProgressiveRegion(APageIndex, AWidth, AHeight: Integer;
+      const AVisible: TRect; var ARegion: TRect);
+    property ProgressivePending: Boolean read GetProgressivePending;
     procedure AddStroke(APageIndex: Integer; APoints: TPDFInkStroke);
     function HighlightText(APageIndex, AStartChar, ACharCount: Integer; AColor: TColor): Boolean;
     function HighlightArea(APageIndex: Integer; AX1, AY1, AX2, AY2: Double; AColor: TColor): Boolean;
@@ -399,6 +427,7 @@ type
     function LinkAtPoint(APageIndex, AWidth, AHeight, X, Y: Integer;
       out ATarget: TPDFLinkTarget; AOverText: PBoolean = nil): Boolean;
     function PageSize(APageIndex: Integer; out AWidth, AHeight: Single): Boolean;
+    function LayoutPageSize(APageIndex: Integer; out AWidth, AHeight: Single): Boolean;
     function FindTextPage(const AText: string; AStartPage: Integer): Integer;
     function FindAllTextMatches(const AText: string): TArray<TPDFTextMatch>;
     function FindTextMatchesOnPage(const AText: string; APage: Integer; AFlags: Cardinal = 0): TArray<TPDFTextMatch>;
@@ -455,7 +484,7 @@ type
 
 implementation
 
-uses uPDFStaticXFASync;
+uses uPDFStaticXFASync, uPDFRenderProcess;
 
 type
   // FPDF_FILEACCESS: unsigned long ist unter Windows auch bei Win64 32 Bit.
@@ -1836,6 +1865,7 @@ var
   Needed: Cardinal;
   Buffer: TArray<WideChar>;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or
      (APageIndex >= FPageCount) then Exit;
@@ -1989,6 +2019,7 @@ var
     end;
   end;
 begin
+  CancelProgressiveRender;
   // Test24 anhand der vorhandenen Feldnamen erkennen, nicht am Dateinamen.
   // Damit funktioniert die Berechnung auch nach 'Speichern unter' (z.B. 1.pdf).
   if FTest24Recalculating or (FDocument = nil) or (FPageCount <> 4) then Exit;
@@ -2084,6 +2115,7 @@ var
   LabelText: string;
   FocusOK, ChangeOK: Boolean;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or
      (APageIndex >= FPageCount) then Exit;
@@ -2241,6 +2273,7 @@ var
   I, J, Count, Flags: Integer;
   Selected, FocusOK, ChangeOK: Boolean;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or
      (APageIndex >= FPageCount) or (Length(AIndices) = 0) then Exit;
@@ -2328,6 +2361,7 @@ var
   HasMenge, HasEinzelpreis, HasExpress, HasVersand: Boolean;
   MengeAnnotIndex: Integer;
 begin
+  CancelProgressiveRender;
   Result := False;
   OriginalClickFlags := -1;
   if (FDocument = nil) or (APageIndex < 0) or
@@ -2855,6 +2889,7 @@ end;
 procedure TFreePDF64PDFiumCore.ClearTextActions;
 var I: Integer; A: TPDFInsertedTextAction;
 begin
+  CancelProgressiveRender;
   for I := 0 to FTextActions.Count - 1 do
   begin
     A := FTextActions[I];
@@ -2884,6 +2919,7 @@ var
   H: HMODULE;
   U: AnsiString;
 begin
+  CancelProgressiveRender;
   Result := False;
   APageIndex := -1;
   if FDocument = nil then Exit;
@@ -3066,12 +3102,19 @@ end;
 
 procedure TFreePDF64PDFiumCore.MarkNonObjectModified;
 begin
+  CancelProgressiveRender;
+  SetLength(FAsyncNoNotes, 0);
   FModified := True;
   FOnlyObjectEdits := False;
 end;
 
 procedure TFreePDF64PDFiumCore.CloseFile;
 begin
+  CancelProgressiveRender;
+  FProgressDisabled := False;
+  FAsyncDisabled := False;
+  FThumbAsyncDisabled := False;
+  SetLength(FAsyncNoNotes, 0);
   if FObjectActions <> nil then ClearObjectActions;
   FObjectActionPos := 0;
   if FTextActions <> nil then ClearTextActions;
@@ -3098,8 +3141,10 @@ end;
 
 procedure TFreePDF64PDFiumCore.TakeDocumentFrom(ASource: TFreePDF64PDFiumCore);
 begin
+  CancelProgressiveRender;
   if (ASource = nil) or (ASource = Self) then Exit;
   CloseFile;
+  ASource.CancelProgressiveRender;
   ASource.ClearObjectActions;
   ASource.ClearTextActions;
   FDocument := ASource.FDocument;
@@ -3211,6 +3256,7 @@ function TFreePDF64PDFiumCore.RestoreCheckpoint(AKeepObjectHistory: Boolean): Bo
 var NewDoc, H: Pointer; NewOrder: TArray<Integer>; I: Integer;
   Act: TPDFObjectTransformAction; Path: UTF8String;
 begin
+  CancelProgressiveRender;
   Result := False;
   if FDocument = nil then Exit;
   if FSourceAccess <> nil then
@@ -3246,6 +3292,7 @@ begin
     FNoteActionPos := 0;
     FPDF_CloseDocument(FDocument);
     FDocument := NewDoc;
+    SetLength(FAsyncNoNotes, 0);
     NewDoc := nil;
     FPageOrder := NewOrder;
     FPageCount := Length(NewOrder);
@@ -3274,6 +3321,7 @@ end;
 
 procedure TFreePDF64PDFiumCore.AddStroke(APageIndex: Integer; APoints: TPDFInkStroke);
 begin
+  CancelProgressiveRender;
   if (APoints = nil) or (APoints.Count < 2) then Exit;
   FStrokes.Add(APoints);
   FStrokePages.Add(PhysicalPage(APageIndex));
@@ -3294,6 +3342,7 @@ var
   Action: TPDFInsertedTextAction;
   RGBColor: COLORREF;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or
      (APageIndex >= FPageCount) or (AStartChar < 0) or
@@ -3385,6 +3434,7 @@ var
   AnnotIndex, I: Integer;
   Action: TPDFInsertedTextAction;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   R.Left := Min(AX1, AX2);
@@ -3453,22 +3503,31 @@ end;
 function TFreePDF64PDFiumCore.GetNotes(APageIndex: Integer): TArray<TPDFNote>;
 var
   P, A: Pointer;
-  I, N: Integer;
+  I, N, C: Integer;
+  NoNotes: Boolean;
   Note: TPDFNote;
   Buf: TBytes;
 begin
   SetLength(Result, 0);
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
+  if KnownNoNotes(APageIndex) then Exit;
   P := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
   if P = nil then Exit;
   try
-    for I := 0 to FPDFPage_GetAnnotCount(P)-1 do
+    C := FPDFPage_GetAnnotCount(P);
+    NoNotes := C >= 0;
+    for I := 0 to C-1 do
     begin
       A := FPDFPage_GetAnnot(P, I);
-      if A = nil then Continue;
+      if A = nil then
+      begin
+        NoNotes := False;
+        Continue;
+      end;
       try
-        if (FPDFAnnot_GetSubtype(A) <> 1) or
-           (FPDFAnnot_GetRect(A, Note.Bounds) = 0) then Continue;
+        if FPDFAnnot_GetSubtype(A) <> 1 then Continue;
+        NoNotes := False;
+        if FPDFAnnot_GetRect(A, Note.Bounds) = 0 then Continue;
         Note.PageIndex := APageIndex;
         Note.AnnotIndex := I;
         N := FPDFAnnot_GetStringValue(A, 'Contents', nil, 0);
@@ -3485,6 +3544,8 @@ begin
         FPDFPage_CloseAnnot(A);
       end;
     end;
+    if not FModified and not FOrderChanged and (FPDF_GetFormType(FDocument) = 0) then
+      RememberNoNotes(APageIndex, NoNotes);
   finally
     FPDF_ClosePage(P);
   end;
@@ -3505,6 +3566,7 @@ var
   P, A: Pointer;
   C: Integer;
 begin
+  CancelProgressiveRender;
   Result := False;
   P := FPDF_LoadPage(FDocument, PhysicalPage(N.PageIndex));
   if P = nil then Exit;
@@ -3540,6 +3602,7 @@ var
   A: TPDFNoteAction;
   P: Pointer;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or
     (APageIndex >= FPageCount) or (Trim(AText) = '') then Exit;
@@ -3575,6 +3638,7 @@ var
   N: TPDFNote;
   W, H: Single;
 begin
+  CancelProgressiveRender;
   N := ANote;
   if AMove then
   begin
@@ -3602,6 +3666,7 @@ end;
 function TFreePDF64PDFiumCore.DeleteNote(const ANote: TPDFNote): Boolean;
 var A: TPDFNoteAction;
 begin
+  CancelProgressiveRender;
   Result := ApplyNoteState(ANote, False, ANote.AnnotIndex);
   if Result then
   begin
@@ -3673,6 +3738,7 @@ var
   Page, TextObj, LineObj: Pointer;
   L, B, R, T: Single;
 begin
+  CancelProgressiveRender;
   Result := False;
   ATextBounds := Default(TPDFInkRect);
   if Trim(AText) = '' then Exit;
@@ -3739,6 +3805,7 @@ var
   SetURI: TSetURI;
   H: HMODULE;
 begin
+  CancelProgressiveRender;
   Result := False;
   H := GetModuleHandle('pdfium.dll');
   if H = 0 then Exit;
@@ -3872,6 +3939,7 @@ var
   H: HMODULE;
   URI: UTF8String;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (Trim(ATarget) = '') or
      (ALink.PageIndex < 0) or (ALink.PageIndex >= FPageCount) then Exit;
@@ -3904,6 +3972,7 @@ function TFreePDF64PDFiumCore.DeleteManagedLink(
 var
   Page, Annot: Pointer;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (ALink.PageIndex < 0) or
      (ALink.PageIndex >= FPageCount) then Exit;
@@ -3982,6 +4051,7 @@ var
   TextLeft, TextRight: Double;
   BestDistance, Distance: Double;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or
      (APageIndex >= FPageCount) or ((Abs(DX) + Abs(DY)) < 0.01) then Exit;
@@ -4234,6 +4304,7 @@ var P, O: Pointer; L, Bo, R, T: Single; Det: Double;
   InvA, InvB, InvC, InvD, InvE, InvF: Double;
   Act: TPDFObjectTransformAction;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   // PDF-Aenderungsrechte auch bei direkten Core-Aufrufen beachten.
@@ -4316,6 +4387,7 @@ end;
 procedure TFreePDF64PDFiumCore.ClearObjectActions;
 var I: Integer; H: Pointer; Act: TPDFObjectTransformAction;
 begin
+  CancelProgressiveRender;
   for I := 0 to FObjectActionPos - 1 do
   begin
     Act := FObjectActions[I];
@@ -4330,6 +4402,7 @@ function TFreePDF64PDFiumCore.ReplayObjectDelete(var Act: TPDFObjectTransformAct
 var P, O: Pointer; I, J, N, Done: Integer; L,B,R,T: Single;
     Handles: TArray<Pointer>;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (Act.PageIndex < 0) or (Act.PageIndex >= FPageCount) then Exit;
   if (SecurityRevision >= 0) and ((SecurityPermissions and UInt64(8)) = 0) then Exit;
@@ -4395,6 +4468,7 @@ end;
 function TFreePDF64PDFiumCore.DeleteExistingObjects(APageIndex: Integer; const Indices: TArray<Integer>): Boolean;
 var Act: TPDFObjectTransformAction; I,J: Integer; O: TPDFEditableObject;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   if Length(Indices)=0 then Exit;
@@ -4425,6 +4499,7 @@ function TFreePDF64PDFiumCore.ReplayObjectGroup(const Act: TPDFObjectTransformAc
 var P, O: Pointer; I, J: Integer; L,B,R,T: Single; DX,DY: Double;
     Items: TArray<TPDFEditableObject>; Handles: TArray<Pointer>;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (Act.PageIndex < 0) or (Act.PageIndex >= FPageCount) then Exit;
   if (SecurityRevision >= 0) and ((SecurityPermissions and UInt64(8)) = 0) then Exit;
@@ -4465,6 +4540,7 @@ end;
 function TFreePDF64PDFiumCore.MoveObjectGroup(APageIndex: Integer; const Indices: TArray<Integer>; DX, DY: Double): Boolean;
 var Act: TPDFObjectTransformAction; I,J: Integer; O: TPDFEditableObject;
 begin
+  CancelProgressiveRender;
   Result := False;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
   if (Length(Indices)=0) or IsNan(DX) or IsNan(DY) or IsInfinite(DX) or IsInfinite(DY) or
@@ -4538,6 +4614,7 @@ var
   Co, Si: Double;
   L, Bo, R, T: Single;
 begin
+  CancelProgressiveRender;
   Result := False;
   if IsNan(ADeltaRadians) or IsInfinite(ADeltaRadians) or
      IsNan(ACenterX) or IsNan(ACenterY) or
@@ -4601,6 +4678,7 @@ function TFreePDF64PDFiumCore.RebuildObjectHistory(ATargetPos: Integer): Boolean
 var Trial: TFreePDF64PDFiumCore; Act: TPDFObjectTransformAction;
   I, Pg: Integer; OldActions: TList<TPDFObjectTransformAction>;
 begin
+  CancelProgressiveRender;
   Result := False;
   if not FOnlyObjectEdits or (FSourceAccess = nil) or
      (ATargetPos < 0) or (ATargetPos > FObjectActions.Count) then Exit;
@@ -4668,6 +4746,7 @@ var Act: TPDFObjectTransformAction; P, O: Pointer;
   L, Bo, R, T: Single;
   Det, A, B, C, D, E, F: Double;
 begin
+  CancelProgressiveRender;
   Result := False; APageIndex := -1;
   if not CanUndoObjectTransform or (FDocument = nil) then Exit;
   Act := FObjectActions[FObjectActionPos - 1];
@@ -4731,6 +4810,7 @@ function TFreePDF64PDFiumCore.RedoObjectTransform(out APageIndex: Integer): Bool
 var Act: TPDFObjectTransformAction; P, O: Pointer;
   L, Bo, R, T: Single;
 begin
+  CancelProgressiveRender;
   FObjectHistoryRebuilt := False;
   Result := False; APageIndex := -1;
   if not CanRedoObjectTransform or (FDocument = nil) then Exit;
@@ -5189,6 +5269,7 @@ var
   Page: Pointer;
   W: TOutputWriter;
 begin
+  CancelProgressiveRender;
   if FDocument = nil then
     raise EPDFiumViewer.Create('Es ist keine PDF-Datei geöffnet.');
   if (AFirstPage < 1) or (ALastPage > FPageCount) or
@@ -5225,6 +5306,7 @@ var
   I: Integer;
   Page: Pointer;
 begin
+  CancelProgressiveRender;
   ClearTextActions;
   if (AFirstPage < 1) or (ALastPage > FPageCount) or
      (AFirstPage > ALastPage) or (AAngle <> 90) and (AAngle <> -90) then
@@ -5252,6 +5334,7 @@ var
   I, OldCount, ImportedCount: Integer;
   NewOrder: TArray<Integer>;
 begin
+  CancelProgressiveRender;
   if FDocument = nil then
     raise EPDFiumViewer.Create('Kein PDF-Dokument geöffnet.');
   if (AVisibleIndex < 0) or (AVisibleIndex > FPageCount) then
@@ -5298,6 +5381,7 @@ var
   Copies: TObjectList<TPDFInkStroke>;
   CopyPages: TList<Integer>;
 begin
+  CancelProgressiveRender;
   if (ASource = nil) or (ASource = Self) or (FDocument = nil) or
      (ASource.FDocument = nil) or (Length(APages) = 0) then
     raise EPDFiumViewer.Create('Invalid page transfer.');
@@ -5359,6 +5443,7 @@ end;
 procedure TFreePDF64PDFiumCore.MovePage(AIndex, ANewIndex: Integer);
 var I, Saved: Integer;
 begin
+  CancelProgressiveRender;
   ClearTextActions;
   if (FDocument = nil) or (AIndex < 0) or (AIndex >= FPageCount) or
      (ANewIndex < 0) or (ANewIndex >= FPageCount) then
@@ -5382,6 +5467,7 @@ var
   NewOrder: TArray<Integer>;
   Act: TPDFObjectTransformAction; H: Pointer;
 begin
+  CancelProgressiveRender;
   ClearTextActions;
   if (FDocument = nil) or (Length(APageIndices) = 0) then Exit;
   OldCount := FPageCount;
@@ -5464,6 +5550,7 @@ var
   PageRange, CheckPath: UTF8String;
   I, PageIndex: Integer;
 begin
+  CancelProgressiveRender;
   if Length(AVisiblePages) = 0 then Exit;
   if FDocument = nil then
     raise EPDFiumViewer.Create('Kein PDF-Dokument geöffnet.');
@@ -5526,6 +5613,7 @@ var
   FontSignature: DWORD;
   AngleRad: Double;
 begin
+  CancelProgressiveRender;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then
     raise EPDFiumViewer.Create('Keine gueltige PDF-Seite zum Einfuegen.');
   if (Trim(AText) = '') or (AFontSize < 1) or (AFontSize > 200) then
@@ -5657,6 +5745,7 @@ var
   W, H: Single;
   TextWidth, AngleRad, OffsetX, OffsetY: Double;
 begin
+  CancelProgressiveRender;
   if (FDocument = nil) or (FPageCount <= 0) then
     raise EPDFiumViewer.Create('Keine PDF-Datei geladen.');
   if Trim(AText) = '' then Exit;
@@ -5834,6 +5923,7 @@ var
     end;
   end;
 begin
+  CancelProgressiveRender;
   Result := 0;
   if (FDocument = nil) or (FPageCount <= 0) then
     raise EPDFiumViewer.Create('Es ist keine PDF-Datei geöffnet.');
@@ -6167,6 +6257,7 @@ var
   Action, OldAction: TPDFInsertedTextAction;
   PageW, PageH: Single;
 begin
+  CancelProgressiveRender;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then
     raise EPDFiumViewer.Create('Keine gültige PDF-Seite geöffnet.');
   if not FileExists(AFileName) then
@@ -6280,6 +6371,7 @@ var
   Action, OldAction: TPDFInsertedTextAction;
   PageW, PageH: Single;
 begin
+  CancelProgressiveRender;
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then
     raise EPDFiumViewer.Create('Keine gültige PDF-Seite geöffnet.');
   if not FileExists(AFileName) then
@@ -6397,6 +6489,7 @@ var
   GroupId, J: Integer;
   Action, OldAction: TPDFInsertedTextAction;
 begin
+  CancelProgressiveRender;
   if (FDocument = nil) or (FPageCount = 0) then
     raise EPDFiumViewer.Create('Keine PDF-Datei geladen.');
   if not FileExists(AFileName) then
@@ -6615,6 +6708,7 @@ var
   end;
 
 begin
+  CancelProgressiveRender;
   if Length(AMeasurements) = 0 then
   begin
     SaveAsStage(AFileName);
@@ -6890,6 +6984,7 @@ var Destination, Temporary, TabFile: string;
   Attempt: Integer;
   Prepared: TFreePDF64PDFiumCore;
 begin
+  CancelProgressiveRender;
   if FDocument = nil then Exit;
   Destination := ExpandFileName(AFileName);
   TabFile := FFileName;
@@ -7022,6 +7117,7 @@ var
     SetString(Result, PWideChar(@Buf[0]), (N div 2) - 1);
   end;
 begin
+  CancelProgressiveRender;
   if FDocument = nil then Exit;
   AddedStrokes := TList<TPair<Integer,Integer>>.Create;
   try
@@ -7800,6 +7896,48 @@ begin
   end;
 end;
 
+function TFreePDF64PDFiumCore.LayoutPageSize(APageIndex: Integer;
+  out AWidth, AHeight: Single): Boolean;
+type
+  TGetPageSize = function(Doc: Pointer; PageIndex: Integer;
+    var Width, Height: Double): Integer; stdcall;
+var
+  Lib: HMODULE;
+  GetSize: TGetPageSize;
+  W, H: Double;
+begin
+  AWidth := 0;
+  AHeight := 0;
+  Result := False;
+  if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
+
+  // Nur Seitenmasse fuer das Layout ermitteln, ohne den Seiteninhalt zu parsen.
+  // XFA sowie DLLs ohne diese API benutzen weiterhin den bisherigen Weg.
+  if not (FormType in [2, 3]) then
+  begin
+    Lib := GetModuleHandle('pdfium.dll');
+    if Lib <> 0 then
+    begin
+      GetSize := TGetPageSize(GetProcAddress(Lib, 'FPDF_GetPageSizeByIndex'));
+      if Assigned(GetSize) then
+      begin
+        W := 0;
+        H := 0;
+        if (GetSize(FDocument, PhysicalPage(APageIndex), W, H) <> 0) and
+           not IsNan(W) and not IsNan(H) and
+           not IsInfinite(W) and not IsInfinite(H) and
+           (W > 0) and (H > 0) and (W <= MaxSingle) and (H <= MaxSingle) then
+        begin
+          AWidth := W;
+          AHeight := H;
+          if (AWidth > 0) and (AHeight > 0) then Exit(True);
+        end;
+      end;
+    end;
+  end;
+  Result := PageSize(APageIndex, AWidth, AHeight);
+end;
+
 function TFreePDF64PDFiumCore.FindTextPage(const AText: string;
   AStartPage: Integer): Integer;
 var
@@ -8304,6 +8442,9 @@ var
   SourceBuffer: NativeUInt;
 
 begin
+  // Synchrone Leseaufrufe (z.B. Miniaturen) haben ein eigenes PDFium-
+  // Dokument im UI-Prozess. Den isolierten Worker dafuer nicht beenden.
+  CancelProgressiveRender(False, True);
   if (FDocument = nil) or (APageIndex < 0) or (APageIndex >= FPageCount) then
     raise EPDFiumViewer.Create('Ungültige PDF-Seite.');
   if (ABitmap = nil) or (AWidth < 1) or (AHeight < 1) then
@@ -8360,6 +8501,325 @@ begin
     end;
   finally
     FPDF_ClosePage(Page);
+  end;
+end;
+
+type
+  PPDFRenderPause = ^TPDFRenderPause;
+  TPDFRenderPauseCallback = function(APause: PPDFRenderPause): Integer; cdecl;
+  TPDFRenderPause = record
+    Version: Integer;
+    NeedToPauseNow: TPDFRenderPauseCallback;
+    User: Pointer;
+  end;
+  TPDFRenderStart = function(ABitmap, APage: Pointer;
+    X, Y, W, H, Rotation, Flags: Integer; APause: PPDFRenderPause): Integer; stdcall;
+  TPDFRenderContinue = function(APage: Pointer; APause: PPDFRenderPause): Integer; stdcall;
+  TPDFRenderClose = procedure(APage: Pointer); stdcall;
+
+function PDFRenderShouldPause(APause: PPDFRenderPause): Integer; cdecl;
+var
+  Counter: Int64;
+begin
+  // Kein ProcessMessages, keine Reentranz in PDFium oder VCL.
+  QueryPerformanceCounter(Counter);
+  Result := Ord(Counter >= PInt64(APause^.User)^);
+end;
+
+function TFreePDF64PDFiumCore.GetProgressivePending: Boolean;
+begin
+  Result := FProgressStarted;
+  if FAsyncRender <> nil then
+    Result := Result or TPDFRenderProcess(FAsyncRender).Pending;
+end;
+
+procedure TFreePDF64PDFiumCore.ReuseProgressiveRegion(APageIndex, AWidth,
+  AHeight: Integer; const AVisible: TRect; var ARegion: TRect);
+begin
+  // Der Vorlauf des laufenden Renderauftrags reicht bei kleinen Scrollschritten
+  // oft noch aus. Dann nicht allein wegen des verschobenen Viewports neu starten.
+  if FProgressStarted and (FProgressIndex = APageIndex) and
+     (FProgressWidth = AWidth) and (FProgressHeight = AHeight) and
+     (FProgressRotation = 0) and
+     (AVisible.Left >= FProgressRegion.Left) and
+     (AVisible.Top >= FProgressRegion.Top) and
+     (AVisible.Right <= FProgressRegion.Right) and
+     (AVisible.Bottom <= FProgressRegion.Bottom) then
+    ARegion := FProgressRegion;
+  if FAsyncRender <> nil then
+    TPDFRenderProcess(FAsyncRender).ReuseRegion(APageIndex, AWidth, AHeight,
+      AVisible, ARegion);
+end;
+
+procedure TFreePDF64PDFiumCore.CancelProgressiveRender(AKeepPage, AKeepAsync: Boolean);
+var
+  CloseRender: TPDFRenderClose;
+begin
+  // Standard bleibt eine vollstaendige Freigabe, besonders vor Aenderungen
+  // und Dokumentwechseln. Nur reine Lese-/Zoompfade duerfen die Seite halten.
+  AKeepPage := AKeepPage and not FModified;
+  if not AKeepPage and not AKeepAsync then CancelThumbnailRender(True);
+  if (FAsyncRender <> nil) and not AKeepAsync then
+  begin
+    if AKeepPage then TPDFRenderProcess(FAsyncRender).Cancel
+    else FreeAndNil(FAsyncRender);
+  end;
+  AKeepPage := AKeepPage and not FProgressDisabled;
+  if FProgressPage <> nil then
+  begin
+    if FProgressStarted then
+    begin
+      CloseRender := TPDFRenderClose(GetProcAddress(GetModuleHandle('pdfium.dll'),
+        'FPDF_RenderPage_Close'));
+      if Assigned(CloseRender) then CloseRender(FProgressPage)
+      else AKeepPage := False;
+    end;
+    if not AKeepPage then
+    begin
+      FPDF_ClosePage(FProgressPage);
+      FProgressPage := nil;
+      FProgressIdleSince := 0;
+    end
+    else if FProgressStarted or (FProgressBitmap <> nil) then
+      // Nur beim Uebergang in den Leerlauf setzen, nicht bei jedem Timer-Tick.
+      FProgressIdleSince := GetTickCount64;
+  end;
+  FProgressStarted := False;
+  if FProgressBitmap <> nil then
+  begin
+    FPDFBitmap_Destroy(FProgressBitmap);
+    FProgressBitmap := nil;
+  end;
+end;
+
+procedure TFreePDF64PDFiumCore.CancelThumbnailRender(ARelease: Boolean);
+begin
+  if FThumbAsyncRender = nil then Exit;
+  if ARelease then FreeAndNil(FThumbAsyncRender)
+  else TPDFRenderProcess(FThumbAsyncRender).Cancel;
+end;
+
+procedure TFreePDF64PDFiumCore.ReleaseIdleThumbnail;
+begin
+  if FThumbAsyncRender = nil then Exit;
+  TPDFRenderProcess(FThumbAsyncRender).DiscardCancelled;
+  if TPDFRenderProcess(FThumbAsyncRender).Expired then
+  begin
+    if TPDFRenderProcess(FThumbAsyncRender).Pending then FThumbAsyncDisabled := True;
+    FreeAndNil(FThumbAsyncRender);
+  end;
+end;
+
+procedure TFreePDF64PDFiumCore.RememberNoNotes(APageIndex: Integer; ANoNotes: Boolean);
+begin
+  if (APageIndex < 0) or (APageIndex >= FPageCount) then Exit;
+  if Length(FAsyncNoNotes) <> FPageCount then SetLength(FAsyncNoNotes, FPageCount);
+  FAsyncNoNotes[APageIndex] := ANoNotes;
+end;
+
+function TFreePDF64PDFiumCore.KnownNoNotes(APageIndex: Integer): Boolean;
+begin
+  Result := False;
+  if FModified or FOrderChanged or (APageIndex < 0) or
+     (APageIndex >= Length(FAsyncNoNotes)) then Exit;
+  Result := FAsyncNoNotes[APageIndex];
+end;
+
+function TFreePDF64PDFiumCore.RenderThumbnailStep(APageIndex: Integer; ABitmap: TBitmap;
+  AWidth, AHeight: Integer; AAsyncAllowed: Boolean): Boolean;
+begin
+  if AAsyncAllowed and PDFRenderWorkerEnabled and not FThumbAsyncDisabled and
+     not FModified and not FOrderChanged and (FDocument <> nil) and
+     (FSourceAccess <> nil) and (FSourcePassword = '') and
+     (APageIndex >= 0) and (APageIndex < FPageCount) and
+     (AWidth > 0) and (AHeight > 0) and (Int64(AWidth) * AHeight <= 524288) and
+     (FPDF_GetFormType(FDocument) = 0) and (SecurityRevision < 0) then
+  begin
+    try
+      if FThumbAsyncRender = nil then
+        FThumbAsyncRender := TPDFRenderProcess.Create(TPDFSourceAccess(FSourceAccess).Handle, True);
+      case TPDFRenderProcess(FThumbAsyncRender).Poll(PhysicalPage(APageIndex),
+        AWidth, AHeight, 0, Rect(0, 0, AWidth, AHeight), ABitmap) of
+        rpPending: Exit(False);
+        rpReady:
+          begin
+            RememberNoNotes(APageIndex, TPDFRenderProcess(FThumbAsyncRender).LastNoNotes);
+            Exit(True);
+          end;
+      end;
+    except
+      // Fehler isoliert behandeln, bestehende Miniaturen weiterhin nutzbar.
+    end;
+    FThumbAsyncDisabled := True;
+  end;
+  CancelThumbnailRender(True);
+  RenderPage(APageIndex, ABitmap, AWidth, AHeight);
+  Result := True;
+end;
+
+procedure TFreePDF64PDFiumCore.ReleaseIdleProgressivePage;
+begin
+  ReleaseIdleThumbnail;
+  if FAsyncRender <> nil then
+  begin
+    TPDFRenderProcess(FAsyncRender).DiscardCancelled;
+    if TPDFRenderProcess(FAsyncRender).Expired then
+    begin
+      // Einen abgestuerzten/haengenden Auftrag nicht endlos neu starten.
+      if TPDFRenderProcess(FAsyncRender).Pending then FAsyncDisabled := True;
+      FreeAndNil(FAsyncRender);
+    end;
+  end;
+  if (FProgressPage <> nil) and not FProgressStarted and
+     (FModified or (FProgressIdleSince = 0) or
+      (GetTickCount64 - FProgressIdleSince >= 2000)) then
+    CancelProgressiveRender;
+end;
+
+function TFreePDF64PDFiumCore.RenderPageRegionStep(APageIndex: Integer;
+  ABitmap: TBitmap; AWidth, AHeight: Integer; const ARegion: TRect;
+  ARotation: Integer): Boolean;
+var
+  Lib: HMODULE;
+  StartRender: TPDFRenderStart;
+  ContinueRender: TPDFRenderContinue;
+  CloseRender: TPDFRenderClose;
+  Pause: TPDFRenderPause;
+  Deadline, Frequency: Int64;
+  Status, W, H, Y, Stride: Integer;
+  Buffer: NativeUInt;
+  function SyncFallback: Boolean;
+  begin
+    CancelProgressiveRender;
+    RenderPageRegion(APageIndex, ABitmap, AWidth, AHeight, ARegion, ARotation);
+    Result := True;
+  end;
+begin
+  // Formular-/Bearbeitungspfade und ungueltige Parameter wie bisher behandeln.
+  if FProgressDisabled or FModified or (FDocument = nil) or
+     (APageIndex < 0) or (APageIndex >= FPageCount) or (ABitmap = nil) or
+     (AWidth < 1) or (AHeight < 1) or
+     (ARegion.Left < 0) or (ARegion.Top < 0) or
+     (ARegion.Right > AWidth) or (ARegion.Bottom > AHeight) or
+     (ARegion.Right <= ARegion.Left) or (ARegion.Bottom <= ARegion.Top) then
+    Exit(SyncFallback);
+  W := ARegion.Right - ARegion.Left;
+  H := ARegion.Bottom - ARegion.Top;
+  // Speichergrenze fuer das zusaetzlich gehaltene native Bitmap.
+  if Int64(W) * H * 4 > Int64(64) * 1024 * 1024 then Exit(SyncFallback);
+  // M16: ausschliesslich unveraenderter, unverschluesselter Dateistand.
+  // Der Worker hat einen getrennten PDFium-Prozess und ein getrenntes
+  // Lesehandle. Formulare, Änderungen und Sonderfaelle bleiben bei M15b.
+  if PDFRenderWorkerEnabled and not FAsyncDisabled and not FOrderChanged and
+     (FSourceAccess <> nil) and (FSourcePassword = '') and
+     (FPDF_GetFormType(FDocument) = 0) and (SecurityRevision < 0) then
+  begin
+    try
+      if FAsyncRender = nil then
+        FAsyncRender := TPDFRenderProcess.Create(TPDFSourceAccess(FSourceAccess).Handle);
+      case TPDFRenderProcess(FAsyncRender).Poll(PhysicalPage(APageIndex),
+        AWidth, AHeight, ARotation, ARegion, ABitmap) of
+        rpPending: Exit(False);
+        rpReady:
+          begin
+            RememberNoNotes(APageIndex, TPDFRenderProcess(FAsyncRender).LastNoNotes);
+            Exit(True);
+          end;
+      end;
+    except
+      // Kein Worker-Fehler soll das Lesen eines Dokuments verhindern.
+    end;
+    FAsyncDisabled := True;
+    FreeAndNil(FAsyncRender);
+  end;
+  Lib := GetModuleHandle('pdfium.dll');
+  StartRender := TPDFRenderStart(GetProcAddress(Lib, 'FPDF_RenderPageBitmap_Start'));
+  ContinueRender := TPDFRenderContinue(GetProcAddress(Lib, 'FPDF_RenderPage_Continue'));
+  CloseRender := TPDFRenderClose(GetProcAddress(Lib, 'FPDF_RenderPage_Close'));
+  if not Assigned(StartRender) or not Assigned(ContinueRender) or
+     not Assigned(CloseRender) then
+  begin
+    FProgressDisabled := True;
+    Exit(SyncFallback);
+  end;
+  ReleaseIdleProgressivePage;
+  // Nur ein natives Seitenhandle, keine zweite Seite parallel im Cache.
+  if (FProgressPage <> nil) and (FProgressIndex <> APageIndex) then
+    CancelProgressiveRender;
+  if FProgressStarted and ((FProgressWidth <> AWidth) or
+     (FProgressHeight <> AHeight) or (FProgressRotation <> ARotation) or
+     (FProgressRegion.Left <> ARegion.Left) or (FProgressRegion.Top <> ARegion.Top) or
+     (FProgressRegion.Right <> ARegion.Right) or (FProgressRegion.Bottom <> ARegion.Bottom)) then
+    CancelProgressiveRender(True);
+  if not QueryPerformanceFrequency(Frequency) or (Frequency <= 0) then
+    Exit(SyncFallback);
+  try
+    if not FProgressStarted then
+    begin
+      if FPDF_GetFormType(FDocument) <> 0 then Exit(SyncFallback);
+      if FProgressPage = nil then
+      begin
+        FProgressPage := FPDF_LoadPage(FDocument, PhysicalPage(APageIndex));
+        if FProgressPage = nil then Exit(SyncFallback);
+        FProgressIndex := APageIndex;
+        // Auch verwaiste Widgets brauchen exakt den bisherigen Formularpfad.
+        if PageHasFormWidgets(FProgressPage) then Exit(SyncFallback);
+      end;
+      FProgressIdleSince := 0;
+      FProgressBitmap := FPDFBitmap_Create(W, H, 1);
+      if FProgressBitmap = nil then Exit(SyncFallback);
+      FPDFBitmap_FillRect(FProgressBitmap, 0, 0, W, H, $FFFFFFFF);
+      FProgressIndex := APageIndex;
+      FProgressWidth := AWidth;
+      FProgressHeight := AHeight;
+      FProgressRotation := ARotation;
+      FProgressRegion := ARegion;
+      FillChar(Pause, SizeOf(Pause), 0);
+      Pause.Version := 1;
+      Pause.NeedToPauseNow := PDFRenderShouldPause;
+      Pause.User := @Deadline;
+      QueryPerformanceCounter(Deadline);
+      Deadline := Deadline + Frequency * 12 div 1000;
+      FProgressStarted := True;
+      Status := StartRender(FProgressBitmap, FProgressPage, -ARegion.Left,
+        -ARegion.Top, AWidth, AHeight, ((ARotation mod 4) + 4) mod 4,
+        $01 or $02 or $0200, @Pause); // FPDF_RENDER_LIMITEDIMAGECACHE
+    end
+    else
+    begin
+      FillChar(Pause, SizeOf(Pause), 0);
+      Pause.Version := 1;
+      Pause.NeedToPauseNow := PDFRenderShouldPause;
+      Pause.User := @Deadline;
+      QueryPerformanceCounter(Deadline);
+      Deadline := Deadline + Frequency * 12 div 1000;
+      Status := ContinueRender(FProgressPage, @Pause);
+    end;
+    if Status = 1 then Exit(False); // FPDF_RENDER_TOBECONTINUED
+    if Status <> 2 then
+    begin
+      FProgressDisabled := True;
+      Exit(SyncFallback);
+    end;
+    // Nur ein vollstaendiges Bitmap uebernehmen; Region, Pixelreihenfolge
+    // und Aufloesung wie RenderPageRegion. Der zusaetzliche PDFium-Flag
+    // begrenzt nur den internen Bildcache, nicht die Darstellungsqualitaet.
+    CloseRender(FProgressPage);
+    FProgressStarted := False;
+    ABitmap.PixelFormat := pf32bit;
+    ABitmap.SetSize(W, H);
+    Buffer := NativeUInt(FPDFBitmap_GetBuffer(FProgressBitmap));
+    Stride := FPDFBitmap_GetStride(FProgressBitmap);
+    for Y := 0 to H - 1 do
+      Move(PPixelRow(Buffer + NativeUInt(Y) * NativeUInt(Stride))^,
+        ABitmap.ScanLine[Y]^, W * 4);
+    // Renderkontext und Bitmap sind erledigt; dekodierte Seitenbilder
+    // kurz fuer einen weiteren Zoomschritt auf derselben Seite behalten.
+    CancelProgressiveRender(True);
+    Result := True;
+  except
+    CancelProgressiveRender;
+    raise;
   end;
 end;
 

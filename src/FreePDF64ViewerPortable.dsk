@@ -14,22 +14,30 @@ File_11=TSourceModule,'D:\Compiler\Delphi\FreePDF64\Suche_Info_Unit.pas',0,1,29,
 File_12=TSourceModule,'D:\Compiler\Delphi\FreePDF64\uPDFBrowserForm.pas',0,1,96,1,99,0,0,,
 
 [Modules]
-Module0=D:\Compiler\Delphi\FreePDF64ViewerPortable\FreePDF64ViewerPortable.dproj
-Module1=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFTabsForm.pas
+Module0=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumCore.pas
+Module1=D:\Compiler\Delphi\FreePDF64ViewerPortable\FreePDF64ViewerPortable.dproj
 Module2=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumView.pas
-Module3=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDFVCLRibbon33e.pas
-Module4=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFPortableAttachments.pas
-Module5=c:\program files (x86)\embarcadero\studio\37.0\SOURCE\RTL\SYS\System.SysUtils.pas
-Count=6
+Module3=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFTabsForm.pas
+Module4=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFBrowserForm.pas
+Module5=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDFVCLRibbon33e.pas
+Module6=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFPortableAttachments.pas
+Module7=c:\program files (x86)\embarcadero\studio\37.0\SOURCE\RTL\SYS\System.SysUtils.pas
+Count=8
 EditWindowCount=1
+
+[D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumCore.pas]
+ModuleType=TSourceModule
 
 [D:\Compiler\Delphi\FreePDF64ViewerPortable\FreePDF64ViewerPortable.dproj]
 ModuleType=TBaseProject
 
+[D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumView.pas]
+ModuleType=TSourceModule
+
 [D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFTabsForm.pas]
 ModuleType=TSourceModule
 
-[D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumView.pas]
+[D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFBrowserForm.pas]
 ModuleType=TSourceModule
 
 [D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDFVCLRibbon33e.pas]
@@ -42,14 +50,16 @@ ModuleType=TSourceModule
 ModuleType=TSourceModule
 
 [EditWindow0]
-ViewCount=6
-CurrentEditView=D:\Compiler\Delphi\FreePDF64ViewerPortable\FreePDF64ViewerPortable.dpr
+ViewCount=8
+CurrentEditView=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumCore.pas
 View0=0
 View1=1
 View2=2
 View3=3
 View4=4
 View5=5
+View6=6
+View7=7
 PercentageSizes=1
 Create=1
 Visible=1
@@ -99,7 +109,7 @@ CustomEditViewType=TEditView
 Module=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDFVCLRibbon33e.pas
 CursorX=35
 CursorY=1921
-TopLine=1905
+TopLine=1921
 LeftCol=1
 Elisions=
 Bookmarks=
@@ -109,8 +119,8 @@ EditViewName=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDFVCLRibbon33e.pas
 CustomEditViewType=TEditView
 Module=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFTabsForm.pas
 CursorX=1
-CursorY=41
-TopLine=1
+CursorY=119
+TopLine=101
 LeftCol=1
 Elisions=
 Bookmarks=
@@ -119,9 +129,9 @@ EditViewName=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFTabsForm.pas
 [View3]
 CustomEditViewType=TEditView
 Module=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumView.pas
-CursorX=35
-CursorY=6199
-TopLine=6183
+CursorX=1
+CursorY=4715
+TopLine=4717
 LeftCol=1
 Elisions=
 Bookmarks=
@@ -143,11 +153,33 @@ CustomEditViewType=TEditView
 Module=D:\Compiler\Delphi\FreePDF64ViewerPortable\FreePDF64ViewerPortable.dpr
 CursorX=35
 CursorY=8
-TopLine=1
+TopLine=10
 LeftCol=1
 Elisions=
 Bookmarks=
 EditViewName=D:\Compiler\Delphi\FreePDF64ViewerPortable\FreePDF64ViewerPortable.dpr
+
+[View6]
+CustomEditViewType=TEditView
+Module=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumCore.pas
+CursorX=1
+CursorY=272
+TopLine=255
+LeftCol=1
+Elisions=
+Bookmarks=
+EditViewName=D:\Compiler\Delphi\FreePDF64ViewerPortable\uFreePDF64PDFiumCore.pas
+
+[View7]
+CustomEditViewType=TEditView
+Module=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFBrowserForm.pas
+CursorX=1
+CursorY=128
+TopLine=128
+LeftCol=1
+Elisions=
+Bookmarks=
+EditViewName=D:\Compiler\Delphi\FreePDF64ViewerPortable\uPDFBrowserForm.pas
 
 [Watches]
 Count=0
@@ -276,7 +308,7 @@ TBDockHeight=8382
 LRDockWidth=1896
 Dockable=1
 StayOnTop=0
-SplitPos=111
+SplitPos=116
 
 [frmDesignPreview]
 PercentageSizes=1

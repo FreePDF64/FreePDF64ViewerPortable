@@ -26,6 +26,7 @@ var
   FPDFDialogDesign: Integer = 0;
   FIniPath: string;
   PairsDE, PairsEN: TStringList;
+  PairIndexDE, PairIndexEN: TStringList;
 
 
 function LoadPDFSearchFlags(const ASection: string): Cardinal;
@@ -177,6 +178,57 @@ procedure AddPair(const DE, EN: string);
 begin
   PairsDE.Add(DE);
   PairsEN.Add(EN);
+end;
+
+type
+  TPDFPairIndexEntry = class
+  public
+    PairIndex: Integer;
+  end;
+
+// Die Originalpaare bleiben unveraendert. Ein sortierter Index
+// verweist auf ihre urspruenglichen Zeilen, auch bei doppelten Texten.
+function BuildPairIndex(APairs: TStringList): TStringList;
+var
+  I, Index: Integer;
+  Entry: TPDFPairIndexEntry;
+begin
+  Result := TStringList.Create;
+  try
+    Result.CaseSensitive := APairs.CaseSensitive;
+    Result.OwnsObjects := True;
+    Result.Sorted := True;
+    Result.Duplicates := dupIgnore;
+    Result.Capacity := APairs.Count;
+    for I := 0 to APairs.Count - 1 do
+      // Wie beim bisherigen IndexOf gilt immer der erste passende Eintrag.
+      if Result.IndexOf(APairs[I]) < 0 then
+      begin
+        Index := Result.Add(APairs[I]);
+        Entry := TPDFPairIndexEntry.Create;
+        Entry.PairIndex := I;
+        Result.Objects[Index] := Entry;
+      end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function FindPairIndex(APairs, AIndex: TStringList;
+  const AText: string): Integer;
+var
+  I: Integer;
+begin
+  // Falls beim Programmstart kein Index angelegt werden konnte:
+  // unveraenderter bisheriger Suchpfad.
+  if AIndex = nil then
+    Exit(APairs.IndexOf(AText));
+  I := AIndex.IndexOf(AText);
+  if I < 0 then
+    Result := -1
+  else
+    Result := TPDFPairIndexEntry(AIndex.Objects[I]).PairIndex;
 end;
 
 procedure EnsurePairs;
@@ -824,6 +876,14 @@ begin
   AddPair('PDF-Datei zum Einfügen auswählen', 'Select PDF to insert');
   AddPair('%d PDF-Seite(n) eingefügt.', '%d PDF page(s) inserted.');
   AddPair('PDF konnte nicht eingefügt werden: ', 'Could not insert PDF: ');
+  // Einmalig beim Laden der Sprache, nicht bei jedem PDF-Register.
+  try
+    PairIndexDE := BuildPairIndex(PairsDE);
+    PairIndexEN := BuildPairIndex(PairsEN);
+  except
+    FreeAndNil(PairIndexDE);
+    FreeAndNil(PairIndexEN);
+  end;
 end;
 
 procedure InitializePDFLanguage(const IniPath: string);
@@ -869,18 +929,18 @@ begin
   Result := German;
   if FLanguage <> 'en' then
   begin
-    I := PairsEN.IndexOf(German);
+    I := FindPairIndex(PairsEN, PairIndexEN, German);
     if I >= 0 then Result := PairsDE[I];
     Exit;
   end;
-  I := PairsDE.IndexOf(German);
+  I := FindPairIndex(PairsDE, PairIndexDE, German);
   if I >= 0 then
     Result := PairsEN[I]
   else
   begin
     // Auch bereits übersetzte Texte wieder in die jeweils andere Sprache
     // zurückübersetzen, damit wiederholte Sprachwechsel zuverlässig sind.
-    I := PairsEN.IndexOf(German);
+    I := FindPairIndex(PairsEN, PairIndexEN, German);
     if I >= 0 then Result := PairsEN[I];
   end;
 end;
@@ -895,9 +955,9 @@ begin
   begin
     // Tag nicht verwenden: Kontextmenues benutzen Tag fuer Aktionen
     // (beispielsweise +90/-90 Grad beim Drehen).
-    PairIndex := PairsDE.IndexOf(AMenu.Caption);
+    PairIndex := FindPairIndex(PairsDE, PairIndexDE, AMenu.Caption);
     if PairIndex < 0 then
-      PairIndex := PairsEN.IndexOf(AMenu.Caption);
+      PairIndex := FindPairIndex(PairsEN, PairIndexEN, AMenu.Caption);
     if PairIndex >= 0 then
     begin
       if FLanguage = 'en' then
@@ -911,7 +971,7 @@ begin
 end;
 
 procedure TranslatePDFControls(AParent: TWinControl);
-var I, J, SavedIndex: Integer; C: TControl; Combo: TComboBox; LV: TListView; TV: TTreeView; SavedText: string;
+var I, J, SavedIndex: Integer; C: TControl; Combo: TComboBox; LV: TListView; TV: TTreeView; SavedText, ItemText, TranslatedText: string;
 begin
   if AParent = nil then Exit;
   for I := 0 to AParent.ControlCount - 1 do
@@ -931,7 +991,14 @@ begin
       SavedIndex := Combo.ItemIndex;
       SavedText := Combo.Text;
       for J := 0 to Combo.Items.Count - 1 do
-        Combo.Items[J] := Tr(Combo.Items[J]);
+      begin
+        ItemText := Combo.Items[J];
+        TranslatedText := Tr(ItemText);
+        // Unveraenderte Eintraege (z.B. Windows-Schriftarten) nicht
+        // erneut in die native ComboBox schreiben.
+        if TranslatedText <> ItemText then
+          Combo.Items[J] := TranslatedText;
+      end;
       if Combo.Style = csDropDownList then
         Combo.ItemIndex := SavedIndex
       else if SavedText <> '' then
@@ -955,6 +1022,8 @@ end;
 initialization
 
 finalization
+  PairIndexDE.Free;
+  PairIndexEN.Free;
   PairsDE.Free;
   PairsEN.Free;
 

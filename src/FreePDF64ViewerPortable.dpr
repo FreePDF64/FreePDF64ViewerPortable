@@ -18,6 +18,7 @@ uses
   Vcl.Graphics,
   Vcl.ExtCtrls,
   uFreePDF64PDFiumCore in 'uFreePDF64PDFiumCore.pas',
+  uPDFRenderProcess in 'uPDFRenderProcess.pas',
   uFreePDF64PDFiumView in 'uFreePDF64PDFiumView.pas',
   uPDFAttachmentTemp in 'uPDFAttachmentTemp.pas',
   uPDFBrowserForm in 'uPDFBrowserForm.pas' {PDFBrowserForm},
@@ -82,6 +83,17 @@ begin
 end;
 
 begin
+  // Worker-Modus vor SingleInstance-Mutex und jeder VCL-Fensterinitialisierung.
+  if (ParamCount = 3) and SameText(ParamStr(1), PDFRenderWorkerSwitch) then
+  begin
+    try
+      RunPDFRenderWorker(ParamStr(2), StrToInt(ParamStr(3)));
+    except
+      // Fehler werden im Hauptprozess durch das Prozesshandle erkannt.
+    end;
+    Exit;
+  end;
+  PDFRenderWorkerEnabled := True;
   ErrorLogger := nil;
   StartupLoader := nil;
   StartupTimer := nil;
