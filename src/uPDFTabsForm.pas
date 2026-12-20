@@ -4435,7 +4435,8 @@ begin
         'PDF attachments are files embedded in a PDF, such as invoices, spreadsheets or supplementary documents. This lets related files be shared and archived together.' + sLineBreak + sLineBreak +
         'A small asterisk (*) on the paperclip indicates that the currently displayed PDF contains embedded attachments. Without an asterisk, no embedded attachments have been detected.' + sLineBreak + sLineBreak +
         'The tooltip always reads “Show PDF attachments” regardless of whether attachments are available. Click the paperclip to show or hide the attachment list and view or extract embedded files.' + sLineBreak + sLineBreak +
-        'The attachment window opens near the upper left edge of the document area. Document properties provide information about the PDF and its security settings.');
+        'The attachment window opens near the upper left edge of the document area. Document properties provide information about the PDF and its security settings.' + sLineBreak + sLineBreak +
+        'The declared PDF/A and PDF/X profiles (e.g. PDF/A-1b or PDF/X-3:2002) are read from XMP metadata and legacy document information when the properties are opened. Not declared means no supported declaration was found; Not available means the metadata could not be fully read. This is not a conformance test. The declarations are included when exporting Document information.');
       AddSection('13. Tools and export', '');
       AddSection('Visual comparison of two PDFs',
         'Select two open PDF tabs and choose "Visually compare PDFs..." from the split-view menu. A separate comparison window displays both pages side by side with a centered divider.' + sLineBreak + sLineBreak +
@@ -4849,7 +4850,8 @@ begin
         'PDF-Anlagen sind Dateien, die direkt in ein PDF eingebettet sind, zum Beispiel Rechnungen, Tabellen oder ergänzende Dokumente. So lassen sich zusammengehörige Unterlagen gemeinsam weitergeben und archivieren.' + sLineBreak + sLineBreak +
         'Ein kleines Sternchen (*) an der Büroklammer zeigt an, dass die aktuell angezeigte PDF eingebettete Anlagen enthält. Ohne Sternchen wurden keine eingebetteten Anlagen erkannt.' + sLineBreak + sLineBreak +
         'Der Hinweistext lautet unabhängig vom Vorhandensein von Anlagen immer „PDF-Anlagen anzeigen“. Mit einem Klick auf die Büroklammer können Sie die Anlagenliste ein- oder ausblenden, eingebettete Dateien anzeigen und bei Bedarf extrahieren.' + sLineBreak + sLineBreak +
-        'Das Anlagenfenster öffnet sich nahe dem oberen linken Rand des Dokumentbereichs. Die Dokumenteigenschaften informieren unter anderem über das PDF und seine Sicherheitseinstellungen.');
+        'Das Anlagenfenster öffnet sich nahe dem oberen linken Rand des Dokumentbereichs. Die Dokumenteigenschaften informieren unter anderem über das PDF und seine Sicherheitseinstellungen.' + sLineBreak + sLineBreak +
+        'Die deklarierten PDF/A- und PDF/X-Profile (z. B. PDF/A-1b oder PDF/X-3:2002) werden erst beim Öffnen der Eigenschaften aus XMP-Metadaten und älteren Dokumentinformationen gelesen. Nicht deklariert bedeutet, dass keine unterstützte Deklaration gefunden wurde; Nicht verfügbar bedeutet, dass die Metadaten nicht vollständig gelesen werden konnten. Dies ist keine Normkonformitätsprüfung. Die Angaben werden beim Export der Dokumentinformationen übernommen.');
       AddSection('13. Werkzeuge und Export', '');
       AddSection('Visueller Vergleich zweier PDF-Dateien',
         'Wählen Sie zwei geöffnete PDF-Registerkarten aus und rufen Sie im Menü der Zweifensteransicht „PDFs visuell vergleichen...“ auf. Das separate Vergleichsfenster zeigt beide PDF-Seiten nebeneinander mit mittiger Trennlinie.' + sLineBreak + sLineBreak +

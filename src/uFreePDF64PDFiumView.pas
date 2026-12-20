@@ -12871,6 +12871,8 @@ var
   RowY, RowStep, FieldHeight, DialogW, DialogH, ContentH: Integer;
   PW, PH: Single;
   PageSizeText, VersionText, FilePath, OrientationText: string;
+  PDFAStandard, PDFXStandard, MissingStandard: string;
+  StandardsRead: Boolean;
   PDFWindow: TCustomForm;
   function P(N: Integer): Integer;
   begin
@@ -13137,6 +13139,14 @@ begin
     AddSection('Erweitert');
     AddField('PDF-Produzent:', FCore.MetaText('Producer'));
     AddField('PDF-Version:', VersionText);
+    // Ausschliesslich beim expliziten Oeffnen des Inspektors auslesen.
+    StandardsRead := ReadPDFStandardDeclarations(FilePath, PDFAStandard, PDFXStandard);
+    if StandardsRead then MissingStandard := Tr('Nicht deklariert')
+    else MissingStandard := Tr('Nicht verfügbar');
+    if PDFAStandard = '' then PDFAStandard := MissingStandard;
+    if PDFXStandard = '' then PDFXStandard := MissingStandard;
+    AddField('PDF/A (deklariert):', PDFAStandard);
+    AddField('PDF/X (deklariert):', PDFXStandard);
     AddField('Standort:', ExtractFilePath(FilePath));
     AddField('Anzahl der Seiten:', IntToStr(FCore.PageCount));
     case FDocumentFormType of

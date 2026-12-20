@@ -7,6 +7,11 @@ uses System.SysUtils, System.Classes, Vcl.Forms;
 type
   TPDFMetadataValues = array[0..4] of string;
 
+// Nur fuer die Dokumenteigenschaften: Deklarationen, keine ISO-Pruefung.
+// False bedeutet, dass die Metadaten nicht vollstaendig gelesen werden konnten.
+function ReadPDFStandardDeclarations(const SourceFile: string;
+  out PDFADisplay, PDFXDisplay: string): Boolean;
+
 function EditPDFMetadata(AOwner: TComponent; const SourceFile: string;
   const Initial: TPDFMetadataValues; const English: Boolean; const DesignIndex: Integer): Boolean;
 
@@ -238,7 +243,8 @@ end;
 // QPDF löst indirekte Längen, Objektstreams, XRef-Streams und Filter auf.
 // QPDF-Aufruf ohne Shell und ohne stdin-Argumentdatei. Anders als bei der
 // Verschlüsselung werden hier keine Passwörter übergeben.
-procedure RunMetadataQPDF(const Exe, Args, LogFile, Step: string);
+procedure RunMetadataQPDF(const Exe, Args, LogFile, Step: string;
+  TimeoutMS: DWORD = INFINITE);
 const
   MaxDiagnosticBytes = 8192;
 var
@@ -248,7 +254,7 @@ var
   InputHandle, LogHandle: THandle;
   Cmd, Arg, Diagnostic, CurrentDir: string;
   Lines: TStringList;
-  Code: DWORD;
+  Code, WaitResult: DWORD;
   FS: TFileStream;
   Bytes: TBytes;
 begin
@@ -282,7 +288,14 @@ begin
       if not CreateProcess(PChar(Exe), PChar(Cmd), nil, nil, True,
         CREATE_NO_WINDOW, nil, PChar(CurrentDir), SI, PI) then RaiseLastOSError;
       try
-        if WaitForSingleObject(PI.hProcess, INFINITE) <> WAIT_OBJECT_0 then RaiseLastOSError;
+        WaitResult := WaitForSingleObject(PI.hProcess, TimeoutMS);
+        if WaitResult = WAIT_TIMEOUT then
+        begin
+          if TerminateProcess(PI.hProcess, 1) then
+            WaitForSingleObject(PI.hProcess, 1000);
+          raise Exception.Create('QPDF metadata query timed out.');
+        end;
+        if WaitResult <> WAIT_OBJECT_0 then RaiseLastOSError;
         if not GetExitCodeProcess(PI.hProcess, Code) then RaiseLastOSError;
       finally
         CloseHandle(PI.hThread); CloseHandle(PI.hProcess);
@@ -380,6 +393,171 @@ begin
   A := TJSONArray(V);
   if A.Count <> 2 then raise Exception.Create('Invalid QPDF metadata JSON.');
   Result := RequireJSONObject(A.Items[Index]);
+end;
+
+// XMP-Eigenschaften werden nach Namespace-URI statt nach Praefix gelesen.
+// MSXML verarbeitet die Originalbytes (auch UTF-16); DTDs und externe
+// Ressourcen bleiben wie beim vorhandenen Metadateneditor deaktiviert.
+procedure ReadStandardXMP(const XMLFile: string; out PDFADisplay, PDFXDisplay: string);
+const
+  PDFANS = 'http://www.aiim.org/pdfa/ns/id/';
+  PDFXNS = 'http://www.npes.org/pdfx/ns/id/';
+  LegacyPDFXNS = 'http://ns.adobe.com/pdfx/1.3/';
+var
+  Doc, Node: OleVariant;
+  Part, Grade, XVersion, XGrade: string;
+  HR: HResult;
+  function Field(const QName: string): string;
+  const
+    Desc = '//rdf:RDF/rdf:Description[not(@rdf:about) or @rdf:about=""]';
+  begin
+    Result := '';
+    Node := Doc.selectSingleNode(Desc + '/@' + QName + ' | ' + Desc + '/' + QName);
+    if HasXMLNode(Node) then Result := Trim(string(Node.text));
+    Node := Unassigned;
+  end;
+begin
+  PDFADisplay := '';
+  PDFXDisplay := '';
+  HR := OleInitialize(nil);
+  if HR < 0 then raise Exception.Create('XMP XML initialization failed.');
+  try
+    Doc := CreateOleObject('Msxml2.DOMDocument.6.0');
+    Doc.async := False;
+    Doc.validateOnParse := False;
+    Doc.resolveExternals := False;
+    Doc.setProperty('ProhibitDTD', True);
+    Doc.setProperty('SelectionLanguage', 'XPath');
+    Doc.setProperty('SelectionNamespaces',
+      'xmlns:rdf="' + RDFNS + '" xmlns:aid="' + PDFANS +
+      '" xmlns:xid="' + PDFXNS + '" xmlns:legacyx="' + LegacyPDFXNS + '"');
+    if not Boolean(Doc.load(XMLFile)) then
+      raise Exception.Create('Invalid XMP XML packet.');
+    Part := Field('aid:part');
+    Grade := LowerCase(Field('aid:conformance'));
+    if TRegEx.IsMatch(Part, '^[1-9][0-9]{0,2}$') then
+    begin
+      PDFADisplay := 'PDF/A-' + Part;
+      if TRegEx.IsMatch(Grade, '^[a-z]$') then
+        PDFADisplay := PDFADisplay + Grade;
+    end;
+    XVersion := Field('xid:GTS_PDFXVersion');
+    if XVersion = '' then XVersion := Field('legacyx:GTS_PDFXVersion');
+    XGrade := Field('xid:GTS_PDFXConformance');
+    if XGrade = '' then XGrade := Field('legacyx:GTS_PDFXConformance');
+    if SameText(XVersion, 'PDF/X-1:2001') and
+       SameText(XGrade, 'PDF/X-1a:2001') then XVersion := XGrade;
+    if TRegEx.IsMatch(XVersion, '^PDF/X-[0-9]+[A-Za-z0-9]*(?::[0-9]{4})?$', [roIgnoreCase]) then
+      PDFXDisplay := XVersion;
+  finally
+    Node := Unassigned;
+    Doc := Unassigned;
+    OleUninitialize;
+  end;
+end;
+
+function ReadPDFStandardDeclarations(const SourceFile: string;
+  out PDFADisplay, PDFXDisplay: string): Boolean;
+const
+  QueryTimeoutMS = 3000;
+var
+  Exe, WorkDir, JSONFile, XMLFile, LogFile, RootRef, InfoRef, MetaRef, Options: string;
+  XMPA, XMPX, InfoA, InfoX, InfoGrade: string;
+  Root: TJSONObject;
+  Trailer, Catalog, Info, Stream, Dict: TJSONObject;
+  V: TJSONValue;
+  XMPBytes: TBytes;
+  procedure Query(const Args: string);
+  begin
+    FreeAndNil(Root);
+    if FileExists(JSONFile) and not System.SysUtils.DeleteFile(JSONFile) then RaiseLastOSError;
+    RunMetadataQPDF(Exe, '--json-output=2' + #10 + Args + #10 +
+      ExpandFileName(SourceFile) + #10 + JSONFile, LogFile, 'PDF standard declarations',
+      QueryTimeoutMS);
+    Root := ReadMetadataJSON(JSONFile);
+  end;
+  function InfoString(const Key: string): string;
+  var Item: TJSONValue;
+      Raw: string;
+  begin
+    Result := '';
+    Item := Info.GetValue(Key);
+    if not (Item is TJSONString) then Exit;
+    Raw := Item.Value;
+    // QPDF JSON-v2 kennzeichnet Unicode-PDF-Strings durch u:.
+    // Eine PDF-Normkennung muss als Text lesbar sein.
+    if Copy(Raw, 1, 2) = 'u:' then Result := Trim(Copy(Raw, 3, MaxInt));
+  end;
+begin
+  Result := False;
+  PDFADisplay := '';
+  PDFXDisplay := '';
+  Exe := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'qpdf\qpdf.exe';
+  if not FileExists(Exe) or not FileExists(SourceFile) then Exit;
+  Root := nil;
+  try
+    WorkDir := TPath.Combine(TPath.GetTempPath, 'FreePDF64_Standards_' + TGUID.NewGuid.ToString);
+    if not CreateDir(WorkDir) then Exit;
+    JSONFile := TPath.Combine(WorkDir, 'objects.json');
+    XMLFile := TPath.Combine(WorkDir, 'packet.xml');
+    LogFile := TPath.Combine(WorkDir, 'qpdf.log');
+    try
+      // Nur Trailer, Katalog, Info und XMP lesen. Kein Seiten- oder Bildscan.
+      Query('--json-object=trailer' + #10 + '--json-stream-data=none');
+      Trailer := JSONObjectMember(JSONObjectMember(JSONObjects(Root, 1), 'trailer'), 'value');
+      RootRef := JSONReference(Trailer, '/Root', False);
+      InfoRef := JSONReference(Trailer, '/Info', True);
+      Options := ObjectOption(RootRef);
+      if InfoRef <> '' then Options := Options + #10 + ObjectOption(InfoRef);
+      Query(Options + #10 + '--json-stream-data=none');
+      Catalog := JSONObjectMember(JSONObjectMember(JSONObjects(Root, 1), 'obj:' + RootRef), 'value');
+      MetaRef := JSONReference(Catalog, '/Metadata', True);
+      if InfoRef <> '' then
+      begin
+        Info := JSONObjectMember(JSONObjectMember(JSONObjects(Root, 1), 'obj:' + InfoRef), 'value');
+        InfoA := InfoString('/GTS_PDFA1Version');
+        if TRegEx.IsMatch(InfoA, '^PDF/A-1[ab](?::2005)?$', [roIgnoreCase]) then
+          PDFADisplay := InfoA;
+        InfoX := InfoString('/GTS_PDFXVersion');
+        InfoGrade := InfoString('/GTS_PDFXConformance');
+        if SameText(InfoX, 'PDF/X-1:2001') and SameText(InfoGrade, 'PDF/X-1a:2001') then
+          InfoX := InfoGrade;
+        if InfoX = '' then InfoX := InfoString('/PDFXVersion');
+        if TRegEx.IsMatch(InfoX, '^PDF/X-[0-9]+[A-Za-z0-9]*(?::[0-9]{4})?$', [roIgnoreCase]) then
+          PDFXDisplay := InfoX;
+      end;
+      if MetaRef <> '' then
+      begin
+        Query(ObjectOption(MetaRef) + #10 + '--json-stream-data=inline' + #10 +
+          '--decode-level=generalized');
+        Stream := JSONObjectMember(JSONObjectMember(JSONObjects(Root, 1), 'obj:' + MetaRef), 'stream');
+        Dict := JSONObjectMember(Stream, 'dict');
+        V := Dict.GetValue('/Filter');
+        if (V <> nil) and not (V is TJSONNull) then Exit;
+        XMPBytes := TNetEncoding.Base64.DecodeStringToBytes(JSONText(Stream, 'data'));
+        if (Length(XMPBytes) = 0) or (Length(XMPBytes) > 8*1024*1024) then Exit;
+        TFile.WriteAllBytes(XMLFile, XMPBytes);
+        ReadStandardXMP(XMLFile, XMPA, XMPX);
+        // XMP ist die aktuelle Identifikationsquelle; Info bleibt Legacy-Fallback.
+        if XMPA <> '' then PDFADisplay := XMPA;
+        if XMPX <> '' then
+        begin
+          if not (SameText(XMPX, 'PDF/X-1:2001') and
+                  SameText(PDFXDisplay, 'PDF/X-1a:2001')) then PDFXDisplay := XMPX;
+        end;
+      end;
+      Result := True;
+    finally
+      Root.Free;
+      System.SysUtils.DeleteFile(JSONFile);
+      System.SysUtils.DeleteFile(XMLFile);
+      System.SysUtils.DeleteFile(LogFile);
+      RemoveDir(WorkDir);
+    end;
+  except
+    // Fehlende/gesperrte/defekte Metadaten duerfen den Inspektor nicht blockieren.
+    Result := False;
+  end;
 end;
 
 procedure CheckSourcePDF(const FileName: string);

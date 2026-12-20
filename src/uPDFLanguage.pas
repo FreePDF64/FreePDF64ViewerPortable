@@ -811,6 +811,9 @@ begin
   AddPair('Ersteller:', 'Application:');
   AddPair('PDF-Produzent:', 'PDF producer:');
   AddPair('PDF-Version:', 'PDF version:');
+  AddPair('PDF/A (deklariert):', 'PDF/A (declared):');
+  AddPair('PDF/X (deklariert):', 'PDF/X (declared):');
+  AddPair('Nicht deklariert', 'Not declared');
   AddPair('Standort:', 'Location:');
   AddPair('Anzahl der Seiten:', 'Number of pages:');
   AddPair('Seitengröße:', 'Page size:');
