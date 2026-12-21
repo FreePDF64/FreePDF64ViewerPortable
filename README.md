@@ -163,19 +163,20 @@ Return to important passages without modifying the original PDF.
 
 **Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page-level objects and subject to document permissions. Complex PDFs may exhibit changes to colors or graphics states despite improved color preservation. Editing individual nested objects and fully lossless preservation of all color spaces are not supported.
 
-## New in version 3.6.1
+## New in version 3.6.2
+
+- **PDFium engine updated**: Improved security and stability during PDF processing. Optimized memory management and more robust image processing. Enhancements for embedded fonts and XFA forms.
+
+<details>
+<summary>Earlier release highlights</summary>
+
+#### Highlights from version 3.6.0 - 3.6.1
 
 - **Advanced PDF object editing:** Select overlapping objects with Ctrl+click and select multiple objects with a selection rectangle or Shift+click. Drag the selection rectangle to the right to select fully enclosed objects, or to the left to include intersecting objects.
 - **Move multiple objects together:** Preserve relative positions and undo or redo a group movement in a single step.
 - **Improved color preservation:** Improved handling of visible text and vector colors when saving edited PDFs.
 - **Smoother navigation:** Optimized mouse-wheel and keyboard scrolling in single-page and double-page layouts, with improved rendering of newly visible pages.
 - **Usability and stability:** Crosshair during rectangle selection, bilingual editing instructions in the warning dialog, updated feature overview and targeted code cleanup.
-
-<details>
-<summary>Earlier release highlights</summary>
-
-#### Highlights from version 3.6.0
-
 - **PDF encryption:** Save PDFs with AES-256 encryption, user and owner passwords, and configurable permissions for printing, copying, editing, commenting, forms and page management.
 - **Personal bookmarks:** Drag-and-drop sorting, search, filtering and restoration of saved zoom levels and exact page positions.
 - **Document properties:** Export detailed inspection reports as PDF or text.
