@@ -2350,8 +2350,9 @@ begin
     Delta, FObjectRotationPageCenterX, FObjectRotationPageCenterY) then
   begin
     FObjectPreviewAngle := Angle;
-    RefreshTextPage(Img.Tag);
-    ObjectSelectionRedraw;
+    // Nur die Vorschau der bearbeiteten Seite aktualisieren. Kein
+    // Speicher-/Undo-Status und kein direktes Repaint pro Mausereignis.
+    RenderPageImage(Img.Tag);
   end;
 end;
 
@@ -2486,14 +2487,20 @@ begin
 end;
 
 procedure TFreePDF64PDFiumView.ObjectSelectionRedraw;
-var I: Integer;
+var
+  I: Integer;
+  Img: TPDFiumImage;
+  R: TRect;
 begin
-  for I := 0 to High(FLoadedPages) do
-    if FLoadedPages[I] and (I < FPages.Count) and (PageImage(I) <> nil) then
-    begin
-      PageImage(I).Invalidate;
-      PageImage(I).Repaint;
-    end;
+  // Bei Auswahlwechseln auch den alten Rahmen entfernen, jedoch nur
+  // im sichtbaren Bereich. Die WM_PAINT-Verarbeitung des doppelt
+  // gepufferten Elternfensters zeichnet Bitmap und Rahmen gemeinsam.
+  for I := 0 to FPages.Count - 1 do
+  begin
+    Img := PageImage(I);
+    if (Img <> nil) and Img.Visible and VisibleImageRegion(Img, R) then
+      Img.Invalidate;
+  end;
 end;
 
 function TFreePDF64PDFiumView.ObjectScreenBounds(Img: TPDFiumImage;
@@ -2550,6 +2557,7 @@ begin
   C := TPDFGraphicCanvasAccess(Img).Canvas;
   try
     C.Pen.Color := RGB(30, 110, 210);
+    C.Pen.Style := psSolid;
     C.Pen.Width := 2;
     C.Brush.Style := bsClear;
     if not FObjectMarquee and (Length(FObjectGroup)>1) then
@@ -11466,6 +11474,12 @@ begin
     Exit;
   end;
   FCore.ReleaseIdleThumbnail;
+  // Bei einer laufenden Objektgeste keine Miniaturen nachrendern.
+  if FObjectDragging or FObjectScaling or FObjectRotating or FObjectMarquee then
+  begin
+    FCore.CancelThumbnailRender;
+    Exit;
+  end;
   // Eingaben, Hauptseiten und das laufende Layout haben immer Vorrang.
   if not GetFirstPageReady or FThumbDragging or (FThumbDragSource >= 0) or
     FCore.ProgressivePending or FRendering or FDraggingPage or
@@ -13515,6 +13529,9 @@ var
   NowTick: UInt64;
   ImgResize: TPDFiumImage;
 begin
+  // Keine konkurrierenden Layout-/Vorladeauftraege waehrend einer
+  // Objektgeste. Nach dem Loslassen arbeitet der Timer normal weiter.
+  if FObjectDragging or FObjectScaling or FObjectRotating or FObjectMarquee then Exit;
   // Die Bewegung bekommt ihren eigenen 15-ms-Takt. Die zeitlich
   // weniger kritische Render-/Cacheverwaltung muss nicht jeden Schritt
   // begleiten; sichtbare Seiten werden weiterhin laufend nachgeladen.
@@ -15568,12 +15585,9 @@ begin
      FLoadedPages[APageIndex] then
   begin
     RenderPageImage(APageIndex);
-    // Nach Austausch der Bitmap ist synchrones Neuzeichnen erforderlich:
-    // Sonst kann die Objektauswahl bis zur nächsten
-    // unabhängigen WM_PAINT-Nachricht verschwinden (z. B. bei Mausbewegung oder Scrollen).
-    if FObjectEditMode and (FObjectSelectedPage = APageIndex) and
-       (FObjectSelectedIndex >= 0) then
-      PageImage(APageIndex).Repaint;
+    // RenderPageImage invalidiert die Seite bereits. Der Auswahlrahmen
+    // wird in PageImagePainted im selben gepufferten Paint aufgetragen.
+    // Kein synchrones TGraphicControl.Repaint zwischen zwei Bitmaps.
   end;
   UpdateSaveState;
   UpdateTextUndoButtons;
@@ -17780,7 +17794,16 @@ begin
   if FObjectEditMode and (Sender is TPDFiumImage) then
   begin
     ObjImg := TPDFiumImage(Sender);
-    if FObjectMarquee then begin FObjectCurrent := Point(X,Y); ObjImg.Cursor := crCross; ObjImg.Repaint; Exit; end;
+    if FObjectMarquee then
+    begin
+      if (FObjectCurrent.X <> X) or (FObjectCurrent.Y <> Y) then
+      begin
+        FObjectCurrent := Point(X,Y);
+        ObjImg.Invalidate;
+      end;
+      ObjImg.Cursor := crCross;
+      Exit;
+    end;
     NewCursor := crDefault;
     if FObjectRotating then
     begin
@@ -17815,6 +17838,8 @@ begin
     ObjImg.Cursor := NewCursor;
     if FObjectDragging or FObjectScaling or FObjectRotating then
     begin
+      if not FObjectRotating and (FObjectCurrent.X = X) and
+         (FObjectCurrent.Y = Y) then Exit;
       FObjectCurrent := Point(X,Y);
       if FObjectRotating then
       begin
@@ -17823,7 +17848,8 @@ begin
         ObjImg.Cursor := crSizeWE;
       end
       else
-        ObjectSelectionRedraw;
+        // Nur den Rahmen auf der aktiven Seite per WM_PAINT erneuern.
+        ObjImg.Invalidate;
     end;
     Exit;
   end;
