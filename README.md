@@ -11,7 +11,7 @@
 
 **Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
 
-[**Download – Version 3.6.1**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
+[**Download – Version 3.6.2**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
 
 **Your opinion matters! · Deine Meinung zählt!**<br>
 [**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
