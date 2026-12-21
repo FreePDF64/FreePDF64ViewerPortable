@@ -372,19 +372,20 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 
 **Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Objekte der obersten Seitenebene begrenzt und berücksichtigt die Dokumentberechtigungen. Bei komplexen PDFs können trotz verbesserter Farberhaltung Änderungen an Farben oder Grafikzuständen auftreten. Die separate Bearbeitung verschachtelter Einzelobjekte und die vollständig verlustfreie Erhaltung aller Farbräume werden nicht unterstützt.
 
-## Neu in Version 3.6.1
+## Neu in Version 3.6.2
+
+- **Aktualisierung der PDFium-Engine**: Verbesserte Sicherheit und Stabilität bei der PDF-Verarbeitung. Optimierte Speicherverwaltung sowie robustere Bildverarbeitung. Verbesserungen bei eingebetteten Schriftarten und XFA-Formularen.
+  
+<details>
+<summary>Highlights früherer Versionen</summary>
+
+#### Highlights aus Version 3.6.0 - 3.6.1
 
 - **Erweiterte PDF-Objektbearbeitung:** Überlappende Objekte mit Strg+Klick durchwechseln und mehrere Objekte per Auswahlrahmen oder Umschalt+Klick markieren. Auswahlrahmen nach rechts ziehen, um vollständig eingeschlossene Objekte auszuwählen, oder nach links, um auch angeschnittene Objekte zu erfassen.
 - **Mehrere Objekte gemeinsam verschieben:** Relative Abstände bleiben erhalten; gemeinsame Verschiebungen lassen sich in einem Schritt rückgängig machen oder wiederholen.
 - **Verbesserte Farberhaltung:** Optimierte Behandlung sichtbarer Text- und Vektorfarben beim Speichern bearbeiteter PDFs.
 - **Flüssigere Navigation:** Optimiertes Scrollen mit Mausrad und Tastatur in Einzel- und Doppelansicht sowie verbessertes Rendern neu sichtbarer Seiten.
 - **Bedienkomfort und Stabilität:** Fadenkreuz beim Aufziehen des Auswahlrahmens, zweisprachige Bedienungsanleitung im Warnhinweis, aktualisierte Funktionsübersicht und gezielte Codebereinigung.
-
-<details>
-<summary>Highlights früherer Versionen</summary>
-
-#### Highlights aus Version 3.6.0
-
 - **PDF-Verschlüsselung:** PDFs mit AES-256, Benutzer- und Besitzerpasswort sowie einstellbaren Berechtigungen für Drucken, Kopieren, Bearbeiten, Kommentieren, Formulare und Seitenverwaltung speichern.
 - **Eigene Lesezeichen:** Sortierung per Drag & Drop, Suche, Filterung und Wiederherstellung gespeicherter Zoomstufen und exakter Seitenpositionen.
 - **Dokumenteigenschaften:** Detaillierte Prüfberichte als PDF oder Text exportieren.
