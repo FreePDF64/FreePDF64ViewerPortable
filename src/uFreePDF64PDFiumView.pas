@@ -638,7 +638,7 @@ type
     procedure UpdateVisiblePage;
     function PageImage(AIndex: Integer): TPDFiumImage;
     procedure LayoutAllPages(APreservePage: Boolean = False;
-      AAppendFrom: Integer = 0);
+      AAppendFrom: Integer = 0; ADeferRaster: Boolean = False);
     function AppendScrollPage: Boolean;
     procedure RenderVisiblePages(AProgressive: Boolean = False);
     procedure RenderTimerTick(Sender: TObject);
@@ -734,7 +734,7 @@ type
     procedure PrintClick(Sender: TObject);
     procedure HelpClick(Sender: TObject);
     procedure ResizeView(Sender: TObject);
-    procedure PaintPage(APreservePage: Boolean = False);
+    procedure PaintPage(APreservePage: Boolean = False; ADeferRaster: Boolean = False);
     function VisibleImageRegion(Img: TPDFiumImage; out R: TRect): Boolean;
     procedure RenderPageImage(APage: Integer; AProgressive: Boolean = False);
     procedure DrawRegionLiveStroke(Img: TPDFiumImage);
@@ -778,6 +778,7 @@ type
     procedure RefreshPDFDisplay;
     procedure RenderFirstDisplayNow;
     procedure RefitOnTabActivation;
+    procedure CompleteRibbonResize;
     procedure RefreshToolbarAfterSplit;
     procedure SetMergedToolbarWidth(AWidth: Integer);
     procedure SetMergedToolbarTrailingControls(const AControls: array of TControl;
@@ -4994,6 +4995,48 @@ begin
     FResizePending := False;
     LayoutAllPages(True);
   end;
+end;
+
+procedure TFreePDF64PDFiumView.CompleteRibbonResize;
+begin
+  if (FCore = nil) or (FCore.PageCount = 0) or
+     (FScroll = nil) or (FScroll.ClientWidth <= 100) or
+     (FScroll.ClientHeight <= 100) then Exit;
+
+  // Die Fenstergeometrie ist final. Keine 100-ms-Wartephase mehr beim
+  // Ribbon-Klick; normale Größenänderungen behalten den bisherigen Timer.
+  if FRendering or FInitialRenderDeferred or FZoomRenderPending or
+     not GetFirstPageReady then
+  begin
+    // Noch nicht fertige PDFs nicht aus ihrem asynchronen Ladepfad reißen.
+    FLastResizeTick := GetTickCount64;
+    FResizePending := True;
+    Exit;
+  end;
+  FResizePending := False;
+  if (FLayoutViewportWidth = FScroll.ClientWidth) and
+     (FLayoutViewportHeight = FScroll.ClientHeight) then Exit;
+
+  if (FLayoutViewportWidth = FScroll.ClientWidth) and
+     (not FFitMode or (FViewMode = 0)) then
+  begin
+    // Manueller Zoom / Seitenbreite: reine Höhenänderung, alle Seiten
+    // behalten ihre Pixelmaße und Bitmaps. Keine O(Seitenzahl)-Neuanordnung.
+    FLayoutViewportHeight := FScroll.ClientHeight;
+  end
+  else
+  begin
+    // Ganze Seite, Seitenhöhe oder geänderte Breite: neue Geometrie im
+    // selben UI-Schritt, vorhandene Bitmaps als Vorschau wiederverwenden.
+    // PDFium-Rasterung erfolgt erst später über den normalen Render-Timer.
+    PaintPage(True, True);
+  end;
+  FResizePending := (FLayoutViewportWidth <> FScroll.ClientWidth) or
+    (FLayoutViewportHeight <> FScroll.ClientHeight);
+  if FResizePending then FLastResizeTick := GetTickCount64;
+  FLastScrollPosition := FScroll.VertScrollBar.Position;
+  FLastHorzScrollPosition := FScroll.HorzScrollBar.Position;
+  FRenderPending := True;
 end;
 
 procedure TFreePDF64PDFiumView.DrawViewModeItem(Control: TWinControl;
@@ -14238,7 +14281,7 @@ begin
 end;
 
 procedure TFreePDF64PDFiumView.LayoutAllPages(APreservePage: Boolean;
-  AAppendFrom: Integer);
+  AAppendFrom: Integer; ADeferRaster: Boolean);
 var
   I, W, H, TopY, MaxW, LeftX, PairWidth, PairHeight, GapPages, RowStart, RowEnd, K: Integer;
   PW, PH: Single;
@@ -14600,7 +14643,7 @@ begin
   if not FInitialRenderDeferred then
   begin
     // Hintergrundlayout und Rasterung in getrennten UI-Ticks.
-    if (AAppendFrom > 0) and GetFirstPageReady then
+    if ADeferRaster or ((AAppendFrom > 0) and GetFirstPageReady) then
       FRenderPending := True
     else
       RenderVisiblePages(True);
@@ -14652,7 +14695,7 @@ begin
     AProgress.Phase := plpReady;
 end;
 
-procedure TFreePDF64PDFiumView.PaintPage(APreservePage: Boolean);
+procedure TFreePDF64PDFiumView.PaintPage(APreservePage: Boolean; ADeferRaster: Boolean);
 var
   Pass, CW, CH: Integer;
 begin
@@ -14663,7 +14706,7 @@ begin
   begin
     CW := FScroll.ClientWidth;
     CH := FScroll.ClientHeight;
-    LayoutAllPages(APreservePage);
+    LayoutAllPages(APreservePage, 0, ADeferRaster);
     if (CW = FScroll.ClientWidth) and (CH = FScroll.ClientHeight) then Break;
   end;
 

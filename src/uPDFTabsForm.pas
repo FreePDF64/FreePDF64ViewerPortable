@@ -96,10 +96,21 @@ type
     procedure CMHintShow(var Message: TCMHintShow); message CM_HINTSHOW;
   end;
 
+  // Nur beim Ribbon-Höhenwechsel das native Verschieben alter Fensterpixel
+  // unterbinden. Normales Scrollen und Fenster-Resize bleiben unverändert.
+  TRibbonDocumentHost = class(TPanel)
+  public
+    RibbonLayoutChanging: Boolean;
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
   TPDFTabsForm = class(TForm)
   private
     FNavigationEvents: TApplicationEvents;
     FVCLRibbon: TFreePDFVCLRibbon;
+    FDocumentHost: TRibbonDocumentHost;
+    FRibbonRedrawWindow: HWND;
     FFinalStatusTimer: TTimer;
     FLoadStatusPanel: TPanel;
     FLoadStatusPaint: TPaintBox;
@@ -116,6 +127,8 @@ type
     FUnsavedRibbonTabs: TList;
     procedure NavigationApplicationMessage(var Msg: TMsg; var Handled: Boolean);
     procedure VCLRibbonCommand(Sender: TObject; CommandId: Integer; const Value: string);
+    procedure VCLRibbonCollapseChanging(Sender: TObject);
+    procedure VCLRibbonCollapseFinished(Sender: TObject);
     procedure VCLRibbonCollapseChanged(Sender: TObject);
     procedure DispatchRibbonCommand(CommandId: Integer);
     procedure SendFilesByEmail(Sender: TObject);
@@ -147,6 +160,7 @@ type
     FWelcomeHint: TLabel;
     FWelcomeOpenButton: TButton;
     FWelcomeWorkspaceButton: TButton;
+    FWelcomeTabSearchButton: TButton;
     FRecentPDFs: TStringList;
     FRecentListDirty: Boolean;
     FStartupDocumentPending: Boolean;
@@ -230,8 +244,6 @@ type
     FOriginalTabsWindowProc: TWndMethod;
     FClosedPDFs: TStringList;
     FSessionPDFs: TStringList;
-    FTabContextMenu: TPopupMenu;
-    FReopenClosedItem: TMenuItem;
     FTabHintWindow: THintWindow;
     FTabPreviewMenuItem: TMenuItem;
     FTabPreviewEnabled: Boolean;
@@ -291,6 +303,7 @@ type
     FTabSearchEdit: TEdit;
     FTabSearchList: TListBox;
     FTabSearchHoverIndex: Integer;
+    FTabSearchOpenHeaderIndex, FTabSearchClosedHeaderIndex: Integer;
     FLastNormalBounds: TRect;
     FRestoringWindowSettings: Boolean;
     FAddingPDF: Boolean;
@@ -399,9 +412,6 @@ type
     procedure TabArrowClick(Sender: TObject);
     procedure TabsResized(Sender: TObject);
     procedure SplitHostResized(Sender: TObject);
-    procedure EmptyTabStripMouseUp(Sender: TObject; Button: TMouseButton;
-      Shift: TShiftState; X, Y: Integer);
-    procedure TabContextPopup(Sender: TObject);
     procedure LoadClosedPDFs;
     procedure SaveClosedPDFs;
     procedure UpdateClosedPDFHistory(const AFileName: string; AAdd: Boolean);
@@ -415,8 +425,7 @@ type
     procedure OpenWorkspaceFile(const APath: string);
     function WorkspaceFolder: string;
     procedure SaveWorkspaceClick(Sender: TObject);
-    procedure ReopenLastClosedPDF(Sender: TObject);
-    procedure ReopenSelectedClosedPDF(Sender: TObject);
+    procedure ReopenClosedPDF(const FileName: string);
     procedure ActivationTimerTick(Sender: TObject);
     procedure ExplorerBatchTimerTick(Sender: TObject);
     procedure CreatedPDFForegroundTimerTick(Sender: TObject);
@@ -436,6 +445,8 @@ type
     procedure EditMenuClick(Sender: TObject);
     procedure TabSearchClick(Sender: TObject);
     procedure TabSearchChanged(Sender: TObject);
+    function TabSearchIsHeader(Index: Integer): Boolean;
+    function TabSearchAnchor: TControl;
     procedure TabSearchChoose(Sender: TObject);
     procedure TabSearchListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure TabSearchListMouseLeave(Sender: TObject);
@@ -667,6 +678,15 @@ begin
   Canvas.Pen.Width := Max(1, MulDiv(Width, 2, 21));
   Canvas.Pen.Color := ArrowColor;
   Canvas.Polyline(P);
+end;
+
+procedure TRibbonDocumentHost.WndProc(var Message: TMessage);
+begin
+  if RibbonLayoutChanging and (Message.Msg = WM_WINDOWPOSCHANGING) and
+     (Message.LParam <> 0) then
+    PWindowPos(Message.LParam)^.flags := PWindowPos(Message.LParam)^.flags or
+      SWP_NOREDRAW or SWP_NOCOPYBITS;
+  inherited WndProc(Message);
 end;
 
 procedure TPDFLoadOverlayPanel.WMNCHitTest(var Message: TMessage);
@@ -4198,7 +4218,7 @@ begin
         'A thumbnail of the first page appears beside the file name and path. Click an entry or thumbnail to open the PDF. Right-click an entry to remove it or open its folder.' + sLineBreak + sLineBreak +
         'Use Clear history to remove the whole list after confirmation and delete all cached start-page thumbnails. The history is stored in FreePDFViewer.ini; thumbnail BMP files are stored in the Thumbnails folder in the settings directory and are automatically deleted at startup if older than 30 days.');
       AddSection('Reopen closed PDFs',
-        'Right-click the empty start page. Recently closed documents are listed under Reopen closed PDFs. Unavailable entries are greyed out.');
+        'Open tab search (Ctrl+Shift+A) using the tab bar or the start page. Recently closed PDFs are listed below the open tabs. Click a result to reopen it. Missing files are removed when selected.');
       AddSection('Manage tabs',
         'Click × on a tab, use the middle mouse button, or press Ctrl+W to close a PDF. Unsaved changes trigger a confirmation. '
         + 'Drag a tab to reorder it; adjacent tabs slide aside. Release to apply the order or press Esc to cancel. Drag a saved PDF tab outside the viewer to copy the file to Explorer or another compatible application.');
@@ -4267,7 +4287,7 @@ begin
         'Local text search (Ctrl+F) and global PDF search (Ctrl+Shift+F) are available on the Home tab. '
         + 'These commands are disabled when no PDF is open. F3 finds the next match in the current PDF.');
       AddSection('Search modes and highlights',
-        'Search open tabs (Ctrl+Shift+A) locates open PDF tabs by document name; it does not jump to a text match. Search PDF (Ctrl+F) finds text in the current PDF; Search all PDFs (Ctrl+Shift+F) searches across all open PDFs.' + sLineBreak + sLineBreak +
+        'Tab search (Ctrl+Shift+A) locates open and recently closed documents by name or path; it does not jump to a text match. Search PDF (Ctrl+F) finds text in the current PDF; Search all PDFs (Ctrl+Shift+F) searches across all open PDFs.' + sLineBreak + sLineBreak +
         'Click inside the PDF page to clear temporary search highlights.');
       AddSection('Search PDF and Search all PDFs',
         'Search PDF searches the current PDF. Both search dialogs offer Match case and Whole words. The options are saved separately for each dialog and restored when the viewer is restarted.' + sLineBreak + sLineBreak +
@@ -4506,7 +4526,7 @@ begin
         'Ctrl+D: Document properties' + sLineBreak +
         'Ctrl+F: Search PDF' + sLineBreak +
         'Ctrl+Shift+F: Search all PDFs' + sLineBreak +
-        'Ctrl+Shift+A: Search open tabs' + sLineBreak +
+        'Ctrl+Shift+A: Search open and closed tabs' + sLineBreak +
         'F3 / Shift+F3: Next / previous match' + sLineBreak +
         'Ctrl+C: Copy selected text.');
       AddSection('Navigation, forms and help',
@@ -4593,9 +4613,8 @@ begin
         'Per Rechtsklick können Sie einen Eintrag aus der Liste entfernen oder den Dateiordner öffnen. Mit „Verlauf löschen“ entfernen Sie die gesamte Liste nach einer Bestätigung.' + sLineBreak + sLineBreak +
         'Der Verlauf wird in FreePDFViewer.ini gespeichert. Vorschaubilder liegen als BMP-Dateien im Ordner Thumbnails im Einstellungsverzeichnis. Beim Start werden Vorschaubilder gelöscht, die älter als 30 Tage sind; „Verlauf löschen“ entfernt zusätzlich alle gespeicherten Vorschaubilder.');
       AddSection('Geschlossene PDFs wieder öffnen',
-        'Klicken Sie auf der leeren Startseite mit der rechten Maustaste. '
-        + 'Unter „Geschlossene PDFs wieder öffnen“ finden Sie zuletzt geschlossene Dokumente. '
-        + 'Nicht verfügbare Einträge sind ausgegraut.');
+        'Öffnen Sie die Registerkartensuche (Strg+Umschalt+A) über die Registerkartenleiste oder die Startseite. '
+        + 'Unter den geöffneten Registerkarten stehen die zuletzt geschlossenen PDFs. Ein Klick öffnet das Dokument erneut. Fehlende Dateien werden bei Auswahl aus dem Verlauf entfernt.');
       AddSection('Tabs verwalten',
         'Das × im Tab, die mittlere Maustaste oder Strg+W schließen ein PDF. Bei ungespeicherten Änderungen erscheint eine Rückfrage. Ziehen Sie eine Registerkarte, um sie zu verschieben.' + sLineBreak + sLineBreak +
         'Benachbarte Registerkarten gleiten zur Seite. Loslassen übernimmt die Reihenfolge, Esc bricht ab.');
@@ -4672,7 +4691,7 @@ begin
         'finden Sie unter „Start“. Ohne geöffnete PDF sind die Befehle deaktiviert. ' +
         'F3 sucht die nächste Fundstelle innerhalb der aktuellen PDF.');
       AddSection('Sucharten und Markierungen',
-        '„Geöffnete Registerkarten suchen“ (Strg+Umschalt+A) sucht nach geöffneten PDF-Tabs, nicht nach Textstellen. „PDF durchsuchen“ (Strg+F) durchsucht die aktuelle PDF, „Alle PDFs durchsuchen“ (Strg+Umschalt+F) alle geöffneten PDFs.' + sLineBreak + sLineBreak +
+        'Die Registerkartensuche (Strg+Umschalt+A) sucht nach geöffneten und zuletzt geschlossenen Dokumenten anhand von Dateiname oder Pfad, nicht nach Textstellen. „PDF durchsuchen“ (Strg+F) durchsucht die aktuelle PDF, „Alle PDFs durchsuchen“ (Strg+Umschalt+F) alle geöffneten PDFs.' + sLineBreak + sLineBreak +
         'Ein Klick in die PDF-Seite entfernt die temporären Suchmarkierungen.');
       AddSection('PDF durchsuchen und Alle PDFs durchsuchen',
         '„PDF durchsuchen“ durchsucht die aktuelle PDF. Beide Suchdialoge bieten die Optionen „Groß-/Kleinschreibung beachten“ und „Ganze Wörter“. Die Einstellungen werden für beide Dialoge getrennt gespeichert und nach einem Programmneustart wiederhergestellt.' + sLineBreak + sLineBreak +
@@ -4922,7 +4941,7 @@ begin
         'Strg+D: Dokumenteigenschaften' + sLineBreak +
         'Strg+F: PDF durchsuchen' + sLineBreak +
         'Strg+Umschalt+F: Alle PDFs durchsuchen' + sLineBreak +
-        'Strg+Umschalt+A: offene Registerkarten suchen' + sLineBreak +
+        'Strg+Umschalt+A: offene und geschlossene Registerkarten suchen' + sLineBreak +
         'F3 / Umschalt+F3: nächster / vorheriger Treffer' + sLineBreak +
         'Strg+C: markierten Text kopieren.');
       AddSection('Navigation, Formulare und Hilfe',
@@ -5628,6 +5647,7 @@ begin
     if FRecentClearButton <> nil then FRecentClearButton.Font.Color := clWindowText;
     if FWelcomeOpenButton <> nil then FWelcomeOpenButton.Font.Color := clWindowText;
     if FWelcomeWorkspaceButton <> nil then FWelcomeWorkspaceButton.Font.Color := clWindowText;
+    if FWelcomeTabSearchButton <> nil then FWelcomeTabSearchButton.Font.Color := clWindowText;
   end
   else
   begin
@@ -5671,6 +5691,7 @@ begin
     if FRecentClearButton <> nil then FRecentClearButton.Font.Color := TextColor;
     if FWelcomeOpenButton <> nil then FWelcomeOpenButton.Font.Color := TextColor;
     if FWelcomeWorkspaceButton <> nil then FWelcomeWorkspaceButton.Font.Color := TextColor;
+    if FWelcomeTabSearchButton <> nil then FWelcomeTabSearchButton.Font.Color := TextColor;
   end;
   // Klassische erhabene Rahmen nur fuer das Windows-Klassik-Design.
   // Bei allen anderen Designs die urspruenglichen flachen Rahmen verwenden.
@@ -6023,7 +6044,7 @@ begin
           end;
   UpdateSplitSyncButtons;
   if FTabSearchButton <> nil then
-    FTabSearchButton.Hint := Tr('Geöffnete Registerkarten suchen (Strg+Umsch+A)');
+    FTabSearchButton.Hint := Tr('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)');
   if FGermanMenuItem <> nil then FGermanMenuItem.Checked := PDFLanguage = 'de';
   if FEnglishMenuItem <> nil then FEnglishMenuItem.Checked := PDFLanguage = 'en';
 
@@ -6039,6 +6060,11 @@ begin
   begin
     FWelcomeWorkspaceButton.Caption := Tr('Arbeitsbereiche verwalten...');
     FWelcomeWorkspaceButton.Hint := Tr('Gespeicherte Arbeitsbereiche verwalten');
+  end;
+  if FWelcomeTabSearchButton <> nil then
+  begin
+    FWelcomeTabSearchButton.Caption := Tr('Registerkarten suchen...');
+    FWelcomeTabSearchButton.Hint := Tr('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)');
   end;
 
   // Hilfe bleibt rechts, unabhängig von der gewählten Sprache.
@@ -6466,11 +6492,6 @@ begin
   HelpItem.Caption := Tr('FreePDF64-Viewer beenden');
   HelpItem.OnClick := ExitFromTray;
   FTrayPopup.Items.Add(HelpItem);
-  FTabContextMenu := TPopupMenu.Create(Self);
-  FTabContextMenu.OnPopup := TabContextPopup;
-  FReopenClosedItem := TMenuItem.Create(FTabContextMenu);
-  // Untermenü wird bei jedem Öffnen aus den letzten 20 PDFs aufgebaut.
-  FTabContextMenu.Items.Add(FReopenClosedItem);
   // Normales Fenster, keine TopMost-Eigenschaft.
   FormStyle := fsNormal;
   BorderStyle := bsSizeable;
@@ -6521,14 +6542,11 @@ begin
   FWelcomePanel.HorzScrollBar.Visible := False;
   FWelcomePanel.Color := RGB(248, 250, 253);
   FWelcomePanel.ParentBackground := False;
-  // Auch ohne geöffnete PDF steht der vorhandene Wiederherstellungsverlauf
-  // über das Kontextmenü zur Verfügung.
-  FWelcomePanel.PopupMenu := FTabContextMenu;
+  // Die Registerkartensuche steht auch ohne geöffnete PDF zur Verfügung.
 
   // Das Startbild ist als Ressource in der EXE eingebettet.
   FWelcomeImage := TImage.Create(Self);
   FWelcomeImage.Parent := FWelcomePanel;
-  FWelcomeImage.PopupMenu := FTabContextMenu;
   FWelcomeImage.Proportional := True;
   FWelcomeImage.Stretch := True;
   FWelcomeImage.Center := True;
@@ -6553,7 +6571,6 @@ begin
 
   FWelcomeTitle := TLabel.Create(Self);
   FWelcomeTitle.Parent := FWelcomePanel;
-  FWelcomeTitle.PopupMenu := FTabContextMenu;
   FWelcomeTitle.AutoSize := True;
   FWelcomeTitle.Font.Size := 19;
   FWelcomeTitle.Font.Name := 'Segoe UI';
@@ -6563,7 +6580,6 @@ begin
 
   FWelcomeHint := TLabel.Create(Self);
   FWelcomeHint.Parent := FWelcomePanel;
-  FWelcomeHint.PopupMenu := FTabContextMenu;
   FWelcomeHint.AutoSize := True;
   FWelcomeHint.Font.Size := 11;
   FWelcomeHint.Font.Name := 'Segoe UI';
@@ -6572,7 +6588,6 @@ begin
 
   FWelcomeOpenButton := TButton.Create(Self);
   FWelcomeOpenButton.Parent := FWelcomePanel;
-  FWelcomeOpenButton.PopupMenu := FTabContextMenu;
   FWelcomeOpenButton.Caption := Tr('PDFs und Bilder öffnen...');
   FWelcomeOpenButton.Width := MulDiv(260, Dpi, 96);
   FWelcomeOpenButton.Height := MulDiv(36, Dpi, 96);
@@ -6581,6 +6596,13 @@ begin
   FWelcomeOpenButton.Hint := Tr('Eine oder mehrere PDFs und Bilder öffnen (Strg+O)');
   FWelcomeOpenButton.ShowHint := True;
   FWelcomeOpenButton.OnClick := OpenPDFClick;
+  FWelcomeTabSearchButton := TButton.Create(Self);
+  FWelcomeTabSearchButton.Parent := FWelcomePanel;
+  FWelcomeTabSearchButton.Caption := Tr('Registerkarten suchen...');
+  FWelcomeTabSearchButton.Font.Assign(FWelcomeOpenButton.Font);
+  FWelcomeTabSearchButton.Hint := Tr('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)');
+  FWelcomeTabSearchButton.ShowHint := True;
+  FWelcomeTabSearchButton.OnClick := TabSearchClick;
   FWelcomeWorkspaceButton := TButton.Create(Self);
   FWelcomeWorkspaceButton.Parent := FWelcomePanel;
   FWelcomeWorkspaceButton.Caption := Tr('Arbeitsbereiche verwalten...');
@@ -6631,7 +6653,8 @@ begin
 
   // Tabs und Bedienelemente teilen sich denselben horizontalen Bereich.
   // Rechts wird eine feste Spalte reserviert, ohne zusaetzliche Zeile.
-  TabHost := TPanel.Create(Self);
+  FDocumentHost := TRibbonDocumentHost.Create(Self);
+  TabHost := FDocumentHost;
   TabHost.Parent := Self;
   TabHost.Align := alClient;
   TabHost.BevelOuter := bvNone;
@@ -6659,7 +6682,6 @@ begin
   // WM_CONTEXTMENU erfasst deshalb auch Rechtsklicks neben den Tabs.
   FOriginalTabsWindowProc := FTabs.WindowProc;
   FTabs.WindowProc := TabsWindowProc;
-  Header.PopupMenu := FTabContextMenu;
   FTabs.DoubleBuffered := True;
   FTabs.Align := alClient;
   FDragTabIndex := -1;
@@ -6701,7 +6723,6 @@ begin
   FEmptyTabStrip.ParentBackground := False;
   FEmptyTabStrip.Color := clBtnFace;
   FEmptyTabStrip.Cursor := crDefault;
-  FEmptyTabStrip.OnMouseUp := EmptyTabStripMouseUp;
   UpdateEmptyTabStrip;
   // Hauptprogramm im selben Prozess sichtbar machen.
   FMainProgramButton := TPDFDesignButton.Create(Self);
@@ -6816,7 +6837,7 @@ begin
   FTabSearchButton.Caption := '▤';
   FTabSearchButton.Font.Name := 'Segoe UI Symbol';
   FTabSearchButton.Font.Size := 10;
-  FTabSearchButton.Hint := Tr('Geöffnete Registerkarten suchen (Strg+Umsch+A)');
+  FTabSearchButton.Hint := Tr('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)');
   FTabSearchButton.ShowHint := True;
   FTabSearchButton.OnClick := TabSearchClick;
   FTabCountBadge := TPaintBox.Create(Self);
@@ -6877,6 +6898,8 @@ begin
   FTabSearchList.ParentFont := True;
   FTabSearchList.Font.Size := 10;
   FTabSearchHoverIndex := -1;
+  FTabSearchOpenHeaderIndex := -1;
+  FTabSearchClosedHeaderIndex := -1;
   FTabSearchList.Style := lbOwnerDrawFixed;
   FTabSearchList.OnDrawItem := TabSearchListDrawItem;
   FTabSearchList.OnMouseLeave := TabSearchListMouseLeave;
@@ -6936,6 +6959,8 @@ begin
     try
       FVCLRibbon.Parent := Self;
       FVCLRibbon.OnCommand := VCLRibbonCommand;
+      FVCLRibbon.OnCollapseChanging := VCLRibbonCollapseChanging;
+      FVCLRibbon.OnCollapseFinished := VCLRibbonCollapseFinished;
       FVCLRibbon.OnCollapseChanged := VCLRibbonCollapseChanged;
       // Beim Dateistart gleich die endgültige Dokumenthöhe verwenden.
       // Nur die echte Startseite beginnt immer eingeklappt.
@@ -7516,20 +7541,25 @@ begin
     MeasureBitmap.Canvas.Font.Assign(FWelcomeOpenButton.Font);
     ButtonWidth := Max(ButtonWidth,
       MeasureBitmap.Canvas.TextWidth(FWelcomeOpenButton.Caption) + MulDiv(44, Dpi, 96));
+    MeasureBitmap.Canvas.Font.Assign(FWelcomeTabSearchButton.Font);
+    ButtonWidth := Max(ButtonWidth,
+      MeasureBitmap.Canvas.TextWidth(FWelcomeTabSearchButton.Caption) + MulDiv(44, Dpi, 96));
   finally
     MeasureBitmap.Free;
   end;
   ButtonWidth := Min(ButtonWidth, Max(MulDiv(140, Dpi, 96),
     FWelcomePanel.ClientWidth - MulDiv(24, Dpi, 96)));
   FWelcomeOpenButton.Width := ButtonWidth;
-  FWelcomeWorkspaceButton.Width := ButtonWidth;
   FWelcomeOpenButton.Height := MulDiv(36, Dpi, 96);
-  FWelcomeWorkspaceButton.Height := MulDiv(36, Dpi, 96);
   FWelcomeOpenButton.Left := C - FWelcomeOpenButton.Width div 2;
   FWelcomeOpenButton.Top := FWelcomeHint.Top + FWelcomeHint.Height + Gap;
-  FWelcomeWorkspaceButton.Left := C - FWelcomeWorkspaceButton.Width div 2;
-  FWelcomeWorkspaceButton.Top := FWelcomeOpenButton.Top + FWelcomeOpenButton.Height + Gap;
-  // Etwas mehr Abstand zwischen den Oeffnen-Schaltflaechen und dem Verlauf.
+  FWelcomeTabSearchButton.SetBounds(C - ButtonWidth div 2,
+    FWelcomeOpenButton.Top + FWelcomeOpenButton.Height + Gap,
+    ButtonWidth, MulDiv(36, Dpi, 96));
+  FWelcomeWorkspaceButton.SetBounds(C - ButtonWidth div 2,
+    FWelcomeTabSearchButton.Top + FWelcomeTabSearchButton.Height + Gap,
+    ButtonWidth, MulDiv(36, Dpi, 96));
+  // Etwas mehr Abstand zwischen den Schaltflaechen und dem Verlauf.
   ListTop := FWelcomeWorkspaceButton.Top + FWelcomeWorkspaceButton.Height + MulDiv(28,Dpi,96);
   // Breite Startseite: drei Spalten, mittlere: zwei, schmale: eine.
   ListWidth := Max(0, FWelcomePanel.ClientWidth - MulDiv(40,Dpi,96));
@@ -7898,6 +7928,63 @@ begin
     157: if FDesignItems[6] <> nil then DesignClick(FDesignItems[6]);
     159: if FGermanMenuItem <> nil then ChangeLanguageClick(FGermanMenuItem);
     160: if FEnglishMenuItem <> nil then ChangeLanguageClick(FEnglishMenuItem);
+  end;
+end;
+
+procedure TPDFTabsForm.VCLRibbonCollapseChanging(Sender: TObject);
+begin
+  // Nur die sichtbare Dokumentoberfläche sperren. Niemals das Hauptfenster:
+  // WM_SETREDRAW am Hauptfenster kann das Taskleistensymbol verändern.
+  if (FRibbonRedrawWindow <> 0) or (csDestroying in ComponentState) or
+     FRestoringLastSession or FPreparingDocumentView or FRestoringTaskbarWindow or
+     FAddingPDF or (FMultiPDFLoadDepth > 0) or FFullScreen or not Visible then Exit;
+  if (FTabs = nil) or (FTabs.PageCount = 0) or not FTabs.Visible or
+     (FDocumentHost = nil) or not FDocumentHost.HandleAllocated or
+     not IsWindowVisible(FDocumentHost.Handle) or IsIconic(Handle) then Exit;
+
+  FRibbonRedrawWindow := FDocumentHost.Handle;
+  FDocumentHost.RibbonLayoutChanging := True;
+  SendMessage(FRibbonRedrawWindow, WM_SETREDRAW, 0, 0);
+end;
+
+procedure TPDFTabsForm.VCLRibbonCollapseFinished(Sender: TObject);
+var
+  Wnd: HWND;
+  PDF: TPDFBrowserForm;
+  procedure SettleTab(ATab: TTabSheet);
+  begin
+    PDF := PDFInTab(ATab);
+    if PDF <> nil then PDF.CompleteRibbonResize;
+  end;
+begin
+  Wnd := FRibbonRedrawWindow;
+  if Wnd = 0 then Exit;
+  try
+    // ResizeView prüft IsWindowVisible. Während der Zeichensperre kann
+    // deshalb kein Resize-Timer ausgelöst werden. Den endgültigen Viewport
+    // hier ausdrücklich verarbeiten, aber PDFium-Rasterung aufschieben.
+    if (FTabs <> nil) and not (csDestroying in ComponentState) then
+    begin
+      if (FSplitHost <> nil) and FSplitHost.Visible then
+      begin
+        SettleTab(FSplitLeftTab);
+        if FSplitRightTab <> FSplitLeftTab then SettleTab(FSplitRightTab);
+      end
+      else
+        SettleTab(FTabs.ActivePage);
+    end;
+  finally
+    try
+      if IsWindow(Wnd) then SendMessage(Wnd, WM_SETREDRAW, 1, 0);
+    finally
+      if FDocumentHost <> nil then FDocumentHost.RibbonLayoutChanging := False;
+      FRibbonRedrawWindow := 0;
+      // Fertiges Layout einmal zeichnen, ohne vorher den Hintergrund zu
+      // löschen. Kein dauerhaftes Compositing und keine Sperre beim Scrollen.
+      if HandleAllocated and Visible and not (csDestroying in ComponentState) then
+        RedrawWindow(Handle, nil, 0, RDW_INVALIDATE or RDW_FRAME or
+          RDW_ALLCHILDREN or RDW_NOERASE or RDW_UPDATENOW);
+    end;
   end;
 end;
 
@@ -8637,7 +8724,7 @@ begin
   UpdateLoadStatus;
   FTabs.Visible := not Empty;
   UpdateVCLRibbonVisibility(not Empty or FStartupDocumentPending);
-  if FTabSearchButton <> nil then FTabSearchButton.Enabled := not Empty;
+  if FTabSearchButton <> nil then FTabSearchButton.Enabled := FSplitHost = nil;
   if Empty and not FStartupDocumentPending then
   begin
     FWelcomePanel.BringToFront;
@@ -8690,6 +8777,9 @@ begin
   UpdateEmptyTabStrip;
   if FTabCountBadge <> nil then
     FTabCountBadge.Invalidate;
+  if not (csDestroying in ComponentState) and
+     (FTabSearchForm <> nil) and FTabSearchForm.Visible then
+    TabSearchChanged(nil);
 end;
 
 procedure TPDFTabsForm.EditMenuClick(Sender: TObject);
@@ -8771,11 +8861,23 @@ begin
   SearchWindowChanged(Self);
 end;
 
+function TPDFTabsForm.TabSearchAnchor: TControl;
+begin
+  if (FWelcomePanel <> nil) and FWelcomePanel.Visible then
+    Result := FWelcomeTabSearchButton
+  else
+    Result := FTabSearchButton;
+end;
+
 procedure TPDFTabsForm.TabSearchClick(Sender: TObject);
 var
   P: TPoint;
   SearchDpi: Integer;
+  Anchor: TControl;
 begin
+  if (FTabSearchForm = nil) or (FSplitHost <> nil) then Exit;
+  Anchor := TabSearchAnchor;
+  if Anchor = nil then Exit;
   if FTabSearchForm.Visible then
   begin
     FTabSearchForm.Hide;
@@ -8795,9 +8897,16 @@ begin
     FTabSearchForm.ClientWidth := 360;
     FTabSearchForm.ClientHeight := 360;
   end;
-  FTabSearchEdit.Clear;
+  // Verlauf nur beim Öffnen neu einlesen, niemals bei jedem Tastendruck.
+  LoadClosedPDFs;
+  FTabSearchEdit.OnChange := nil;
+  try
+    FTabSearchEdit.Clear;
+  finally
+    FTabSearchEdit.OnChange := TabSearchChanged;
+  end;
   TabSearchChanged(nil);
-  P := FTabSearchButton.ClientToScreen(Point(FTabSearchButton.Width, FTabSearchButton.Height));
+  P := Anchor.ClientToScreen(Point(Anchor.Width, Anchor.Height));
   FTabSearchForm.Left := EnsureRange(P.X - FTabSearchForm.Width,
     Screen.MonitorFromPoint(P).WorkareaRect.Left,
     Max(Screen.MonitorFromPoint(P).WorkareaRect.Left,
@@ -8810,34 +8919,66 @@ begin
   FTabSearchEdit.SetFocus;
 end;
 
+function TPDFTabsForm.TabSearchIsHeader(Index: Integer): Boolean;
+begin
+  Result := (Index >= 0) and ((Index = FTabSearchOpenHeaderIndex) or
+    (Index = FTabSearchClosedHeaderIndex));
+end;
+
 procedure TPDFTabsForm.TabSearchChanged(Sender: TObject);
 var
-  I: Integer;
+  I, J: Integer;
   Tab: TTabSheet;
-  Filter: string;
+  Filter, FileName: string;
+  AlreadyOpen: Boolean;
 begin
   SetTabSearchHover(-1);
-  Filter := Trim(FTabSearchEdit.Text);
+  Filter := UpperCase(Trim(FTabSearchEdit.Text));
   FTabSearchList.Items.BeginUpdate;
   try
+    FTabSearchOpenHeaderIndex := -1;
+    FTabSearchClosedHeaderIndex := -1;
     FTabSearchList.Clear;
     for I := 0 to FTabs.PageCount - 1 do
     begin
       Tab := FTabs.Pages[I];
-      if (Filter = '') or (Pos(UpperCase(Filter), UpperCase(Tab.Caption)) > 0) then
+      if (Filter = '') or (Pos(Filter, UpperCase(Tab.Caption)) > 0) or
+         (Pos(Filter, UpperCase(Tab.Hint)) > 0) then
+      begin
+        if FTabSearchOpenHeaderIndex < 0 then
+          FTabSearchOpenHeaderIndex := FTabSearchList.Items.Add(Tr('Geöffnete Registerkarten'));
         FTabSearchList.Items.AddObject(Tab.Caption, Tab);
+      end;
     end;
-    // Den aktiven PDF-Tab in der Suchliste vorauswaehlen.
-    // Bei einem Filter ohne Treffer fuer den aktiven Tab den ersten Treffer nehmen.
+    // Geschlossene PDFs nach Aktualität; keine Dateisystemzugriffe bei der Live-Suche.
+    for I := FClosedPDFs.Count - 1 downto 0 do
+    begin
+      FileName := FClosedPDFs[I];
+      if (Filter <> '') and (Pos(Filter, UpperCase(FileName)) = 0) then Continue;
+      AlreadyOpen := False;
+      for J := 0 to FTabs.PageCount - 1 do
+        if SameText(FTabs.Pages[J].Hint, FileName) then
+        begin
+          AlreadyOpen := True;
+          Break;
+        end;
+      if AlreadyOpen then Continue;
+      if FTabSearchClosedHeaderIndex < 0 then
+        FTabSearchClosedHeaderIndex := FTabSearchList.Items.Add(Tr('Kürzlich geschlossene PDFs'));
+      FTabSearchList.Items.AddObject(FileName, nil);
+    end;
     FTabSearchList.ItemIndex := -1;
     for I := 0 to FTabSearchList.Count - 1 do
-      if FTabSearchList.Items.Objects[I] = FTabs.ActivePage then
+      if not TabSearchIsHeader(I) then
       begin
-        FTabSearchList.ItemIndex := I;
-        Break;
+        if FTabSearchList.ItemIndex < 0 then FTabSearchList.ItemIndex := I;
+        if (FTabs.ActivePage <> nil) and
+           (FTabSearchList.Items.Objects[I] = FTabs.ActivePage) then
+        begin
+          FTabSearchList.ItemIndex := I;
+          Break;
+        end;
       end;
-    if (FTabSearchList.ItemIndex < 0) and (FTabSearchList.Count > 0) then
-      FTabSearchList.ItemIndex := 0;
   finally
     FTabSearchList.Items.EndUpdate;
   end;
@@ -8851,6 +8992,11 @@ begin
   if Button <> mbLeft then Exit;
   Index := FTabSearchList.ItemAtPos(Point(X, Y), True);
   if Index < 0 then Exit;
+  if TabSearchIsHeader(Index) then
+  begin
+    FTabSearchList.ItemIndex := -1;
+    Exit;
+  end;
   FTabSearchList.ItemIndex := Index;
   TabSearchChoose(Sender);
 end;
@@ -8860,6 +9006,7 @@ var
   R: TRect;
   Old: Integer;
 begin
+  if TabSearchIsHeader(Index) then Index := -1;
   if FTabSearchHoverIndex = Index then Exit;
   Old := FTabSearchHoverIndex;
   FTabSearchHoverIndex := Index;
@@ -8895,7 +9042,16 @@ begin
   begin
     Font.Assign(FTabSearchList.Font);
     Brush.Style := bsSolid;
-    if odSelected in State then
+    if TabSearchIsHeader(Index) then
+    begin
+      C := ColorToRGB(FTabSearchList.Color);
+      F := ColorToRGB(FTabSearchList.Font.Color);
+      Brush.Color := RGB((GetRValue(C)*9 + GetRValue(F)) div 10,
+        (GetGValue(C)*9 + GetGValue(F)) div 10,
+        (GetBValue(C)*9 + GetBValue(F)) div 10);
+      Font.Style := Font.Style + [fsBold];
+    end
+    else if odSelected in State then
     begin
       Brush.Color := clHighlight;
       Font.Color := clHighlightText;
@@ -8916,10 +9072,12 @@ begin
     R := Rect;
     Inc(R.Left, MulDiv(5, FTabSearchForm.PixelsPerInch, 96));
     S := FTabSearchList.Items[Index];
+    if not TabSearchIsHeader(Index) and (FTabSearchList.Items.Objects[Index] = nil) then
+      S := ExtractFileName(S);
     SetBkMode(Handle, TRANSPARENT);
     Winapi.Windows.DrawText(Handle, PChar(S), Length(S), R,
       DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX or DT_END_ELLIPSIS);
-    if odFocused in State then DrawFocusRect(Rect);
+    if (odFocused in State) and not TabSearchIsHeader(Index) then DrawFocusRect(Rect);
   end;
 end;
 
@@ -9022,12 +9180,12 @@ var
 begin
   Index := FTabSearchList.ItemAtPos(Point(X, Y), True);
   SetTabSearchHover(Index);
-  if Index >= 0 then
+  if (Index >= 0) and not TabSearchIsHeader(Index) then
   begin
     Tab := TTabSheet(FTabSearchList.Items.Objects[Index]);
     FullName := '';
     if Tab <> nil then
-      FullName := ExtractFileName(Tab.Hint);
+      FullName := Tab.Hint;
     if FullName = '' then
       FullName := FTabSearchList.Items[Index];
   end
@@ -9047,11 +9205,27 @@ var
   Tab, PreviousTab: TTabSheet;
   J: Integer;
   PreviousPDF: TPDFBrowserForm;
+  FileName: string;
 begin
-  if FTabSearchList.ItemIndex < 0 then Exit;
+  if (FTabSearchList.ItemIndex < 0) or
+     (FTabSearchList.ItemIndex >= FTabSearchList.Count) or
+     TabSearchIsHeader(FTabSearchList.ItemIndex) then Exit;
+  FileName := FTabSearchList.Items[FTabSearchList.ItemIndex];
   Tab := TTabSheet(FTabSearchList.Items.Objects[FTabSearchList.ItemIndex]);
   FTabSearchForm.Hide;
-  if (Tab <> nil) and (Tab.PageControl = FTabs) then
+  if Tab = nil then
+  begin
+    ReopenClosedPDF(FileName);
+    Exit;
+  end;
+  // Gespeicherten Objektzeiger noch vor dem Zugriff gegen die Tabs prüfen.
+  J := 0;
+  while J < FTabs.PageCount do
+  begin
+    if FTabs.Pages[J] = Tab then Break;
+    Inc(J);
+  end;
+  if J < FTabs.PageCount then
   begin
     PreviousTab := FTabs.ActivePage;
     // Bei einem Wechsel ueber die Lupensuche die Anlagenliste der
@@ -9082,7 +9256,26 @@ end;
 
 procedure TPDFTabsForm.TabSearchKeyDown(Sender: TObject; var Key: Word;
   Shift: TShiftState);
+var
+  Index, Step: Integer;
 begin
+  if (Sender = FTabSearchList) and (Key in [VK_UP, VK_DOWN, VK_HOME, VK_END]) then
+  begin
+    Index := FTabSearchList.ItemIndex;
+    Step := 1;
+    case Key of
+      VK_UP: begin Step := -1; Dec(Index); end;
+      VK_DOWN: Inc(Index);
+      VK_HOME: Index := 0;
+      VK_END: begin Index := FTabSearchList.Count - 1; Step := -1; end;
+    end;
+    while (Index >= 0) and (Index < FTabSearchList.Count) and
+      TabSearchIsHeader(Index) do Inc(Index, Step);
+    if (Index >= 0) and (Index < FTabSearchList.Count) then
+      FTabSearchList.ItemIndex := Index;
+    Key := 0;
+    Exit;
+  end;
   case Key of
     VK_ESCAPE:
       begin
@@ -9107,6 +9300,7 @@ procedure TPDFTabsForm.TabSearchDeactivate(Sender: TObject);
 var
   CursorPos: TPoint;
   ButtonRect: TRect;
+  Anchor: TControl;
 begin
   if (FTabSearchForm = nil) or not FTabSearchForm.Visible then
     Exit;
@@ -9114,11 +9308,13 @@ begin
   // Beim Klick auf die Lupe nicht vorzeitig schliessen: Der folgende
   // OnClick-Handler soll die noch sichtbare Suche selbst ausblenden.
   GetCursorPos(CursorPos);
-  ButtonRect.TopLeft := FTabSearchButton.ClientToScreen(Point(0, 0));
-  ButtonRect.BottomRight := FTabSearchButton.ClientToScreen(
-    Point(FTabSearchButton.Width, FTabSearchButton.Height));
-  if PtInRect(ButtonRect, CursorPos) then
-    Exit;
+  Anchor := TabSearchAnchor;
+  if Anchor <> nil then
+  begin
+    ButtonRect.TopLeft := Anchor.ClientToScreen(Point(0, 0));
+    ButtonRect.BottomRight := Anchor.ClientToScreen(Point(Anchor.Width, Anchor.Height));
+    if PtInRect(ButtonRect, CursorPos) then Exit;
+  end;
 
   FTabSearchForm.Hide;
 end;
@@ -11327,21 +11523,9 @@ begin
   end;
 end;
 
-procedure TPDFTabsForm.EmptyTabStripMouseUp(Sender: TObject;
-  Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-var
-  P: TPoint;
-begin
-  if Button <> mbRight then Exit;
-  P := FEmptyTabStrip.ClientToScreen(Point(X, Y));
-  FTabContextMenu.Popup(P.X, P.Y);
-end;
-
 procedure TPDFTabsForm.TabsWindowProc(var Msg: TMessage);
 var
-  P: TPoint;
   LocalP: TPoint;
-  TabStripBottom: Integer;
   TabRect: TRect;
   CloseIndex: Integer;
   PaintDC: HDC;
@@ -11550,36 +11734,6 @@ begin
     if FTabs.IndexOfTabAt(LocalP.X, LocalP.Y) >= 0 then
     begin
       // Doppelklick auf Registerkarten schliesst keine Dateien mehr.
-      Msg.Result := 0;
-      Exit;
-    end;
-  end;
-  if (Msg.Msg = WM_CONTEXTMENU) or (Msg.Msg = WM_RBUTTONUP) then
-  begin
-    // WM_CONTEXTMENU kommt vom nativen Windows-Tabcontrol auch dann,
-    // wenn der Mauszeiger rechts von der letzten Registerkarte steht.
-    if Msg.Msg = WM_RBUTTONUP then
-    begin
-      LocalP := Point(SmallInt(LOWORD(Msg.LParam)),
-                      SmallInt(HIWORD(Msg.LParam)));
-      P := FTabs.ClientToScreen(LocalP);
-    end
-    else
-    begin
-      GetCursorPos(P);
-      LocalP := FTabs.ScreenToClient(P);
-    end;
-    // Nur der obere Registerstreifen, nicht die PDF-Anzeigeflaeche.
-    // Die native Tab-Steuerung liefert die untere Kante des ersten Reiters.
-    // Kein Zugriff auf die protected Eigenschaft DisplayRect.
-    TabStripBottom := MulDiv(30, Screen.PixelsPerInch, 96);
-    if (FTabs.PageCount > 0) and
-       (SendMessage(FTabs.Handle, TCM_GETITEMRECT, 0, LPARAM(@TabRect)) <> 0) then
-      TabStripBottom := TabRect.Bottom;
-    if (LocalP.X >= 0) and (LocalP.X < FTabs.ClientWidth) and
-       (LocalP.Y >= 0) and (LocalP.Y < TabStripBottom) then
-    begin
-      FTabContextMenu.Popup(P.X, P.Y);
       Msg.Result := 0;
       Exit;
     end;
@@ -12893,70 +13047,34 @@ begin
   end;
 end;
 
-procedure TPDFTabsForm.TabContextPopup(Sender: TObject);
+procedure TPDFTabsForm.ReopenClosedPDF(const FileName: string);
 var
-  I: Integer;
-  Item: TMenuItem;
-begin
-  // Gemeinsamen Verlauf vor jeder Anzeige neu einlesen.
-  LoadClosedPDFs;
-  FReopenClosedItem.Clear;
-  FReopenClosedItem.Caption := Tr('Geschlossene PDFs wieder öffnen');
-  FReopenClosedItem.Enabled := FClosedPDFs.Count > 0;
-  for I := FClosedPDFs.Count - 1 downto 0 do
-  begin
-    Item := TMenuItem.Create(FReopenClosedItem);
-    Item.Caption := ExtractFileName(FClosedPDFs[I]);
-    Item.Hint := FClosedPDFs[I];
-    Item.Tag := I;
-    Item.OnClick := ReopenSelectedClosedPDF;
-    FReopenClosedItem.Add(Item);
-  end;
-end;
-
-procedure TPDFTabsForm.ReopenSelectedClosedPDF(Sender: TObject);
-var
-  Index: Integer;
-  FileName: string;
-begin
-  if not (Sender is TMenuItem) then Exit;
-  Index := TMenuItem(Sender).Tag;
-  if (Index < 0) or (Index >= FClosedPDFs.Count) then Exit;
-  // Bestehende Wiederherstellungsroutine weiterverwenden.
-  // Erst nach erfolgreichem Öffnen wird der Eintrag entfernt.
-  FileName := FClosedPDFs[Index];
-  FClosedPDFs.Delete(Index);
-  FClosedPDFs.Add(FileName);
-  ReopenLastClosedPDF(Sender);
-end;
-
-procedure TPDFTabsForm.ReopenLastClosedPDF(Sender: TObject);
-var
-  FileName: string;
   PDF: TPDFBrowserForm;
 begin
-  if FClosedPDFs.Count = 0 then Exit;
-  FileName := FClosedPDFs[FClosedPDFs.Count - 1];
+  if FileName = '' then Exit;
+  if ActivateExistingPDF(FileName) then
+  begin
+    UpdateClosedPDFHistory(FileName, False);
+    Exit;
+  end;
   if not FileExists(FileName) then
   begin
-    // Fehlenden Eintrag auch dauerhaft aus der Wiederherstellungsliste entfernen.
     UpdateClosedPDFHistory(FileName, False);
     PDFModernMessageDlg(Tr('Die PDF-Datei existiert nicht mehr und wurde aus der Liste entfernt:') +
       sLineBreak + FileName, mtWarning, [mbOK], 0);
     Exit;
   end;
   PDF := TPDFBrowserForm.Create(nil);
-      PDF.OnGlobalSearch := GlobalSearchClick;
   try
     PDF.PDFFileName := FileName;
     PDF.StandalonePDFMode := False;
     AddPDF(PDF);
-    UpdateClosedPDFHistory(FileName, False);
-    BringViewerToForeground;
   except
-    PDF.Free;
+    if PDF.Parent = nil then PDF.Free;
     raise;
   end;
+  UpdateClosedPDFHistory(FileName, False);
+  BringViewerToForeground;
 end;
 
 procedure TPDFTabsForm.CMDialogKey(var Message: TCMDialogKey);

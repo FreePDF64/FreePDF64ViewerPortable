@@ -688,6 +688,10 @@ begin
   AddPair('Ungespeicherte PDF-Änderungen', 'Unsaved PDF changes');
   AddPair('Änderungen vor dem Schließen speichern?', 'Save changes before closing?');
   AddPair('Geschlossene PDFs wieder öffnen', 'Reopen closed PDFs');
+  AddPair('Geöffnete Registerkarten', 'Open tabs');
+  AddPair('Kürzlich geschlossene PDFs', 'Recently closed PDFs');
+  AddPair('Registerkarten suchen...', 'Search tabs...');
+  AddPair('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)', 'Search open and closed tabs (Ctrl+Shift+A)');
   AddPair('Die PDF-Datei existiert nicht mehr und wurde aus der Liste entfernt:', 'The PDF no longer exists and was removed from the list:');
   AddPair('Der eigenständige PDF-Anzeiger konnte nicht gestartet werden.', 'Could not start the standalone PDF viewer.');
   AddPair('Keine PDF-Datei geöffnet', 'No PDF file open');

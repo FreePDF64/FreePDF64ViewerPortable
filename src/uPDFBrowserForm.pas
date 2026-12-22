@@ -235,6 +235,7 @@ type
     procedure SetPDFZoomPercent(APercent: Integer);
     procedure RefreshPDFViewport;
     procedure RefitPDFOnTabActivation;
+    procedure CompleteRibbonResize;
     procedure RefreshLanguage;
     procedure ReloadCurrentPDF;
     procedure SavePDFAs;
@@ -1024,6 +1025,12 @@ begin
   if IsBasicImage then Exit;
   if (FPDFiumView <> nil) and FNavigationSucceeded then
     FPDFiumView.RefitOnTabActivation;
+end;
+
+procedure TPDFBrowserForm.CompleteRibbonResize;
+begin
+  if IsBasicImage or FClosing or not FNavigationSucceeded then Exit;
+  if FPDFiumView <> nil then FPDFiumView.CompleteRibbonResize;
 end;
 
 procedure TPDFBrowserForm.RefreshPDFViewport;

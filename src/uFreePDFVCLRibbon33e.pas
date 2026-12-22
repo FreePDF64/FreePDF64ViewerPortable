@@ -63,6 +63,7 @@ type
     FBottomDivider: TBevel;
     FCollapsed: Boolean;
     FOnCollapseChanged: TNotifyEvent;
+    FOnCollapseChanging, FOnCollapseFinished: TNotifyEvent;
     FTabPreviewCheck: TCheckBox;
     FUpdateAutoCheck: TCheckBox;
     FUpdatingAutoCheck: Boolean;
@@ -79,6 +80,7 @@ type
     FWidthsPending: Boolean;
     FViewportPending: Boolean;
     FMeasuringWidths: Boolean;
+    FChangingCollapseLayout: Boolean;
     FMeasuredPPI: Integer;
     FFourKGeometryApplied: Boolean;
     FScrollBack, FScrollForward: TButton;
@@ -124,6 +126,7 @@ type
     procedure OverflowCommand(Sender: TObject);
     procedure UpdateGroupViewport;
     procedure ApplyFourKGeometry;
+    function ExpandedRibbonHeight: Integer;
     procedure PageEditKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ZoomEditKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure PageStatusTick(Sender: TObject);
@@ -182,14 +185,60 @@ type
     property OnCommand: TVCLRibbonCommandEvent read FOnCommand write FOnCommand;
     property Collapsed: Boolean read FCollapsed write SetCollapsed;
     property OnCollapseChanged: TNotifyEvent read FOnCollapseChanged write FOnCollapseChanged;
+    property OnCollapseChanging: TNotifyEvent read FOnCollapseChanging write FOnCollapseChanging;
+    property OnCollapseFinished: TNotifyEvent read FOnCollapseFinished write FOnCollapseFinished;
   end;
 
 implementation
 
 uses System.IniFiles, Vcl.Forms, uPDFPortablePaths, uFreePDF64PDFiumView;
 
+const
+  // Gemeinsame, kompakte Grundmaße für alle Registerkarten inkl. Favoriten.
+  RB_TAB_HEIGHT = 28;
+  RB_GROUP_TOP = 3;
+  RB_GROUP_HEIGHT = 104;
+  RB_GROUP_CAPTION_HEIGHT = 16;
+  // Weniger Freiraum zwischen den Gruppen, nicht zwischen den Befehlen.
+  RB_GROUP_GAP = 0; // Gruppen stoßen direkt an die senkrechte Trennlinie.
+  RB_GROUP_SIDE_PAD = 0;
+  RB_GROUP_COLUMN_GAP = 3;
+  RB_GROUP_CAPTION_INSET = 0;
+  RB_GROUP_BEVEL_WIDTH = 1;
+  // Bewaehrte Breite der grossen Ribbon-Buttons aus der Referenzversion.
+  RB_BUTTON_MIN_WIDTH = 42;
+  RB_BUTTON_TEXT_PAD = 12;
+  RB_COMPACT_EDGE_PAD = 8;
+  RB_ROW_TOP = 4;
+  RB_ROW_STEP = 27;
+  RB_ROW_HEIGHT = 26;
+  RB_LARGE_HEIGHT = RB_GROUP_HEIGHT - RB_GROUP_CAPTION_HEIGHT - 2 * RB_ROW_TOP;
+  RB_DIVIDER_HEIGHT = 2;
+  RB_BOTTOM_GAP = 2;
+  // 4K: horizontale DPI-Skalierung und Schriften unverändert,
+  // nur den Befehlsbereich vertikal kompakter anordnen.
+  RB_4K_TAB_SCALE = 175;
+  RB_4K_CONTENT_SCALE = 155;
+  RB_4K_CAPTION_SCALE = 175;
+
 type
   TRibbonComboBoxAccess = class(TComboBox);
+
+  // Die Linie ist Teil der Beschriftung, kein zusätzliches Steuerelement.
+  TRibbonGroupCaption = class(TLabel)
+  protected
+    procedure Paint; override;
+  end;
+
+  // Echte einpixelige Linie anstelle der zweifarbigen 3D-Bevel-Kante.
+  TRibbonGroupDivider = class(TBevel)
+  private
+    FInk: TColor;
+  protected
+    procedure Paint; override;
+  public
+    procedure SetInk(AColor: TColor);
+  end;
 
   TFavoriteMoveEvent = procedure(A, B: Integer) of object;
   TFavoriteReorderList = class(TListBox)
@@ -1035,7 +1084,8 @@ begin
   inherited Create(AOwner);
   BevelOuter := bvNone;
   Align := alTop;
-  Height := 149;
+  Height := RB_TAB_HEIGHT + RB_GROUP_TOP + RB_GROUP_HEIGHT +
+    RB_DIVIDER_HEIGHT + RB_BOTTOM_GAP;
   DoubleBuffered := True;
   FPages := TList.Create;
   FTabPanels := TList.Create;
@@ -1043,7 +1093,7 @@ begin
   FTabs := TPanel.Create(Self);
   FTabs.Parent := Self;
   FTabs.Align := alTop;
-  FTabs.Height := 32;
+  FTabs.Height := RB_TAB_HEIGHT;
   // Klick auf den freien Bereich der Registerleiste klappt das Ribbon wie der Pfeil um.
   // Child tab panels retain their own click handlers.
   FTabs.OnClick := CollapseClick;
@@ -1061,7 +1111,7 @@ begin
   FBottomDivider.Parent := Self;
   FBottomDivider.Align := alBottom;
   FBottomDivider.Shape := bsBottomLine;
-  FBottomDivider.Height := 2;
+  FBottomDivider.Height := RB_DIVIDER_HEIGHT;
   FContent := TPanel.Create(Self);
   FContent.Parent := Self;
   FContent.Align := alClient;
@@ -1133,14 +1183,13 @@ var
   PPI, I, J, K: Integer;
   Page, Group: TWinControl;
   C: TControl;
-  procedure ScaleBounds(AControl: TControl);
+  procedure ScaleBounds(AControl: TControl; VerticalPercent: Integer);
   begin
-    // Horizontale DPI-Skalierung beibehalten, unter 4K vertikal jedoch
-    // weniger stark skalieren. Die Schriftgröße bleibt unverändert.
+    // Breiten weiterhin mit der tatsächlichen Monitor-DPI skalieren.
     AControl.SetBounds(MulDiv(AControl.Left, PPI, 96),
-      MulDiv(AControl.Top, 175, 100),
+      MulDiv(AControl.Top, VerticalPercent, 100),
       MulDiv(AControl.Width, PPI, 96),
-      MulDiv(AControl.Height, 175, 100));
+      MulDiv(AControl.Height, VerticalPercent, 100));
   end;
 begin
   if FFourKGeometryApplied or not FLayoutReady or (Parent = nil) then Exit;
@@ -1152,10 +1201,10 @@ begin
   try
     FTabs.DisableAlign;
     try
-      FTabs.Height := MulDiv(FTabs.Height, 175, 100);
+      FTabs.Height := MulDiv(FTabs.Height, RB_4K_TAB_SCALE, 100);
       FCollapseButton.Width := MulDiv(FCollapseButton.Width, PPI, 96);
       for I := 0 to FTabPanels.Count - 1 do
-        ScaleBounds(TControl(FTabPanels[I]));
+        ScaleBounds(TControl(FTabPanels[I]), RB_4K_TAB_SCALE);
     finally
       FTabs.EnableAlign;
     end;
@@ -1166,20 +1215,27 @@ begin
         if Page.Controls[J] is TPanel then
         begin
           Group := TWinControl(Page.Controls[J]);
-          for K := 0 to Group.ControlCount - 1 do
-          begin
-            C := Group.Controls[K];
-            if not (C is TBevel) then ScaleBounds(C);
+          Group.DisableAlign;
+          try
+            for K := 0 to Group.ControlCount - 1 do
+            begin
+              C := Group.Controls[K];
+              if C is TBevel then Continue;
+              if (C is TLabel) and (TLabel(C).Align = alBottom) then
+                C.Height := MulDiv(RB_GROUP_CAPTION_HEIGHT, RB_4K_CAPTION_SCALE, 100)
+              else
+                ScaleBounds(C, RB_4K_CONTENT_SCALE);
+            end;
+            ScaleBounds(Group, RB_4K_CONTENT_SCALE);
+          finally
+            Group.EnableAlign;
           end;
-          ScaleBounds(Group);
-          // Kompakte 4K-Gruppen ohne Änderung der Geometrie der Bedienelemente.
-          // Die unten ausgerichtete Beschriftung nutzt den gewonnenen Platz.
         end;
     end;
     if FCollapsed then
       Height := FTabs.Height
     else
-      Height := MulDiv(148, 175, 100);
+      Height := ExpandedRibbonHeight;
   finally
     EnableAlign;
   end;
@@ -1187,6 +1243,21 @@ begin
   RefreshCommandIcons;
   FitRibbonWidths;
   UpdateGroupViewport;
+end;
+
+function TFreePDFVCLRibbon.ExpandedRibbonHeight: Integer;
+var GroupTop, GroupHeight: Integer;
+begin
+  GroupTop := RB_GROUP_TOP;
+  GroupHeight := RB_GROUP_HEIGHT;
+  if FFourKGeometryApplied then
+  begin
+    GroupTop := MulDiv(GroupTop, RB_4K_CONTENT_SCALE, 100);
+    GroupHeight := MulDiv(GroupHeight, RB_4K_CONTENT_SCALE, 100);
+  end;
+  // Dieselbe Höhe beim Start, Wiederaufklappen und DPI-Layout.
+  Result := FTabs.Height + GroupTop + GroupHeight +
+    FBottomDivider.Height + RB_BOTTOM_GAP;
 end;
 
 procedure TFreePDFVCLRibbon.PrepareInitialLayout;
@@ -1201,7 +1272,7 @@ end;
 procedure TFreePDFVCLRibbon.Resize;
 begin
   inherited Resize;
-  if FMeasuringWidths then Exit;
+  if FMeasuringWidths or FChangingCollapseLayout then Exit;
   ApplyFourKGeometry;
   if FLayoutReady and (Parent <> nil) then
     if FMeasuredPPI <> Parent.CurrentPPI then FitRibbonWidths;
@@ -1246,7 +1317,7 @@ begin
   TabPanel := TPanel.Create(Self);
   TabPanel.Parent := FTabs;
   TabPanel.BevelOuter := bvNone;
-  TabPanel.SetBounds(X, 2, W, 30);
+  TabPanel.SetBounds(X, 1, W, RB_TAB_HEIGHT - 1);
   TabPanel.Tag := FPages.Count - 1;
   TabPanel.Cursor := crHandPoint;
   TabPanel.OnClick := TabClick;
@@ -1274,6 +1345,54 @@ begin
   end;
 end;
 
+procedure TRibbonGroupCaption.Paint;
+var
+  BackRGB, TextRGB: TColor;
+  PPI, Pad, LineHeight: Integer;
+  function Blend(Back, Ink: Integer): Byte;
+  begin
+    // Gut erkennbare, aber dezente Linie in allen hellen/dunklen Designs.
+    Result := (65 * Back + 35 * Ink + 50) div 100;
+  end;
+begin
+  inherited Paint;
+  if not (Parent is TPanel) then Exit;
+  PPI := Max(96, Parent.CurrentPPI);
+  Pad := RB_GROUP_CAPTION_INSET; // Schließt direkt an die vertikale Linie an.
+  LineHeight := Max(1, MulDiv(1, PPI, 144));
+  if (Width <= 2 * Pad) or (Height <= LineHeight) then Exit;
+  BackRGB := ColorToRGB(TPanel(Parent).Color);
+  TextRGB := ColorToRGB(Font.Color);
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := RGB(
+    Blend(GetRValue(BackRGB), GetRValue(TextRGB)),
+    Blend(GetGValue(BackRGB), GetGValue(TextRGB)),
+    Blend(GetBValue(BackRGB), GetBValue(TextRGB)));
+  Canvas.FillRect(Rect(Pad, 0, Width - Pad, LineHeight));
+end;
+
+procedure TRibbonGroupDivider.SetInk(AColor: TColor);
+begin
+  if FInk = AColor then Exit;
+  FInk := AColor;
+  Invalidate;
+end;
+
+procedure TRibbonGroupDivider.Paint;
+var
+  BackRGB, TextRGB: TColor;
+begin
+  if not (Parent is TPanel) or (Height <= 0) then Exit;
+  BackRGB := ColorToRGB(TPanel(Parent).Color);
+  TextRGB := ColorToRGB(FInk);
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := RGB(
+    (65 * GetRValue(BackRGB) + 35 * GetRValue(TextRGB) + 50) div 100,
+    (65 * GetGValue(BackRGB) + 35 * GetGValue(TextRGB) + 50) div 100,
+    (65 * GetBValue(BackRGB) + 35 * GetBValue(TextRGB) + 50) div 100);
+  Canvas.FillRect(Rect(0, 0, Width, Height));
+end;
+
 procedure TFreePDFVCLRibbon.AddGroup(TabIndex: Integer; const ACaption: string);
 var
   Page, Group: TPanel;
@@ -1283,21 +1402,22 @@ begin
   Group := TPanel.Create(Self);
   Group.Parent := Page;
   Group.BevelOuter := bvNone;
-  Group.SetBounds(4, 3, 74, 110);
-  // Dezente senkrechte Trennlinie am rechten Rand jeder Befehlsgruppe.
-  with TBevel.Create(Self) do
+  Group.SetBounds(4, RB_GROUP_TOP, 74, RB_GROUP_HEIGHT);
+  // Eine einzige physische Pixelspalte, ohne Abstand zum Nachbarn.
+  with TRibbonGroupDivider.Create(Self) do
   begin
     Parent := Group;
     Align := alRight;
-    Width := 2;
-    Shape := bsRightLine;
+    Width := RB_GROUP_BEVEL_WIDTH;
+    SetInk(FThemeText);
   end;
   Group.Tag := 0; // command count
   Group.DoubleBuffered := True;
-  TitleLabel := TLabel.Create(Self);
+  TitleLabel := TRibbonGroupCaption.Create(Self);
   TitleLabel.Parent := Group;
   TitleLabel.Align := alBottom;
-  TitleLabel.Height := 15;
+  TitleLabel.AutoSize := False;
+  TitleLabel.Height := RB_GROUP_CAPTION_HEIGHT;
   TitleLabel.Font.Name := 'Segoe UI';
   TitleLabel.Font.Size := 7;
   TitleLabel.Alignment := taCenter;
@@ -1798,7 +1918,7 @@ begin
       else
         LeftPos := 6 + Col * CellWidth;
     end;
-    TopPos := 4 + RowIndex * 30;
+    TopPos := RB_ROW_TOP + RowIndex * RB_ROW_STEP;
     ButtonWidth := CellWidth - 8;
   end
   else
@@ -1837,7 +1957,7 @@ begin
     // Zwei Pixel Abstand verhindern überlappende Hervorhebungsflächen.
     LeftPos := Group.Width - 3;
     if Group.Tag = 0 then LeftPos := 5;
-    TopPos := 4;
+    TopPos := RB_ROW_TOP;
   end;
   if (TabIndex = 1) and (GroupName = 'Seiten') and (CommandId = 212) then
   begin
@@ -1846,7 +1966,7 @@ begin
     FPageEdit.Tag := 212;
     FPageEdit.Font.Name := 'Segoe UI';
     FPageEdit.Font.Size := 9;
-    FPageEdit.SetBounds(LeftPos + 4, TopPos + 1, 154, 27);
+    FPageEdit.SetBounds(LeftPos + 4, TopPos, 154, RB_ROW_HEIGHT);
     FPageEdit.Text := 'Seite – von –';
     FPageEdit.Enabled := False;
     FPageEdit.Hint := RibbonText('Seitennummer eingeben und Enter drücken');
@@ -1943,7 +2063,7 @@ begin
     if CommandId = 115 then
       // Der Zoommodus ist unabhängig von der Aktion Seite anpassen.
       // In der dritten Zeile direkt unter Seite anpassen platzieren.
-      Combo.SetBounds(6, 64, 124, 25)
+      Combo.SetBounds(6, RB_ROW_TOP + 2 * RB_ROW_STEP, 124, 25)
     else
       if (TabIndex = 2) and (GroupName = 'Schrift') and
          (CommandId in [174, 175]) then
@@ -1951,9 +2071,9 @@ begin
         Combo.SetBounds(LeftPos + 96, TopPos, Max(60, ButtonWidth - 100), 26)
       else
         Combo.SetBounds(LeftPos + 92, TopPos, Max(60, ButtonWidth - 96), 26);
-    if CommandId = 244 then Combo.SetBounds(145, 4, 175, 25);
-    if CommandId = 255 then Combo.SetBounds(145, 34, 175, 25);
-    if CommandId = 243 then Combo.SetBounds(145, 64, 175, 25);
+    if CommandId = 244 then Combo.SetBounds(145, RB_ROW_TOP, 175, 25);
+    if CommandId = 255 then Combo.SetBounds(145, RB_ROW_TOP + RB_ROW_STEP, 175, 25);
+    if CommandId = 243 then Combo.SetBounds(145, RB_ROW_TOP + 2 * RB_ROW_STEP, 175, 25);
     if CommandId in [115, 243, 244, 255] then Combo.DropDownCount := 12;
     Combo.OnChange := ComboChanged;
     if CommandId = 115 then
@@ -2017,7 +2137,7 @@ begin
       Button.Layout := blGlyphLeft;
       Button.Margin := 3;
       Button.Spacing := 4;
-      Button.SetBounds(LeftPos, TopPos, ButtonWidth, 29);
+      Button.SetBounds(LeftPos, TopPos, ButtonWidth, RB_ROW_HEIGHT);
     end
     else
     begin
@@ -2025,7 +2145,7 @@ begin
       Button.Layout := blGlyphTop;
       Button.Margin := 7;
       Button.Spacing := 5;
-      Button.SetBounds(LeftPos, TopPos, ButtonWidth, 87);
+      Button.SetBounds(LeftPos, TopPos, ButtonWidth, RB_LARGE_HEIGHT);
     end;
     if CommandId = 245 then Button.OnClick := ShowBookmarkMenu
     else if CommandId = 153 then Button.OnClick := ShowDesignMenu
@@ -2041,7 +2161,7 @@ begin
     FZoomEdit.Tag := 221;
     FZoomEdit.Font.Name := 'Segoe UI';
     FZoomEdit.Font.Size := 8;
-    FZoomEdit.SetBounds(140, 64, 74, 25);
+    FZoomEdit.SetBounds(140, RB_ROW_TOP + 2 * RB_ROW_STEP, 74, 25);
     FZoomEdit.Text := '100%';
     FZoomEdit.Enabled := False;
     FZoomEdit.ShowHint := True;
@@ -2068,7 +2188,7 @@ end;
 procedure TFreePDFVCLRibbon.FitRibbonWidths;
 var
   B: Vcl.Graphics.TBitmap;
-  I, J, K, N, Col, W, X, PPI, LastCol, Offset, TitleWidth: Integer;
+  I, J, K, N, Col, W, X, PPI, FirstCol, LastCol, Offset, TitleWidth: Integer;
   Page, Group: TPanel;
   C: TControl;
   Name: string;
@@ -2122,29 +2242,38 @@ var
       else if AControl.Tag = 240 then Result := 2;
     end;
   end;
-  function RequiredWidth(AControl: TControl): Integer;
+  function RequiredWidth(AControl: TControl; AGroupEnd: Boolean): Integer;
   var
     S: string;
     Btn: TSpeedButton;
     Combo: TComboBox;
-    Q, IconWidth: Integer;
+    Q, IconWidth, TextPad: Integer;
   begin
     Result := 0;
     if AControl is TSpeedButton then
     begin
       Btn := TSpeedButton(AControl);
       S := Btn.Caption;
-      // Platz für das Häkchen auch bei deaktivierter Option reservieren.
-      if (Btn.Tag in [225,226,227,240,241,242]) and (Pos('✓', S) = 0) then S := '✓ ' + S;
+      // Am Gruppenende nur die sichtbare Beschriftung messen. Eine
+      // unsichtbare Häkchen-Reserve erzeugte gerade unter 4K breite Lücken.
+      if not AGroupEnd and (Btn.Tag in [225,226,227,240,241,242]) and
+         (Pos('✓', S) = 0) then S := '✓ ' + S;
       Result := Measure(S, Btn.Font);
       if Btn.Layout = blGlyphLeft then
       begin
         IconWidth := Max(Btn.Glyph.Width, 24);
         if PPI >= 192 then IconWidth := Max(IconWidth, 44);
-        Result := Result + IconWidth + D(12);
+        // Kompakte Textzeilen behalten etwas weniger Rand am Gruppenende.
+        TextPad := D(RB_BUTTON_TEXT_PAD);
+        if AGroupEnd then
+          TextPad := Min(TextPad, Max(D(RB_COMPACT_EDGE_PAD),
+            2 * Max(0, Btn.Margin) + Max(0, Btn.Spacing) + D(2)));
+        Result := Result + IconWidth + TextPad;
       end
       else
-        Result := Max(Result + D(12), D(42));
+        // Wieder die urspruengliche Breite der grossen Befehlsbuttons,
+        // einschliesslich Favoriten. Der aeussere Gruppenabstand bleibt null.
+        Result := Max(Result + D(RB_BUTTON_TEXT_PAD), D(RB_BUTTON_MIN_WIDTH));
     end
     else if AControl is TCheckBox then
       Result := Measure(TCheckBox(AControl).Caption, TCheckBox(AControl).Font) + D(25)
@@ -2201,6 +2330,7 @@ begin
         SetLength(Widths, N); SetLength(Starts, N);
         SetLength(Columns, N); SetLength(Offsets, N); SetLength(Needs, N);
         for K := 0 to N - 1 do begin Widths[K] := 0; Columns[K] := -1; end;
+        FirstCol := N;
         LastCol := -1;
         TitleWidth := 0;
         // Erster Durchlauf: Beschriftungen messen und Spaltenzuordnung festlegen.
@@ -2209,14 +2339,21 @@ begin
           C := Group.Controls[K];
           if (C is TLabel) and (TLabel(C).Align = alBottom) then
           begin
-            TitleWidth := RequiredWidth(C); Continue;
+            TitleWidth := RequiredWidth(C, False); Continue;
           end;
-          if C is TBevel then Continue;
+          if C is TBevel then
+          begin
+            // Auch nach einem Monitor-DPI-Wechsel genau einen Pixel behalten.
+            if (C is TRibbonGroupDivider) and (C.Width <> RB_GROUP_BEVEL_WIDTH) then
+              C.Width := RB_GROUP_BEVEL_WIDTH;
+            Continue;
+          end;
           if not C.Visible then Continue;
           if Compact then Col := CompactColumn(C) else Col := LastCol + 1;
           Columns[K] := Col;
+          FirstCol := Min(FirstCol, Col);
           LastCol := Max(LastCol, Col);
-          Needs[K] := RequiredWidth(C);
+          Needs[K] := RequiredWidth(C, False);
           Offsets[K] := 0;
           if C is TLabel then
             if not (C.Tag in [243,244,255]) then Offsets[K] := D(22);
@@ -2227,16 +2364,41 @@ begin
               for X := 0 to N - 1 do
                 if (Group.Controls[X] is TLabel) and ((Group.Controls[X].Tag = C.Tag) or
                   ((C.Tag in [243,244,255]) and (Group.Controls[X].Tag in [243,244,255]))) then
-                  Offset := Max(Offset, D(22) + RequiredWidth(Group.Controls[X]));
+                  Offset := Max(Offset, D(22) + RequiredWidth(Group.Controls[X], False));
               Offsets[K] := Offset;
             end;
           Widths[Col] := Max(Widths[Col], Offsets[K] + Needs[K]);
         end;
-        X := D(5);
+        // Kompakte Symbol/Text-Befehle unmittelbar an der Gruppenaußenkante.
+        // Die Mitte der Gruppe behält ihre bisherige Anordnung.
+        for K := 0 to N - 1 do
+          if Columns[K] >= 0 then
+          begin
+            C := Group.Controls[K];
+            if (C is TSpeedButton) and (TSpeedButton(C).Layout = blGlyphLeft) then
+            begin
+              if (Columns[K] = FirstCol) or (Columns[K] = LastCol) then
+                TSpeedButton(C).Margin := 2
+              else
+                TSpeedButton(C).Margin := 3;
+            end;
+          end;
+        // Nur den äußeren Rand der letzten Spalte kompakter messen.
+        if LastCol >= 0 then
+        begin
+          Widths[LastCol] := 0;
+          for K := 0 to N - 1 do
+            if Columns[K] = LastCol then
+            begin
+              Needs[K] := RequiredWidth(Group.Controls[K], True);
+              Widths[LastCol] := Max(Widths[LastCol], Offsets[K] + Needs[K]);
+            end;
+        end;
+        X := D(RB_GROUP_SIDE_PAD);
         for Col := 0 to LastCol do
         begin
           Starts[Col] := X;
-          if Widths[Col] > 0 then Inc(X, Widths[Col] + D(3));
+          if Widths[Col] > 0 then Inc(X, Widths[Col] + D(RB_GROUP_COLUMN_GAP));
         end;
         Group.DisableAlign;
         try
@@ -2250,7 +2412,11 @@ begin
                (C is TCheckBox) then W := Widths[Col] - Offsets[K];
             C.SetBounds(Starts[Col] + Offsets[K], C.Top, Max(1, W), C.Height);
           end;
-          Group.Width := Max(X + D(3), TitleWidth + D(12));
+          // Die letzte Spalte braucht keinen weiteren Spaltenabstand.
+          // Beschriftung und rechte Trennlinie passen weiterhin vollständig.
+          if X > D(RB_GROUP_SIDE_PAD) then Dec(X, D(RB_GROUP_COLUMN_GAP));
+          Group.Width := Max(X + D(RB_GROUP_SIDE_PAD) + RB_GROUP_BEVEL_WIDTH,
+            TitleWidth + RB_GROUP_BEVEL_WIDTH);
         finally
           Group.EnableAlign;
         end;
@@ -2277,7 +2443,7 @@ begin
       if (Page.Controls[I] is TPanel) and Page.Controls[I].Visible then
       begin
         Page.Controls[I].Left := X;
-        Inc(X, Page.Controls[I].Width + 3);
+        Inc(X, Page.Controls[I].Width + RB_GROUP_GAP);
       end;
   end;
 end;
@@ -2307,7 +2473,7 @@ begin
       if (FActiveTab = 1) and (((RibbonGroupTitle(Group) = 'Bilder') and not FShowImageTools) or
          ((RibbonGroupTitle(Group) = 'Lesezeichen') and not FShowPDFTools) or
          ((RibbonGroupTitle(Group) = 'Vergleichen') and not FShowPDFTools)) then Continue;
-      Inc(FullWidth, Group.Width + 3);
+      Inc(FullWidth, Group.Width + RB_GROUP_GAP);
     end;
   Overflow := not FCollapsed and (FullWidth > FContent.ClientWidth);
   Available := FContent.ClientWidth;
@@ -2330,7 +2496,7 @@ begin
       begin
         if Group.Left <> X then Group.Left := X;
         if not Group.Visible then Group.Visible := True;
-        Inc(X, Group.Width + 3);
+        Inc(X, Group.Width + RB_GROUP_GAP);
       end
       else
       begin
@@ -2925,6 +3091,10 @@ begin
         begin
           if Group.Controls[K] is TLabel then
             TLabel(Group.Controls[K]).Font.Color := TextColor;
+          if Group.Controls[K] is TRibbonGroupCaption then
+            Group.Controls[K].Invalidate;
+          if Group.Controls[K] is TRibbonGroupDivider then
+            TRibbonGroupDivider(Group.Controls[K]).SetInk(TextColor);
           if Group.Controls[K] is TCheckBox then
             TCheckBox(Group.Controls[K]).Font.Color := TextColor;
           if Group.Controls[K] is TSpeedButton then
@@ -3006,7 +3176,9 @@ end;
 procedure TFreePDFVCLRibbon.SetCommandChecked(CommandId: Integer; Checked: Boolean);
 var
   C: TControl;
-  BaseText: string; N: Integer;
+  BaseText, NewText: string; N: Integer;
+  Changed: Boolean;
+  Fav: TRibbonSpeedButton;
 begin
   C := FindCommand(CommandId);
   if not (C is TSpeedButton) then Exit;
@@ -3021,15 +3193,30 @@ begin
     Exit;
   end;
   if Checked then
-    TSpeedButton(C).Caption := '✓ ' + RibbonText(BaseText)
+    NewText := '✓ ' + RibbonText(BaseText)
   else
-    TSpeedButton(C).Caption := RibbonText(BaseText);
+    NewText := RibbonText(BaseText);
+  Changed := TSpeedButton(C).Caption <> NewText;
+  if Changed then TSpeedButton(C).Caption := NewText;
   if (CommandControls(CommandId) <> nil) then
     for N := 0 to CommandControls(CommandId).Count - 1 do
       if (TObject(CommandControls(CommandId)[N]) is TRibbonSpeedButton) and
          (TControl(CommandControls(CommandId)[N]).Parent.Parent = TPanel(FPages[11])) then
-        TRibbonSpeedButton(CommandControls(CommandId)[N]).Caption := TSpeedButton(C).Caption;
-  // Die Breite berücksichtigt bereits das optionale Häkchen.
+      begin
+        Fav := TRibbonSpeedButton(CommandControls(CommandId)[N]);
+        if Fav.Caption <> NewText then
+        begin
+          Fav.Caption := NewText;
+          Changed := True;
+        end;
+      end;
+  // Nur bei echter Änderung neu messen, nie im unveränderten Statustakt.
+  // Begin/EndCommandUpdate fasst die Änderungen eines Statuslaufs zusammen.
+  if Changed then
+  begin
+    FitRibbonWidths;
+    UpdateGroupViewport;
+  end;
 end;
 
 procedure TFreePDFVCLRibbon.SetCommandText(CommandId: Integer; const ACaption, AHint: string);
@@ -3345,17 +3532,38 @@ end;
 
 
 procedure TFreePDFVCLRibbon.SetCollapsed(Value: Boolean);
+var
+  Host: TWinControl;
 begin
-  if FCollapsed = Value then Exit;
-  FCollapsed := Value;
-  FContent.Visible := not Value;
-  if Value then Height := FTabs.Height
-  else if FFourKGeometryApplied and (Parent <> nil) then
-    Height := MulDiv(155, 175, 100)
-  else Height := 149;
-  if FCollapseButton <> nil then
-    FCollapseButton.SetExpanded(not Value);
-  UpdateGroupViewport;
+  if (FCollapsed = Value) or FChangingCollapseLayout then Exit;
+  Host := Parent;
+  // Eine gemeinsame Transaktion für Höhenwechsel und Dokument-Viewport.
+  // Der Empfänger beendet die Zeichensperre auch bei einem Layoutfehler.
+  FChangingCollapseLayout := True;
+  try
+    if Assigned(FOnCollapseChanging) then FOnCollapseChanging(Self);
+    if Host <> nil then Host.DisableAlign;
+    try
+      DisableAlign;
+      try
+        FCollapsed := Value;
+        if Value then FContent.Visible := False;
+        if Value then Height := FTabs.Height
+        else Height := ExpandedRibbonHeight;
+        if not Value then FContent.Visible := True;
+        if FCollapseButton <> nil then
+          FCollapseButton.SetExpanded(not Value);
+      finally
+        EnableAlign;
+      end;
+      UpdateGroupViewport;
+    finally
+      if Host <> nil then Host.EnableAlign;
+    end;
+  finally
+    FChangingCollapseLayout := False;
+    if Assigned(FOnCollapseFinished) then FOnCollapseFinished(Self);
+  end;
   if Assigned(FOnCollapseChanged) then FOnCollapseChanged(Self);
 end;
 
@@ -3552,6 +3760,8 @@ var P,G: TPanel; B,O: TRibbonSpeedButton; I,J,Id,X,H,D,TopGap,CaptionHeight,Butt
     G := TPanel(P.Controls[P.ControlCount-1]);
     G.Color := FThemeBackground;
     G.Height := H;
+    if FFourKGeometryApplied then
+      G.Top := MulDiv(RB_GROUP_TOP, RB_4K_CONTENT_SCALE, 100);
     for K := 0 to G.ControlCount-1 do
       if G.Controls[K] is TLabel then
       begin
@@ -3575,21 +3785,25 @@ begin
       while G.ControlCount>0 do G.Controls[0].Free;
       G.Free;
     end;
-    D := 96; H := 110; TopGap := 4; CaptionHeight := 15;
+    D := 96; H := RB_GROUP_HEIGHT; TopGap := RB_ROW_TOP;
+    CaptionHeight := RB_GROUP_CAPTION_HEIGHT;
     if FFourKGeometryApplied and (Parent<>nil) then
     begin
-      D := Parent.CurrentPPI; H := MulDiv(H,175,100);
-      TopGap := MulDiv(TopGap,175,100);
-      CaptionHeight := MulDiv(CaptionHeight,175,100);
+      D := Parent.CurrentPPI; H := MulDiv(H,RB_4K_CONTENT_SCALE,100);
+      TopGap := MulDiv(TopGap,RB_4K_CONTENT_SCALE,100);
+      CaptionHeight := MulDiv(CaptionHeight,RB_4K_CAPTION_SCALE,100);
     end;
     // Platz für die Gruppenbeschriftung und einen DPI-abhängigen Abstand unter jedem Befehl reservieren.
-    ButtonHeight := H - CaptionHeight - 2 * TopGap;
+    ButtonHeight := RB_LARGE_HEIGHT;
+    if FFourKGeometryApplied then
+      ButtonHeight := MulDiv(ButtonHeight, RB_4K_CONTENT_SCALE, 100);
     NewGroup(FavText('Favoriten','Favorites'));
     B := TRibbonSpeedButton.Create(Self);
     B.Parent := G; B.Tag := 10000; B.Flat := True;
     B.Font.Name := 'Segoe UI'; B.Font.Size := 8; B.Font.Color := FThemeText;
     B.Caption := FavText('Verwalten...','Manage...');
-    B.Layout := blGlyphTop; LoadGlyph(B,10000);
+    B.Layout := blGlyphTop; B.Margin := 7; B.Spacing := 5;
+    LoadGlyph(B,10000);
     B.SetBounds(5,TopGap,MulDiv(100,D,96),ButtonHeight); B.OnClick := ManageFavorites;
     G.Width := B.Left+B.Width+5;
     Last := ''; G := nil;
@@ -4063,7 +4277,7 @@ begin
   FTabPreviewCheck.Caption := RibbonText('Registerkartenvorschau anzeigen');
   FTabPreviewCheck.Font.Name := 'Segoe UI';
   FTabPreviewCheck.Font.Size := 8;
-  FTabPreviewCheck.SetBounds(380, 4, 180, 28);
+  FTabPreviewCheck.SetBounds(380, RB_ROW_TOP, 180, RB_ROW_HEIGHT);
   FTabPreviewCheck.OnClick := TabPreviewCheckClick;
   if SameText(PDFLanguage, 'en') then
     FTabPreviewCheck.Hint := 'Show a preview when you move the pointer over a PDF tab.'
@@ -4146,7 +4360,7 @@ begin
   FUpdateAutoCheck.Caption := RibbonText('Wöchentlich prüfen');
   FUpdateAutoCheck.Font.Name := 'Segoe UI';
   FUpdateAutoCheck.Font.Size := 8;
-  FUpdateAutoCheck.SetBounds(9, 41, 146, 29);
+  FUpdateAutoCheck.SetBounds(9, RB_ROW_TOP + RB_ROW_STEP + 4, 146, RB_ROW_HEIGHT);
   if SameText(PDFLanguage, 'en') then
     FUpdateAutoCheck.Hint := 'Automatically check for updates every week.'
   else
