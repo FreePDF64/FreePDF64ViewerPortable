@@ -7507,7 +7507,7 @@ end;
 procedure TPDFTabsForm.WelcomeResize(Sender: TObject);
 var
   C, Y, LogoSize, Gap, Available, ListTop, Dpi: Integer;
-  ButtonWidth, TextWidth: Integer;
+  ButtonWidth, ButtonHeight, ButtonRowWidth, ButtonLeft, TextWidth: Integer;
   MeasureBitmap: TBitmap;
   ColCount, CardWidth, CardHeight, CardGap, ListWidth, I, J: Integer;
   Card: TPanel;
@@ -7549,16 +7549,29 @@ begin
   end;
   ButtonWidth := Min(ButtonWidth, Max(MulDiv(140, Dpi, 96),
     FWelcomePanel.ClientWidth - MulDiv(24, Dpi, 96)));
-  FWelcomeOpenButton.Width := ButtonWidth;
-  FWelcomeOpenButton.Height := MulDiv(36, Dpi, 96);
-  FWelcomeOpenButton.Left := C - FWelcomeOpenButton.Width div 2;
-  FWelcomeOpenButton.Top := FWelcomeHint.Top + FWelcomeHint.Height + Gap;
-  FWelcomeTabSearchButton.SetBounds(C - ButtonWidth div 2,
-    FWelcomeOpenButton.Top + FWelcomeOpenButton.Height + Gap,
-    ButtonWidth, MulDiv(36, Dpi, 96));
-  FWelcomeWorkspaceButton.SetBounds(C - ButtonWidth div 2,
-    FWelcomeTabSearchButton.Top + FWelcomeTabSearchButton.Height + Gap,
-    ButtonWidth, MulDiv(36, Dpi, 96));
+  ButtonHeight := MulDiv(36, Dpi, 96);
+  ButtonRowWidth := 3 * ButtonWidth + 2 * Gap;
+  Y := FWelcomeHint.Top + FWelcomeHint.Height + Gap;
+  // Drei gleich breite Schaltflaechen mittig in einer Zeile.
+  // Bei zu wenig Platz bleiben sie untereinander und voll lesbar.
+  if ButtonRowWidth <= FWelcomePanel.ClientWidth - MulDiv(24, Dpi, 96) then
+  begin
+    ButtonLeft := (FWelcomePanel.ClientWidth - ButtonRowWidth) div 2;
+    FWelcomeOpenButton.SetBounds(ButtonLeft, Y, ButtonWidth, ButtonHeight);
+    FWelcomeTabSearchButton.SetBounds(ButtonLeft + ButtonWidth + Gap, Y,
+      ButtonWidth, ButtonHeight);
+    FWelcomeWorkspaceButton.SetBounds(ButtonLeft + 2 * (ButtonWidth + Gap), Y,
+      ButtonWidth, ButtonHeight);
+  end
+  else
+  begin
+    ButtonLeft := C - ButtonWidth div 2;
+    FWelcomeOpenButton.SetBounds(ButtonLeft, Y, ButtonWidth, ButtonHeight);
+    FWelcomeTabSearchButton.SetBounds(ButtonLeft, Y + ButtonHeight + Gap,
+      ButtonWidth, ButtonHeight);
+    FWelcomeWorkspaceButton.SetBounds(ButtonLeft, Y + 2 * (ButtonHeight + Gap),
+      ButtonWidth, ButtonHeight);
+  end;
   // Etwas mehr Abstand zwischen den Schaltflaechen und dem Verlauf.
   ListTop := FWelcomeWorkspaceButton.Top + FWelcomeWorkspaceButton.Height + MulDiv(28,Dpi,96);
   // Breite Startseite: drei Spalten, mittlere: zwei, schmale: eine.
