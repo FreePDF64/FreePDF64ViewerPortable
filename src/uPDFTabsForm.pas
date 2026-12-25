@@ -3295,7 +3295,7 @@ end;
 // Gemischte Schriftstaerken mit gemeinsamer Umbruch- und Trefferberechnung.
 function THelpShortcutLabel.LayoutText(APaint: Boolean; AMatchLine: PInteger): Integer;
 const
-  Pattern = '(?<![\p{L}\p{N}])(?:(?:Strg|Ctrl|Alt|Umschalt|Shift)\s*\+\s*)+(?:arrow keys|Pfeiltasten?|Klick|Click|Enter|F(?:1[0-2]|[1-9])|[A-Z])\b|\b(?:Page Up / Down|Page Up|Page Down|Bild hoch / runter|Bild hoch|Bild runter|Pos1 / Ende|Pos1|Esc|Enter|F(?:1[0-2]|[1-9])|Tab-Taste|Pfeiltasten?|arrow keys|Ctrl|Strg|Shift|Umschalt)\b|\b(?:Home(?= jumps)|End(?= jumps)|Ende(?= zum)|Tab(?= wechseln| to change))\b';
+  Pattern = '(?<![\p{L}\p{N}])(?:(?:Strg|Ctrl|Alt|Umschalt|Shift)\s*\+\s*)+(?:arrow keys|Pfeiltasten?|Klick|Click|Enter|F(?:1[0-2]|[1-9])|[A-Z])\b|\b(?:Page Up / Down|Page Up|Page Down|Bild hoch / runter|Bild hoch|Bild runter|Pos1 / Ende|Pos1|Esc|Backspace|Enter|F(?:1[0-2]|[1-9])|Tab-Taste|Pfeiltasten?|arrow keys|Ctrl|Strg|Shift|Umschalt)\b|\b(?:Home(?= jumps)|End(?= jumps)|Ende(?= zum)|Tab(?= wechseln| to change))\b';
 var
   Marks: TArray<Boolean>;
   M: TMatch;
@@ -4532,6 +4532,7 @@ begin
       AddSection('Navigation, forms and help',
         'Home / End: Start / end of document' + sLineBreak +
         'Page Up / Down: Scroll or change pages' + sLineBreak +
+        'Backspace: Return to the page visited before a navigation jump' + sLineBreak +
         'F11: Full screen' + sLineBreak +
         'F7: Required fields report' + sLineBreak +
         'F8 / Shift+F8: Next / previous form field' + sLineBreak +
@@ -4947,6 +4948,7 @@ begin
       AddSection('Navigation, Formulare und Hilfe',
         'Pos1 / Ende: Dokumentanfang / -ende' + sLineBreak +
         'Bild hoch / runter: scrollen oder Seiten wechseln' + sLineBreak +
+        'Backspace: zur vor einem Seitensprung besuchten PDF-Seite zurückkehren' + sLineBreak +
         'F11: Vollbild' + sLineBreak +
         'F7: Pflichtfelderbericht' + sLineBreak +
         'F8 / Umschalt+F8: nächstes / vorheriges Formularfeld' + sLineBreak +
@@ -13133,7 +13135,7 @@ procedure TPDFTabsForm.NavigationApplicationMessage(var Msg: TMsg;
 var
   Tab: TTabSheet;
   PDF: TPDFBrowserForm;
-  C: TWinControl;
+  C, TreeFocus: TWinControl;
   K: Word;
 begin
   if Handled or (Msg.message <> WM_KEYDOWN) then Exit;
@@ -13143,26 +13145,36 @@ begin
     Handled := True;
     Exit;
   end;
-  if not (Msg.wParam in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN]) then Exit;
+  if not (Msg.wParam in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_BACK]) then Exit;
   K := Word(Msg.wParam);
   if not HandleAllocated or (GetForegroundWindow <> Handle) or
      not Enabled or (FTabs = nil) then Exit;
   if (Msg.hwnd <> Handle) and not IsChild(Handle, Msg.hwnd) then Exit;
   if (GetKeyState(VK_MENU) < 0) or (GetKeyState(VK_SHIFT) < 0) or
      ((GetKeyState(VK_CONTROL) < 0) and not (K in [VK_HOME, VK_END])) then Exit;
+  TreeFocus := nil;
   C := FindControl(Msg.hwnd);
   if C = nil then C := Screen.ActiveControl;
   while C <> nil do
   begin
     if (C is TCustomEdit) or (C is TCustomComboBox) or
-       (C is TCustomRichEdit) or (C is TCustomListBox) or
-       (C is TCustomTreeView) then Exit;
+       (C is TCustomRichEdit) or (C is TCustomListBox) then Exit;
+    if C is TCustomTreeView then
+    begin
+      // Backspace auch direkt nach einem Lesezeichensprung. Andere
+      // Baeume und ein ggf. eingeblendeter nativer Texteditor bleiben frei.
+      if (K <> VK_BACK) or (C.Handle <> Msg.hwnd) then Exit;
+      TreeFocus := C;
+    end;
     C := C.Parent;
   end;
   Tab := FTabs.ActivePage;
   if FSplitHost <> nil then
     if FSplitActiveRight then Tab := FSplitRightTab else Tab := FSplitLeftTab;
   PDF := PDFInTab(Tab);
+  if (PDF <> nil) and (TreeFocus <> nil) then
+    if (PDF.PDFiumView = nil) or not PDF.PDFiumView.HandleAllocated or
+       not IsChild(PDF.PDFiumView.Handle, TreeFocus.Handle) then Exit;
   if PDF <> nil then Handled := PDF.NavigateByKey(K);
 end;
 

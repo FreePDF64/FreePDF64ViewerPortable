@@ -830,7 +830,7 @@ procedure TPDFBrowserForm.RibbonShowPage(APage: Integer);
 begin
   if FClosing or not FNavigationSucceeded or (FPDFiumView = nil) or
      IsBasicImage or (APage < 1) or (APage > FPDFiumView.GlobalPageCount) then Exit;
-  FPDFiumView.ShowPage(APage - 1);
+  FPDFiumView.JumpToPage(APage - 1);
 end;
 
 function TPDFBrowserForm.WorkspaceZoom: Double;

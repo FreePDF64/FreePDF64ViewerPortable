@@ -487,6 +487,9 @@ type
     FPreviewBitmap: TBitmap;
     FPreviewLastRectValid: Boolean;
     FPage: Integer;
+    // Begrenzter Navigationsverlauf je PDF-Ansicht (nur gezielte Spruenge).
+    FPageBackHistory: array[0..127] of Integer;
+    FPageBackCount: Integer;
     FZoom: Double;
     FFitMode: Boolean;
     FViewMode: Integer; // 0 = Seitenbreite, 1 = ganze Seite, 2 = 100 %, 3 = frei
@@ -720,6 +723,8 @@ type
     procedure UpdateShapeStroke(X, Y: Integer);
     procedure DrawLivePreview;
     procedure DrawStrokes;
+    procedure RememberPageJump(APage: Integer);
+    procedure NavigateBack;
     procedure Navigate(Sender: TObject);
     procedure GoToPage(Sender: TObject);
     procedure PageKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -801,6 +806,7 @@ type
     procedure ReleasePDFForExternalChange;
     procedure RotatePages(AFirstPage, ALastPage, AAngle: Integer);
     procedure ShowPage(APage: Integer);
+    procedure JumpToPage(APage: Integer);
     function NavigateByKey(AKey: Word): Boolean;
     procedure ToggleMarker;
     procedure PlaceEditButton(AParent: TWinControl; ALeft, ATop, AHeight: Integer);
@@ -1011,9 +1017,9 @@ procedure TPDFCommentOverview.JumpClick(Sender: TObject);
 var N: TPDFNote;
 begin
   if SelectedNote(N) then
-    FView.ShowPage(N.PageIndex)
+    FView.JumpToPage(N.PageIndex)
   else if (FList.ItemIndex >= 0) and (FList.ItemIndex < Length(FRowPages)) then
-    FView.ShowPage(FRowPages[FList.ItemIndex]);
+    FView.JumpToPage(FRowPages[FList.ItemIndex]);
 end;
 
 procedure TPDFCommentOverview.EditClick(Sender: TObject);
@@ -1138,7 +1144,7 @@ begin
   if Index < 0 then Exit;
   Links := FView.FCore.GetManagedLinks;
   if Index >= Length(Links) then Exit;
-  FView.ShowPage(Links[Index].PageIndex);
+  FView.JumpToPage(Links[Index].PageIndex);
 end;
 
 procedure TPDFLinkListNavigator.ListClick(Sender: TObject);
@@ -4609,6 +4615,7 @@ begin
   // Die Originaldatei muss unter Windows ersetzt werden koennen.
   // Daher vorher das PDFium-Dokumenthandle freigeben.
   FCore.CloseFile;
+  FPageBackCount := 0;
   FDocumentFormType := 0;
   UpdateSecurityIcon;
 end;
@@ -4833,6 +4840,7 @@ end;
 
 procedure TFreePDF64PDFiumView.FinishPreparedOpen;
 begin
+  FPageBackCount := 0;
   FLayoutNextBatch := 0;
   for var I := 0 to FPages.Count - 1 do
   begin
@@ -5714,7 +5722,7 @@ begin
   FMatchPage := AMatch.PageIndex;
   FMatchChar := AMatch.CharIndex;
   FMatchCount := AMatch.CharCount;
-  ShowPage(AMatch.PageIndex);
+  JumpToPage(AMatch.PageIndex);
   EnsureSearchMatchVisible(AMatch.PageIndex, AMatch.CharIndex,
     AMatch.CharCount);
   for I := 0 to High(FLoadedPages) do
@@ -5816,13 +5824,55 @@ begin
     begin
       RenderPageImage(Pg);
     end;
-    if FPage <> Pg then ShowPage(Pg);
+    if FPage <> Pg then JumpToPage(Pg);
     EnsureSearchMatchVisible(Pg, Idx, Cnt);
     UpdateVisiblePage;
     if Assigned(FOnSearchCountChanged) then FOnSearchCountChanged(Self);
   end
   else
     PDFModernMessageDlg(Tr('Keine weiteren Treffer gefunden.'), mtInformation, [mbOK], 0);
+end;
+
+// Einen Verlaufspunkt nur unmittelbar vor einem expliziten Seitensprung
+// setzen. Scroll-, Render- und Layoutpfade rufen weiterhin ShowPage auf.
+procedure TFreePDF64PDFiumView.RememberPageJump(APage: Integer);
+begin
+  if (FCore = nil) or (APage < 0) or (APage >= FCore.PageCount) or
+     (FPage < 0) or (FPage >= FCore.PageCount) or (APage = FPage) then Exit;
+  if (FPageBackCount > 0) and
+     (FPageBackHistory[FPageBackCount - 1] = FPage) then Exit;
+  if FPageBackCount = Length(FPageBackHistory) then
+  begin
+    System.Move(FPageBackHistory[1], FPageBackHistory[0],
+      (Length(FPageBackHistory) - 1) * SizeOf(Integer));
+    Dec(FPageBackCount);
+  end;
+  FPageBackHistory[FPageBackCount] := FPage;
+  Inc(FPageBackCount);
+end;
+
+procedure TFreePDF64PDFiumView.JumpToPage(APage: Integer);
+begin
+  RememberPageJump(APage);
+  ShowPage(APage);
+end;
+
+procedure TFreePDF64PDFiumView.NavigateBack;
+var P: Integer;
+begin
+  if FPageBackCount = 0 then Exit;
+  StopWheelScroll;
+  while FPageBackCount > 0 do
+  begin
+    Dec(FPageBackCount);
+    P := FPageBackHistory[FPageBackCount];
+    if (P >= 0) and (P < FCore.PageCount) and (P <> FPage) then
+    begin
+      // Nicht erneut in den Verlauf eintragen: Backspace geht nur rueckwaerts.
+      ShowPage(P);
+      Exit;
+    end;
+  end;
 end;
 
 procedure TFreePDF64PDFiumView.ShowPage(APage: Integer);
@@ -5923,11 +5973,21 @@ var
   P, TargetY, MaxY, RowStart, ArrowStep: Integer;
 begin
   Result := False;
-  if not (AKey in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN]) then Exit;
+  if not (AKey in [VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_BACK]) then Exit;
   if (FCore = nil) or (FScroll = nil) or FRendering or
      (FInlineFormEditor <> nil) or (FTextEditor <> nil) or
      HasActiveFormWidget or FObjectEditMode or FSignatureMode or FLinkMode then Exit;
   if FCore.PageCount = 0 then Exit;
+  if AKey = VK_BACK then
+  begin
+    // Laufende Maus-/Bearbeitungsgesten nie durch einen Ruecksprung stoeren.
+    if FDraggingPage or FSelecting or FNoteDragging or FHighlightAreaDragging or
+       FMeasureDragging or FLinkMovePending or FLinkPlacement or
+       (FCurrentStroke <> nil) then Exit;
+    NavigateBack;
+    Result := True;
+    Exit;
+  end;
   Result := True;
   if not ((AKey in [VK_UP, VK_DOWN]) or
     (FContinuous and (AKey in [VK_PRIOR, VK_NEXT]))) then
@@ -5935,12 +5995,12 @@ begin
   case AKey of
     VK_HOME:
       begin
-        ShowPage(0);
+        JumpToPage(0);
         FScroll.VertScrollBar.Position := 0;
       end;
     VK_END:
       begin
-        ShowPage(FCore.PageCount - 1);
+        JumpToPage(FCore.PageCount - 1);
         if FContinuous then
           FScroll.VertScrollBar.Position := Max(0,
             FScroll.VertScrollBar.Range - FScroll.ClientHeight);
@@ -6075,14 +6135,14 @@ end;
 
 procedure TFreePDF64PDFiumView.Navigate(Sender: TObject);
 begin
-  if Sender = FPrev then ShowPage(FPage - 1)
-  else ShowPage(FPage + 1);
+  if Sender = FPrev then JumpToPage(FPage - 1)
+  else JumpToPage(FPage + 1);
 end;
 
 procedure TFreePDF64PDFiumView.GoToPage(Sender: TObject);
 var N: Integer;
 begin
-  if TryStrToInt(Trim(FPageEdit.Text), N) then ShowPage(N - 1)
+  if TryStrToInt(Trim(FPageEdit.Text), N) then JumpToPage(N - 1)
   else FPageEdit.Text := IntToStr(FPage + 1);
 end;
 
@@ -6313,7 +6373,7 @@ begin
       Key := 0;
     end;
     VK_RETURN: begin GoToPage(nil); Key := 0; end;
-    VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN:
+    VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_BACK:
       if (Sender <> FPageEdit) and
          ((Shift = []) or ((Shift = [ssCtrl]) and (Key in [VK_HOME, VK_END]))) then
         if NavigateByKey(Key) then Key := 0;
@@ -7743,7 +7803,7 @@ begin
   FThumbClickNavigation := True;
   FThumbScrollTarget := -1;
   try
-    ShowPage(Index);
+    JumpToPage(Index);
   finally
     FThumbClickNavigation := False;
     FThumbScrollTarget := -1;
@@ -7984,6 +8044,7 @@ end;
 procedure TFreePDF64PDFiumView.RefreshAfterPageTransfer(APage: Integer);
 var I: Integer;
 begin
+  FPageBackCount := 0;
   SetLength(FObjectRiskAccepted, 0);
   FSearchTimer.Enabled := False;
   FSearchRunning := False;
@@ -8170,6 +8231,7 @@ begin
        (FPageHeights[Index] <> FPageHeights[Target]));
     // Nur die virtuelle Seitenzuordnung aendern, keine PDF-Datei schreiben.
     FCore.MovePage(Index, Target);
+    FPageBackCount := 0;
     SetLength(FObjectRiskAccepted, 0);
     FObjectSelectedPage := -1;
     FObjectSelectedIndex := -1; SetLength(FObjectGroup,0); FObjectMarquee := False;
@@ -8365,6 +8427,7 @@ begin
       FinishInlineFormEdit(False);
       BeforeCount := FCore.PageCount;
       FCore.ImportPDFPages(D.FileName, Target);
+      FPageBackCount := 0;
       FThumbSelected.Clear;
       FThumbAnchor := -1;
       FSearchTimer.Enabled := False;
@@ -10714,6 +10777,7 @@ begin
     ClearStrokeRedo;
     if ADiscardAll then
     begin
+      FPageBackCount := 0;
       FRedactionPreviews.Clear;
       FRedactionPreviewPages.Clear;
       ClearRedactionRedo;
@@ -10907,6 +10971,7 @@ begin
   try
     // Keine vollstaendige PDF-Sicherung vor der Aktion mehr.
     FCore.DeletePages(Pages);
+    FPageBackCount := 0;
     FThumbSelected.Clear;
     FThumbAnchor := -1;
     FPage := Max(0, Min(FCore.PageCount - 1, Target));
@@ -11782,6 +11847,7 @@ begin
   finally
     Ini.Free;
   end;
+  RememberPageJump(P);
   if (Z < 800) or (Z > PDFMaxZoomPercent * 100) then
   begin
     ShowPage(P);
@@ -11919,7 +11985,7 @@ begin
   Item := TPDFBookmarkItem(Node.Data);
   if (Item <> nil) and (Item.PageIndex >= 0) and
      (Item.PageIndex < FCore.PageCount) then
-    ShowPage(Item.PageIndex);
+    JumpToPage(Item.PageIndex);
 end;
 
 procedure TFreePDF64PDFiumView.OutlineMenuPopup(Sender: TObject);
@@ -12125,6 +12191,7 @@ begin
       'NAVIGATION' + sLineBreak +
       'Table of contents: Show bookmarks and page thumbnails.' + sLineBreak +
       'Back / Next: Go to the previous or next PDF page.' + sLineBreak +
+      'Backspace: Return to the page visited before a navigation jump.' + sLineBreak +
       'Page number / Go to: Jump directly to a page.' + sLineBreak + sLineBreak +
       'ZOOM AND VIEW' + sLineBreak +
       '- / +: Zoom out or in.' + sLineBreak +
@@ -12166,6 +12233,7 @@ begin
       'NAVIGATION' + sLineBreak +
       'Inhaltsverzeichnis: Lesezeichen und Seitenminiaturen einblenden.' + sLineBreak +
       'Zurück / Weiter: Zur vorherigen oder nächsten PDF-Seite.' + sLineBreak +
+      'Backspace: Zur vor einem Seitensprung besuchten PDF-Seite zurückkehren.' + sLineBreak +
       'Seitenzahl / Gehe zu: Direkt zu einer Seite springen.' + sLineBreak + sLineBreak +
       'ZOOM UND ANSICHT' + sLineBreak +
       '- / +: Ansicht verkleinern oder vergrößern.' + sLineBreak +
@@ -17567,7 +17635,7 @@ begin
      LinkAtImagePoint(Sender, X, Y, Target) then
   begin
     if Target.PageIndex >= 0 then
-      ShowPage(Target.PageIndex)
+      JumpToPage(Target.PageIndex)
     else
     begin
       URL := LowerCase(Target.URI);
