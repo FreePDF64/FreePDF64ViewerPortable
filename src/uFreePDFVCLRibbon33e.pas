@@ -3,7 +3,7 @@
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Types, System.Math,
+  System.Generics.Collections, System.SysUtils, System.Classes, System.Types, System.Math,
   Vcl.Controls, Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Buttons,
   Vcl.Graphics, Vcl.ImgList, Vcl.VirtualImageList, Vcl.Menus, Vcl.Dialogs, Winapi.Windows, Winapi.Messages, uPDFLanguage;
 
@@ -83,6 +83,9 @@ type
     FChangingCollapseLayout: Boolean;
     FMeasuredPPI: Integer;
     FFourKGeometryApplied: Boolean;
+    FWQHDGeometryApplied, FApplyingRibbonGeometry: Boolean;
+    FWQHDGroupHeight, FWQHDCaptionHeight: Integer;
+    FBaseRibbonBounds: TDictionary<TControl, TRect>;
     FScrollBack, FScrollForward: TButton;
     FOverflowMenu: TPopupMenu;
     FDesignMenu: TPopupMenu;
@@ -125,6 +128,10 @@ type
     procedure ShowOverflow(Sender: TObject);
     procedure OverflowCommand(Sender: TObject);
     procedure UpdateGroupViewport;
+    procedure CaptureBaseRibbonGeometry;
+    procedure RestoreBaseRibbonGeometry;
+    procedure ApplyWQHDGeometry;
+    procedure ApplyHighDpiGeometry;
     procedure ApplyFourKGeometry;
     function ExpandedRibbonHeight: Integer;
     procedure PageEditKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -220,6 +227,14 @@ const
   RB_4K_TAB_SCALE = 175;
   RB_4K_CONTENT_SCALE = 155;
   RB_4K_CAPTION_SCALE = 175;
+  // 125 %: Leerraum reduzieren, nicht die 24-/32-Pixel-Symbole oder
+  // die Hoehe der drei Befehlszeilen. Native Edit-/Combohoehen respektieren.
+  RB_WQHD_PPI = 120;
+  RB_WQHD_TAB_HEIGHT = 20;
+  RB_WQHD_GROUP_TOP = 1;
+  RB_WQHD_ROW_TOP = 0;
+  RB_WQHD_GROUP_MIN_HEIGHT = 96;
+  RB_WQHD_BOTTOM_GAP = 0;
 
 type
   TRibbonComboBoxAccess = class(TComboBox);
@@ -1168,17 +1183,191 @@ begin
   FPageStatusTimer := TTimer.Create(Self);
   FPageStatusTimer.Interval := 150;
   FPageStatusTimer.OnTimer := PageStatusTick;
+  CaptureBaseRibbonGeometry;
   FLayoutReady := True;
   // Breite erst ermitteln, wenn das Ribbon ein Elternelement und Handle besitzt.
   UpdateGroupViewport;
 end;
 
 
+// Die beim Erstellen festgelegten Grundmaße der unveraenderlichen
+// Registerkarten speichern. Favoriten werden beim Profilwechsel neu aufgebaut,
+// damit es keine veralteten Zeiger auf geloeschte Favoriten-Controls gibt.
+procedure TFreePDFVCLRibbon.CaptureBaseRibbonGeometry;
+var I, J, K: Integer; Page, Group: TWinControl;
+begin
+  FBaseRibbonBounds := TDictionary<TControl, TRect>.Create;
+  FBaseRibbonBounds.Add(FTabs, FTabs.BoundsRect);
+  FBaseRibbonBounds.Add(FCollapseButton, FCollapseButton.BoundsRect);
+  FBaseRibbonBounds.Add(FBottomDivider, FBottomDivider.BoundsRect);
+  for I := 0 to FTabPanels.Count - 1 do
+    FBaseRibbonBounds.Add(TControl(FTabPanels[I]), TControl(FTabPanels[I]).BoundsRect);
+  for I := 0 to FPages.Count - 1 do
+  begin
+    if I = 11 then Continue; // Favoriten sind dynamisch.
+    Page := TWinControl(FPages[I]);
+    for J := 0 to Page.ControlCount - 1 do
+      if Page.Controls[J] is TPanel then
+      begin
+        Group := TWinControl(Page.Controls[J]);
+        FBaseRibbonBounds.Add(Group, Group.BoundsRect);
+        for K := 0 to Group.ControlCount - 1 do
+          FBaseRibbonBounds.Add(Group.Controls[K], Group.Controls[K].BoundsRect);
+      end;
+  end;
+end;
+
+procedure TFreePDFVCLRibbon.RestoreBaseRibbonGeometry;
+const TabOrder: array[0..11] of Integer = (6,11,0,1,7,2,9,8,3,4,10,5);
+var I, J, K, X: Integer; Page, Group: TWinControl; TP: TPanel;
+  procedure Restore(C: TControl);
+  var R: TRect;
+  begin
+    if FBaseRibbonBounds.TryGetValue(C, R) then
+      C.SetBounds(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
+  end;
+begin
+  if FBaseRibbonBounds = nil then Exit;
+  FFourKGeometryApplied := False;
+  FWQHDGeometryApplied := False;
+  DisableAlign;
+  try
+    Restore(FTabs);
+    Restore(FBottomDivider);
+    FTabs.DisableAlign;
+    try
+      Restore(FCollapseButton);
+      for I := 0 to FTabPanels.Count - 1 do Restore(TControl(FTabPanels[I]));
+      if FTabPanels.Count = Length(TabOrder) then
+      begin
+        X := 4;
+        for I := Low(TabOrder) to High(TabOrder) do
+        begin
+          TP := TPanel(FTabPanels[TabOrder[I]]);
+          if (TP.ControlCount > 0) and (TP.Controls[0] is TLabel) then
+            TP.Width := Max(64, Length(TLabel(TP.Controls[0]).Caption) * 7 + 18);
+          TP.Left := X;
+          Inc(X, TP.Width + 2);
+        end;
+      end;
+    finally FTabs.EnableAlign; end;
+    for I := 0 to FPages.Count - 1 do
+    begin
+      if I = 11 then Continue;
+      Page := TWinControl(FPages[I]);
+      for J := 0 to Page.ControlCount - 1 do
+        if Page.Controls[J] is TPanel then
+        begin
+          Group := TWinControl(Page.Controls[J]);
+          Group.DisableAlign;
+          try
+            Restore(Group);
+            for K := 0 to Group.ControlCount - 1 do Restore(Group.Controls[K]);
+          finally Group.EnableAlign; end;
+        end;
+    end;
+    if FCollapsed then Height := FTabs.Height else Height := ExpandedRibbonHeight;
+    RebuildFavorites;
+  finally EnableAlign; end;
+end;
+
+procedure TFreePDFVCLRibbon.ApplyWQHDGeometry;
+var I, J, K, Bottom: Integer; Page, Group: TWinControl; C: TControl;
+begin
+  FWQHDGeometryApplied := True;
+  FWQHDGroupHeight := RB_WQHD_GROUP_MIN_HEIGHT;
+  FWQHDCaptionHeight := RB_GROUP_CAPTION_HEIGHT;
+  Bottom := 0;
+  DisableAlign;
+  try
+    FTabs.DisableAlign;
+    try
+      FTabs.Height := RB_WQHD_TAB_HEIGHT;
+      for I := 0 to FTabPanels.Count - 1 do
+        with TControl(FTabPanels[I]) do
+          SetBounds(Left, 1, Width, RB_WQHD_TAB_HEIGHT - 1);
+    finally FTabs.EnableAlign; end;
+    // Befehlsrechtecke behalten Breite und Hoehe; nur den leeren oberen
+    // Rand entfernen. Auch native Combobox- und Edit-Hoehen einrechnen.
+    for I := 0 to FPages.Count - 1 do
+    begin
+      Page := TWinControl(FPages[I]);
+      for J := 0 to Page.ControlCount - 1 do
+        if Page.Controls[J] is TPanel then
+        begin
+          Group := TWinControl(Page.Controls[J]);
+          for K := 0 to Group.ControlCount - 1 do
+          begin
+            C := Group.Controls[K];
+            if C is TBevel then Continue;
+            if (C is TLabel) and (TLabel(C).Align = alBottom) then
+              FWQHDCaptionHeight := Max(FWQHDCaptionHeight, C.Height)
+            else
+            begin
+              C.Top := Max(0, C.Top - (RB_ROW_TOP - RB_WQHD_ROW_TOP));
+              Bottom := Max(Bottom, C.Top + C.Height);
+            end;
+          end;
+        end;
+    end;
+    // Eine gemeinsame Gruppenhoehe fuer alle Registerkarten und Favoriten;
+    // Beschriftungen, Linientrenner und die dritte Zeile bleiben frei.
+    FWQHDGroupHeight := Max(FWQHDGroupHeight, Bottom + FWQHDCaptionHeight + 1);
+    for I := 0 to FPages.Count - 1 do
+    begin
+      Page := TWinControl(FPages[I]);
+      for J := 0 to Page.ControlCount - 1 do
+        if Page.Controls[J] is TPanel then
+        begin
+          Group := TWinControl(Page.Controls[J]);
+          Group.DisableAlign;
+          try
+            Group.Top := RB_WQHD_GROUP_TOP;
+            Group.Height := FWQHDGroupHeight;
+            for K := 0 to Group.ControlCount - 1 do
+              if (Group.Controls[K] is TLabel) and
+                 (TLabel(Group.Controls[K]).Align = alBottom) then
+                Group.Controls[K].Height := FWQHDCaptionHeight;
+          finally Group.EnableAlign; end;
+        end;
+    end;
+    if FCollapsed then Height := FTabs.Height else Height := ExpandedRibbonHeight;
+  finally EnableAlign; end;
+end;
+
+// Das passende Profil waehlen; beim Monitorwechsel nicht eine schon
+// komprimierte oder skalierte Geometrie erneut skalieren.
+procedure TFreePDFVCLRibbon.ApplyFourKGeometry;
+var PPI: Integer;
+begin
+  if FApplyingRibbonGeometry or not FLayoutReady or (Parent = nil) then Exit;
+  PPI := Parent.CurrentPPI;
+  if (PPI = RB_WQHD_PPI) and FWQHDGeometryApplied then Exit;
+  if (PPI >= 192) and FFourKGeometryApplied then Exit;
+  if (PPI <> RB_WQHD_PPI) and (PPI < 192) and
+     not (FWQHDGeometryApplied or FFourKGeometryApplied) then Exit;
+  FApplyingRibbonGeometry := True;
+  try
+    if FWQHDGeometryApplied or FFourKGeometryApplied then RestoreBaseRibbonGeometry;
+    if PPI >= 192 then
+      ApplyHighDpiGeometry
+    else
+    begin
+      if PPI = RB_WQHD_PPI then ApplyWQHDGeometry;
+      RefreshCommandIcons;
+      FitRibbonWidths;
+      UpdateGroupViewport;
+    end;
+  finally
+    FApplyingRibbonGeometry := False;
+  end;
+end;
+
 // Die ursprüngliche Ribbon-Geometrie ist für 96 DPI definiert. Unter 4K
 // skaliert Windows die VCL-Schriften, aber nicht alle Koordinaten dynamischer Steuerelemente.
 // Nur die Abmessungen einmal skalieren, sobald das Ribbon ein übergeordnetes Element hat.
 // Font.Size unverändert lassen, damit Segoe UI mit 8 bzw. 9 pt erhalten bleibt.
-procedure TFreePDFVCLRibbon.ApplyFourKGeometry;
+procedure TFreePDFVCLRibbon.ApplyHighDpiGeometry;
 var
   PPI, I, J, K: Integer;
   Page, Group: TWinControl;
@@ -1194,7 +1383,7 @@ var
 begin
   if FFourKGeometryApplied or not FLayoutReady or (Parent = nil) then Exit;
   PPI := Parent.CurrentPPI;
-  // Das bestätigte WQHD-Layout bei 125 % unverändert beibehalten.
+  // Nur die bestaetigte 4K-Geometrie anwenden.
   if PPI < 192 then Exit;
   FFourKGeometryApplied := True;
   DisableAlign;
@@ -1248,6 +1437,9 @@ end;
 function TFreePDFVCLRibbon.ExpandedRibbonHeight: Integer;
 var GroupTop, GroupHeight: Integer;
 begin
+  if FWQHDGeometryApplied then
+    Exit(FTabs.Height + RB_WQHD_GROUP_TOP + FWQHDGroupHeight +
+      FBottomDivider.Height + RB_WQHD_BOTTOM_GAP);
   GroupTop := RB_GROUP_TOP;
   GroupHeight := RB_GROUP_HEIGHT;
   if FFourKGeometryApplied then
@@ -1272,7 +1464,7 @@ end;
 procedure TFreePDFVCLRibbon.Resize;
 begin
   inherited Resize;
-  if FMeasuringWidths or FChangingCollapseLayout then Exit;
+  if FMeasuringWidths or FChangingCollapseLayout or FApplyingRibbonGeometry then Exit;
   ApplyFourKGeometry;
   if FLayoutReady and (Parent <> nil) then
     if FMeasuredPPI <> Parent.CurrentPPI then FitRibbonWidths;
@@ -1283,6 +1475,7 @@ destructor TFreePDFVCLRibbon.Destroy;
 var I: Integer;
 begin
   FLayoutReady := False;
+  FBaseRibbonBounds.Free;
   for I := Low(FDesignPreviews) to High(FDesignPreviews) do
     FDesignPreviews[I].Free;
   for I := Low(FCommandIndex) to High(FCommandIndex) do
@@ -3761,7 +3954,9 @@ var P,G: TPanel; B,O: TRibbonSpeedButton; I,J,Id,X,H,D,TopGap,CaptionHeight,Butt
     G.Color := FThemeBackground;
     G.Height := H;
     if FFourKGeometryApplied then
-      G.Top := MulDiv(RB_GROUP_TOP, RB_4K_CONTENT_SCALE, 100);
+      G.Top := MulDiv(RB_GROUP_TOP, RB_4K_CONTENT_SCALE, 100)
+    else if FWQHDGeometryApplied then
+      G.Top := RB_WQHD_GROUP_TOP;
     for K := 0 to G.ControlCount-1 do
       if G.Controls[K] is TLabel then
       begin
@@ -3792,6 +3987,12 @@ begin
       D := Parent.CurrentPPI; H := MulDiv(H,RB_4K_CONTENT_SCALE,100);
       TopGap := MulDiv(TopGap,RB_4K_CONTENT_SCALE,100);
       CaptionHeight := MulDiv(CaptionHeight,RB_4K_CAPTION_SCALE,100);
+    end
+    else if FWQHDGeometryApplied then
+    begin
+      H := FWQHDGroupHeight;
+      TopGap := RB_WQHD_ROW_TOP;
+      CaptionHeight := FWQHDCaptionHeight;
     end;
     // Platz für die Gruppenbeschriftung und einen DPI-abhängigen Abstand unter jedem Befehl reservieren.
     ButtonHeight := RB_LARGE_HEIGHT;
