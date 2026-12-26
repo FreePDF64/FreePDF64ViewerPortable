@@ -11545,12 +11545,12 @@ var
   CloseIndex: Integer;
   PaintDC: HDC;
   GapBrush: HBRUSH;
-  GapRect, NextRect: TRect;
   I, GapWidth: Integer;
   GapColor: TColor;
   StripRegion, BodyRegion: HRGN;
-  BodyRect: TRect;
+  BodyRect, StripRect, ClipRect: TRect;
   Diameter, StripBottom: Integer;
+  RegionsValid: Boolean;
   DragBounds, UpdateBounds: TRect;
   PS: TPaintStruct;
   HasTabUpdate: Boolean;
@@ -11758,40 +11758,50 @@ begin
   if (Msg.Msg = WM_PAINT) and FTabs.HandleAllocated then
     HasTabUpdate := Winapi.Windows.GetUpdateRect(FTabs.Handle, @UpdateBounds, False);
   FOriginalTabsWindowProc(Msg);
-  // Native Trennlinien liegen ausserhalb der OwnerDraw-Rechtecke.
-  // Nur die schmalen Zwischenraeume nach dem nativen Paint bereinigen.
+  // Native Trennlinien koennen auch ausserhalb der OwnerDraw-Rechtecke liegen.
+  // In allen Designs nur den freien Streifen um die runden Tab-Koerper
+  // bereinigen. Umrandung, Schatten, Beschriftung und X bleiben erhalten.
   if (Msg.Msg = WM_PAINT) and HasTabUpdate and (FTabs.PageCount > 0) and
      FTabs.HandleAllocated and (FEmptyTabStrip <> nil) then
   begin
-    PaintDC := GetDC(FTabs.Handle);
-    if PaintDC <> 0 then
-    try
-      // GetDC ist nicht automatisch auf den WM_PAINT-Bereich begrenzt.
-      // PDF-Scrollen darf die Registerleiste nicht erneut uebermalen.
-      IntersectClipRect(PaintDC, UpdateBounds.Left, UpdateBounds.Top,
-        UpdateBounds.Right, UpdateBounds.Bottom);
-      GapColor := FEmptyTabStrip.Color;
-      GapBrush := CreateSolidBrush(ColorToRGB(GapColor));
-      if GapBrush <> 0 then
+    StripBottom := 0;
+    for I := 0 to FTabs.PageCount - 1 do
+      if SendMessage(FTabs.Handle, TCM_GETITEMRECT, WPARAM(I),
+        LPARAM(@TabRect)) <> 0 then
+        StripBottom := Max(StripBottom, TabRect.Bottom);
+    StripBottom := Min(StripBottom, FTabs.ClientHeight);
+    StripRect := System.Types.Rect(0, 0, FTabs.ClientWidth, StripBottom);
+    // PDF-Scrollen unterhalb des Tabstreifens erfordert keine Nacharbeit.
+    if IntersectRect(ClipRect, StripRect, UpdateBounds) then
+    begin
+      PaintDC := GetDC(FTabs.Handle);
+      if PaintDC <> 0 then
       try
-        if FDesignIndex = 3 then
-        begin
-          // Klassisch Grau: native 3D-Rahmen ausserhalb der runden
-          // Tab-Koerper entfernen, ohne deren Inhalt neu zu zeichnen.
-          StripBottom := 0;
-          for I := 0 to FTabs.PageCount - 1 do
-            if SendMessage(FTabs.Handle, TCM_GETITEMRECT, WPARAM(I),
-              LPARAM(@TabRect)) <> 0 then
-              StripBottom := Max(StripBottom, TabRect.Bottom);
-          StripBottom := Min(StripBottom, FTabs.ClientHeight);
-          StripRegion := CreateRectRgn(0, 0, FTabs.ClientWidth, StripBottom);
+        IntersectClipRect(PaintDC, ClipRect.Left, ClipRect.Top,
+          ClipRect.Right, ClipRect.Bottom);
+        GapColor := FEmptyTabStrip.Color;
+        GapBrush := CreateSolidBrush(ColorToRGB(GapColor));
+        if GapBrush <> 0 then
+        try
+          StripRegion := CreateRectRgn(ClipRect.Left, ClipRect.Top,
+            ClipRect.Right, ClipRect.Bottom);
           if StripRegion <> 0 then
           try
+            RegionsValid := True;
+            // Dieselbe DPI-Geometrie wie in DrawTabBody verwenden.
             GapWidth := Max(1, MulDiv(1, CurrentPPI, 192));
             for I := 0 to FTabs.PageCount - 1 do
             begin
               if SendMessage(FTabs.Handle, TCM_GETITEMRECT, WPARAM(I),
-                LPARAM(@TabRect)) = 0 then Continue;
+                LPARAM(@TabRect)) = 0 then
+              begin
+                RegionsValid := False;
+                Break;
+              end;
+              if (TabRect.Right <= ClipRect.Left) or
+                 (TabRect.Left >= ClipRect.Right) or
+                 (TabRect.Bottom <= ClipRect.Top) or
+                 (TabRect.Top >= ClipRect.Bottom) then Continue;
               BodyRect := TabRect;
               InflateRect(BodyRect, -GapWidth, 0);
               Dec(BodyRect.Bottom);
@@ -11799,52 +11809,36 @@ begin
                  (BodyRect.Bottom <= BodyRect.Top) then Continue;
               Diameter := Min(BodyRect.Right - BodyRect.Left,
                 BodyRect.Bottom - BodyRect.Top);
-              // Koerper und den um ein Pixel versetzten Schatten erhalten.
+              // Koerper und den um ein Pixel versetzten Schatten aussparen.
               BodyRegion := CreateRoundRectRgn(BodyRect.Left, BodyRect.Top,
                 BodyRect.Right, BodyRect.Bottom, Diameter, Diameter);
-              if BodyRegion <> 0 then
+              if BodyRegion = 0 then
+              begin
+                RegionsValid := False;
+                Break;
+              end;
               try
-                CombineRgn(StripRegion, StripRegion, BodyRegion, RGN_DIFF);
-                OffsetRgn(BodyRegion, 0, 1);
-                CombineRgn(StripRegion, StripRegion, BodyRegion, RGN_DIFF);
+                if CombineRgn(StripRegion, StripRegion, BodyRegion, RGN_DIFF) = 0 then
+                  RegionsValid := False
+                else if OffsetRgn(BodyRegion, 0, 1) = 0 then
+                  RegionsValid := False
+                else if CombineRgn(StripRegion, StripRegion, BodyRegion, RGN_DIFF) = 0 then
+                  RegionsValid := False;
               finally
                 DeleteObject(BodyRegion);
               end;
+              if not RegionsValid then Break;
             end;
-            FillRgn(PaintDC, StripRegion, GapBrush);
+            if RegionsValid then FillRgn(PaintDC, StripRegion, GapBrush);
           finally
             DeleteObject(StripRegion);
           end;
-        end
-        else
-        begin
-        GapWidth := Max(1, MulDiv(1, CurrentPPI, 96));
-        for I := 0 to FTabs.PageCount - 1 do
-        begin
-          if SendMessage(FTabs.Handle, TCM_GETITEMRECT, WPARAM(I),
-            LPARAM(@TabRect)) = 0 then Continue;
-          GapRect := TabRect;
-          GapRect.Left := TabRect.Right - GapWidth;
-          GapRect.Right := TabRect.Right + GapWidth;
-          if I < FTabs.PageCount - 1 then
-            if SendMessage(FTabs.Handle, TCM_GETITEMRECT, WPARAM(I + 1),
-              LPARAM(@NextRect)) <> 0 then
-              if NextRect.Left >= TabRect.Right then
-                GapRect.Right := NextRect.Left + GapWidth;
-          GapRect.Top := Max(0, TabRect.Top);
-          GapRect.Bottom := Min(FTabs.ClientHeight, TabRect.Bottom);
-          GapRect.Left := Max(0, GapRect.Left);
-          GapRect.Right := Min(FTabs.ClientWidth, GapRect.Right);
-          if (GapRect.Right > GapRect.Left) and
-             (GapRect.Bottom > GapRect.Top) then
-            Winapi.Windows.FillRect(PaintDC, GapRect, GapBrush);
-        end;
+        finally
+          DeleteObject(GapBrush);
         end;
       finally
-        DeleteObject(GapBrush);
+        ReleaseDC(FTabs.Handle, PaintDC);
       end;
-    finally
-      ReleaseDC(FTabs.Handle, PaintDC);
     end;
   end;
   if (Msg.Msg = WM_PAINT) and FDraggingTab then PaintTabDrag;
