@@ -26,6 +26,7 @@ uses
   uPDFPortableAttachments in 'uPDFPortableAttachments.pas',
   uPDFPortablePaths in 'uPDFPortablePaths.pas',
   uPDFEncryption in 'uPDFEncryption.pas',
+  uPDFCompression in 'uPDFCompression.pas',
   uPDFErrorLogger in 'uPDFErrorLogger.pas';
 
 {$R *.res}

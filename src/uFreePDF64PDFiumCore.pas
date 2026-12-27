@@ -475,6 +475,7 @@ type
       AOffsetY: Integer = 0);
     function PDFVersion: string;
     function SecurityRevision: Integer;
+    function DigitalSignatureCount: Integer;
     function SecurityPermissions: UInt64;
     function ObjectEditSummary: TPDFObjectEditSummary;
     property FileName: string read FFileName;
@@ -756,6 +757,7 @@ function FPDF_LoadDocument(FileName, Password: PAnsiChar): Pointer; stdcall; ext
 function FPDF_LoadCustomDocument(Access: Pointer; Password: PAnsiChar): Pointer; stdcall; external 'pdfium.dll';
 function FPDF_GetLastError: Cardinal; stdcall; external 'pdfium.dll';
 function FPDF_GetSecurityHandlerRevision(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
+function FPDF_GetSignatureCount(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
 function FPDF_GetDocPermissions(Doc: Pointer): NativeUInt; stdcall; external 'pdfium.dll';
 procedure FPDF_CloseDocument(Doc: Pointer); stdcall; external 'pdfium.dll';
 function FPDF_GetPageCount(Doc: Pointer): Integer; stdcall; external 'pdfium.dll';
@@ -915,6 +917,12 @@ begin
   Result := -1;
   if FDocument <> nil then
     Result := FPDF_GetSecurityHandlerRevision(FDocument);
+end;
+
+function TFreePDF64PDFiumCore.DigitalSignatureCount: Integer;
+begin
+  Result := -1;
+  if FDocument <> nil then Result := FPDF_GetSignatureCount(FDocument);
 end;
 
 function PageHasUnsupportedPageObjects(APage: Pointer): Boolean; forward;

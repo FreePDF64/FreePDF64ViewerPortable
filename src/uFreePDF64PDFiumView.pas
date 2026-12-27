@@ -8,7 +8,7 @@ uses
   Winapi.Windows, Winapi.Messages, Winapi.MMSystem, Winapi.CommDlg, Winapi.ShellAPI, Winapi.UxTheme, System.SysUtils, System.Classes, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Buttons, Vcl.Graphics, Vcl.Forms, Vcl.Dialogs, uPDFModernDialogs,
   Vcl.Printers, Vcl.FileCtrl, Vcl.Clipbrd, Vcl.ComCtrls, Vcl.Menus, Vcl.AppEvnts, System.IniFiles, System.Generics.Collections, System.Generics.Defaults, Math,
-  System.NetEncoding, System.Character, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, uFreePDF64PDFiumCore, uPDFSignatureDialog, uPDFSignatureLibrary, uPDFMetadataEditor, uPDFEncryption;
+  System.NetEncoding, System.Character, Vcl.Imaging.jpeg, Vcl.Imaging.pngimage, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, uFreePDF64PDFiumCore, uPDFSignatureDialog, uPDFSignatureLibrary, uPDFMetadataEditor, uPDFEncryption, uPDFCompression;
 
 const
   PDFMaxZoomPercent = 6400;
@@ -752,6 +752,7 @@ type
     function AnalyzePendingRedactions(out AAnalysis: TPDFRedactionBatchAnalysis): Boolean;
     procedure FinalizeRedactionClick(Sender: TObject);
     procedure SaveEncryptedPDF;
+    procedure ReducePDFSize;
     procedure SavePDFAs;
     procedure TransferPagesTo(ADest: TFreePDF64PDFiumView; const APages: TArray<Integer>; AMove: Boolean);
     property OnThumbDrop: TPDFThumbDropEvent read FOnThumbDrop write FOnThumbDrop;
@@ -18844,6 +18845,32 @@ begin
     Exit;
   end;
   EncryptPDFCopy(FCore.FileName);
+end;
+
+procedure TFreePDF64PDFiumView.ReducePDFSize;
+begin
+  FinishInlineFormEdit(True);
+  if (FCore = nil) or (FCore.PageCount = 0) then Exit;
+  if HasUnsavedChanges then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Bitte Änderungen zuerst speichern und die gespeicherte PDF öffnen.',
+      'Save changes first and open the saved PDF.'), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  if FCore.SecurityRevision >= 0 then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Verschlüsselte PDFs werden bei der Komprimierung nicht unterstützt.',
+      'Encrypted PDFs are not supported for compression.'), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  // Eine Neuschreibung macht digitale Signaturen ungueltig; nicht zulassen.
+  if FCore.DigitalSignatureCount <> 0 then
+  begin
+    PDFModernMessageDlg(ToolbarHint('Digital signierte PDFs oder PDFs mit nicht prüfbarem Signaturstatus werden zum Schutz der Signaturen nicht komprimiert.',
+      'Digitally signed PDFs, or PDFs whose signature status cannot be checked, are not compressed to protect signatures.'), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  CompressPDFCopy(FCore.FileName, FCore.PageCount);
 end;
 
 procedure TFreePDF64PDFiumView.SavePDFAs;

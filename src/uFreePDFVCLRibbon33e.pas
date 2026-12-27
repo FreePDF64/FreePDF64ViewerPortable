@@ -75,7 +75,7 @@ type
     FZoomEdit: TEdit;
     FPageStatusTimer: TTimer;
     FLayoutReady: Boolean;
-    FCommandIndex: array[-192..255] of TList;
+    FCommandIndex: array[-192..260] of TList;
     FUpdateDepth: Integer;
     FWidthsPending: Boolean;
     FViewportPending: Boolean;
@@ -409,6 +409,7 @@ begin
     242: if SameText(PDFLanguage, 'en') then Result := 'Start on the home page without asking.' else Result := 'Ohne Nachfrage mit der Startseite beginnen.';
     228: if SameText(PDFLanguage, 'en') then Result := 'Open settings for associating PDF files with FreePDF64 Viewer.' else Result := 'Öffnet die Einstellungen zum Verknüpfen von PDF-Dateien mit FreePDF64-Viewer.';
     259: if SameText(PDFLanguage, 'en') then Result := 'Save an AES-256 encrypted PDF copy.' else Result := 'Speichert eine AES-256-verschlüsselte PDF-Kopie.';
+    260: if SameText(PDFLanguage, 'en') then Result := 'Reduce PDF size and save a smaller checked copy.' else Result := 'Reduziert die PDF-Dateigröße und speichert eine geprüfte kleinere Kopie.';
     220: if SameText(PDFLanguage, 'en') then Result := 'Save the current PDF under a new filename or location.' else Result := 'Speichert das aktuelle PDF unter einem neuen Dateinamen oder Speicherort.';
     -191: if SameText(PDFLanguage, 'en') then Result := 'Export PDF pages as image files, such as PNG, JPEG or TIFF.' else Result := 'Exportiert PDF-Seiten als Bilddateien, beispielsweise PNG, JPEG oder TIFF.';
     -192: if SameText(PDFLanguage, 'en') then Result := 'Export text from PDF pages to a text file.' else Result := 'Exportiert den Text aus PDF-Seiten in eine Textdatei.';
@@ -583,6 +584,7 @@ begin
     else if S = 'Open PDFs and images...' then Result := 'PDFs und Bilder öffnen...'
     else if S = 'Reload PDF (discard changes)' then Result := 'PDF neu laden (Änderungen verwerfen)'
     else if S = 'Save encrypted...' then Result := 'Verschlüsselt speichern...'
+    else if S = 'Reduce PDF size...' then Result := 'PDF-Dateigröße reduzieren...'
     else if S = 'Save PDF as...' then Result := 'PDF speichern unter...'
     else if S = 'Save changes directly to the open PDF (Ctrl+S).' then
       Result := 'Änderungen direkt in der geöffneten PDF speichern (Strg+S).'
@@ -770,6 +772,7 @@ begin
     else if German = 'PDFs und Bilder öffnen...' then Result := 'Open PDFs and images...'
     else if German = 'PDF neu laden (Änderungen verwerfen)' then Result := 'Reload PDF (discard changes)'
     else if German = 'Verschlüsselt speichern...' then Result := 'Save encrypted...'
+    else if German = 'PDF-Dateigröße reduzieren...' then Result := 'Reduce PDF size...'
     else if German = 'PDF speichern unter...' then Result := 'Save PDF as...'
     else if German = 'Änderungen direkt in der geöffneten PDF speichern (Strg+S).' then
       Result := 'Save changes directly to the open PDF (Ctrl+S).'
@@ -1670,6 +1673,7 @@ begin
       137: Result := 'Text' + #13#10 + 'watermark';
       138: Result := 'Image' + #13#10 + 'watermark';
       141: Result := 'Document properties';
+      260: Result := 'Reduce PDF' + #13#10 + 'size...';
       142: Result := 'PDF' + #13#10 + 'attachments';
       143: Result := 'Extract' + #13#10 + 'images';
       184: Result := 'Preview' + #13#10 + 'redaction';
@@ -1721,6 +1725,7 @@ begin
     137: Result := 'Text-' + #13#10 + 'wasserzeichen';
     138: Result := 'Bild-' + #13#10 + 'wasserzeichen';
     141: Result := 'Dokumenteigenschaften';
+    260: Result := 'PDF-Dateigröße' + #13#10 + 'reduzieren...';
     142: Result := 'PDF-' + #13#10 + 'Anlagen';
     143: Result := 'Bilder' + #13#10 + 'extrahieren';
     184: Result := 'Schwärzung' + #13#10 + '(Vorschau)';
@@ -1766,6 +1771,7 @@ begin
     218: CommandId := 210; // previous page arrow, embedded Tabler icon
     219: CommandId := 211; // next page arrow, embedded Tabler icon
     259: CommandId := 104;
+    260: CommandId := 104; // vorhandenes eingebettetes Speichern-Symbol
     220: CommandId := 104; // save-as uses existing embedded save glyph
     230: CommandId := 210;
     231: CommandId := 211;
@@ -2131,6 +2137,7 @@ begin
       133,134,135,177: ButtonWidth := 83;
       137,138: ButtonWidth := 102;
       141: ButtonWidth := 155;
+      260: ButtonWidth := 120;
       217: ButtonWidth := 105;
       184: ButtonWidth := 120;
       146: ButtonWidth := 132;
@@ -4588,6 +4595,7 @@ begin
   AddCommand(6, 237, 'Per E-Mail senden...', false);
   AddGroup(6, 'Dokument');
   AddCommand(6, 141, 'Dokumenteigenschaften', false);
+  AddCommand(6, 260, 'PDF-Dateigröße reduzieren...', false);
   AddGroup(6, 'Programm');
   AddCommand(6, 165, 'Beenden', false);
   AddTab('Anmerkungen');

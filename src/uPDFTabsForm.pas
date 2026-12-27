@@ -4430,6 +4430,8 @@ begin
       AddSection('Editing and saving',
         'Edit opens the annotation and drawing tools. Visual redaction draws black rectangles over text, but the underlying text is NOT removed and can still be extracted.' + sLineBreak + sLineBreak +
         'Do not use this for secure redaction of confidential information. Save changes with Save As….');
+      AddSection('Reduce PDF file size',
+        'File > Document > Reduce PDF size allows you to create a smaller copy of the active PDF. Choose lossless, balanced (JPEG quality 85) or strong (65). The original remains unchanged. Processing can be cancelled. The checked result is saved under a new filename only if smaller; the size savings are displayed. Save pending changes first. Encrypted and digitally signed PDFs are protected. PDF/A and PDF/X conformance is not guaranteed.');
       AddSection('Save encrypted PDF',
         'File > Security > Save encrypted creates an AES-256 encrypted copy. The original remains unchanged. Set an optional user password and a required owner password. Choose printing, modifying, content copying, commenting, form filling and document assembly permissions. Accessibility remains allowed. Save pending changes first. Already encrypted source PDFs are not supported by this command. PDF permissions depend on reader enforcement.');
       AddSection('Save As and unsaved changes',
@@ -4842,6 +4844,8 @@ begin
       AddSection('Bearbeiten und Speichern',
         '„Bearbeiten“ öffnet die Markierungs- und Zeichenwerkzeuge. „Schwärzung (Vorschau)“ zeichnet schwarze Rechtecke über Text. Der darunterliegende Text wird NICHT entfernt und kann weiterhin extrahiert werden.' + sLineBreak + sLineBreak +
         'Keine sichere Schwärzung vertraulicher Inhalte. Änderungen mit „Speichern unter...“ sichern.');
+      AddSection('PDF-Dateigröße reduzieren',
+        'Datei > Dokument > PDF-Dateigröße reduzieren verkleinert die aktuelle PDF. Wählen Sie verlustfrei, ausgewogen (JPEG-Qualität 85) oder stark (65). Das Original bleibt unverändert. Die Verarbeitung ist abbrechbar. Das geprüfte Ergebnis wird nur bei Größenersparnis unter einem neuen Dateinamen gespeichert; die Ersparnis wird angezeigt. Änderungen vorher speichern. Verschlüsselte und digital signierte PDFs werden geschützt. PDF/A- und PDF/X-Konformität ist nicht garantiert.');
       AddSection('PDF verschlüsselt speichern',
         'Datei > Sicherheit > Verschlüsselt speichern erstellt eine AES-256-verschlüsselte Kopie. Das Original bleibt unverändert. Geben Sie optional ein Benutzerpasswort und ein erforderliches Besitzerpasswort an. Wählen Sie die Berechtigungen für Drucken, Modifizieren, Kopieren von Inhalt, Kommentieren, Formulare ausfüllen und Dokumentzusammenstellung. Barrierefreiheit bleibt erlaubt. Änderungen vorher speichern. Bereits verschlüsselte Quellen werden nicht unterstützt. Berechtigungen hängen vom PDF-Leseprogramm ab.');
       AddSection('Speichern unter und ungespeicherte Änderungen',
@@ -7868,6 +7872,9 @@ begin
     259: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage and
              (ActiveBrowser.PDFiumView <> nil) then
            ActiveBrowser.PDFiumView.SaveEncryptedPDF;
+    260: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage and
+             (ActiveBrowser.PDFiumView <> nil) then
+           ActiveBrowser.PDFiumView.ReducePDFSize;
     220: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage then
            ActiveBrowser.SavePDFAs;
     105: if ActiveBrowser <> nil then
@@ -8551,6 +8558,7 @@ begin
       FVCLRibbon.SetCommandEnabled(142, False);
       FVCLRibbon.SetCommandEnabled(163, False);
       FVCLRibbon.SetCommandEnabled(259, False);
+      FVCLRibbon.SetCommandEnabled(260, False);
       FVCLRibbon.SetCommandEnabled(220, False);
       FVCLRibbon.SetCommandEnabled(224, False);
       // Im reinen Vergleichsmodus sind diese globalen Ribbon-Optionen gesperrt.
@@ -8620,6 +8628,7 @@ begin
     UpdateSessionMode;
     FVCLRibbon.SetCommandEnabled(104, HasPDF); // Direkt speichern
     FVCLRibbon.SetCommandEnabled(259, HasPDF);
+    FVCLRibbon.SetCommandEnabled(260, HasPDF);
     FVCLRibbon.SetCommandEnabled(220, HasPDF); // PDF speichern unter ...
     FVCLRibbon.SetCommandEnabled(224, HasPDF and (FTabs <> nil) and
       (FTabs.PageCount > 1) and (FSplitHost = nil)); // PDFs zusammenführen
