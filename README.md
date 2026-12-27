@@ -7,11 +7,12 @@
 **More than a PDF viewer.** View, organize, compare and edit your PDFs.<br>
 
 **Workspaces · Personal Bookmarks · Favorites Ribbon**<br>
-**PDF Inspector · Side-by-Side View · PDF Editing · PDF Encryption**
+**PDF Inspector · Side-by-Side View · PDF Editing**<br>
+**PDF Compression · PDF Encryption**
 
 **Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
 
-[**Download – Version 3.6.2**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
+[**Download – Version 3.6.3**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
 
 **Your opinion matters! · Deine Meinung zählt!**<br>
 [**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
@@ -55,6 +56,7 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 | **Customizable Favorites Ribbon** | Build your own command groups, including synchronized zoom controls. |
 | **Cross-document page management** | Drag selected thumbnails onto another PDF tab to copy or move pages without intermediate files. |
 | **PDF inspector (Ctrl+D)** | Examine document information, fonts and embedding, page geometry, and nested image objects with pixel dimensions, DPI and color spaces where available. |
+| **PDF compression** | Reduce PDF file size for easier storage and sharing while keeping the original unchanged. |
 | **PDF encryption** | Protect PDFs with AES-256, passwords and configurable permissions. |
 | **PDF object editing** | Select multiple supported PDF objects with a selection rectangle or Shift+click and move them together; resize and rotate individual supported objects. |
 
@@ -135,6 +137,7 @@ Return to important passages without modifying the original PDF.
 - **Bookmarks:** Navigate embedded PDF outlines and manage personal bookmarks without modifying the PDF.
 - **Page management:** Resizable thumbnails; reorder pages, copy or move selected pages between PDF tabs, rotate, delete or extract pages.
 - **PDF editing:** Move, resize and rotate supported existing text, image and vector objects; select and move multiple objects together with shared Undo/Redo; insert images, text, comments, drawings, highlights, watermarks, and clickable hyperlinks; Undo/Redo for supported edits.
+- **PDF compression:** Choose lossless, balanced or strong compression and save a smaller copy without changing the original.
 - **PDF security:** Save encrypted PDFs with user and owner passwords and configurable permissions.
 - **PDF forms:** Edit AcroForm and supported static XFA forms; run supported V8 JavaScript actions and calculations.
 - **Images:** Open, zoom, rotate, and save JPG/JPEG, PNG, BMP, and single- or multipage TIFF files; preview and extract embedded PDF images.
@@ -163,12 +166,20 @@ Return to important passages without modifying the original PDF.
 
 **Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page-level objects and subject to document permissions. Complex PDFs may exhibit changes to colors or graphics states despite improved color preservation. Editing individual nested objects and fully lossless preservation of all color spaces are not supported.
 
-## New in version 3.6.2
+## New in version 3.6.3
 
-- **PDFium engine updated**: Improved security and stability during PDF processing. Optimized memory management and more robust image processing. Enhancements for embedded fonts and XFA forms.
+- **PDF compression:** Reduce PDF file size directly in the viewer (File > Document > Reduce PDF size). Choose lossless, balanced or strong compression.
+- **Safe saving:** The original stays unchanged. A new copy is saved only if the result passes validation and is smaller than the original.
+- **Clear results:** View the original and compressed file sizes and the amount and percentage saved. Cancel processing if needed.
+
+**Note:** Encrypted PDFs and PDFs with detected digital signatures are excluded. PDF/A and PDF/X conformance is not guaranteed.
 
 <details>
 <summary>Earlier release highlights</summary>
+
+#### Highlights from version 3.6.2
+
+- **PDFium engine updated**: Improved security and stability during PDF processing. Optimized memory management and more robust image processing. Enhancements for embedded fonts and XFA forms.
 
 #### Highlights from version 3.6.0 - 3.6.1
 
@@ -231,7 +242,7 @@ Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Book
 **Third-party libraries and tools:**
 - **[PDFium](https://pdfium.googlesource.com/pdfium/):** PDF rendering and processing, © The PDFium Authors.
 - **[V8](https://v8.dev/):** JavaScript engine, © The V8 Project Authors.
-- **[qpdf](https://github.com/qpdf/qpdf):** PDF encryption (Apache License 2.0). See the license notices supplied with qpdf.
+- **[qpdf](https://github.com/qpdf/qpdf):** PDF processing and encryption (Apache License 2.0). See the license notices supplied with qpdf.
 
 License texts and copyright notices for PDFium, V8, and bundled third-party libraries are included in the **`PDFium`** subfolder (**`LICENSE`** file and **`licenses`** directory). Their respective license terms must be observed when redistributing the software. FreePDF64-Viewer Portable is **not an official product of PDFium, V8, or Google**.
 
@@ -264,6 +275,7 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 | **Individuelles Favoriten-Ribbon** | Eigene Befehlsgruppen einschließlich synchronisierter Zoom-Steuerelemente zusammenstellen. |
 | **Dokumentübergreifende Seitenverwaltung** | Markierte Miniaturansichten auf eine andere PDF-Registerkarte ziehen und Seiten ohne Zwischendateien kopieren oder verschieben. |
 | **PDF-Inspektor (Strg+D)** | Dokumentinformationen, Schriftarten und Einbettung, Seitengeometrie sowie verschachtelte Bildobjekte mit Pixelabmessungen, DPI und Farbräumen untersuchen, soweit verfügbar. |
+| **PDF-Komprimierung** | PDF-Dateien verkleinern, um Speicherplatz zu sparen und sie leichter weiterzugeben. Das Original bleibt unverändert. |
 | **PDF-Verschlüsselung** | PDFs mit AES-256, Passwörtern und einstellbaren Berechtigungen schützen. |
 | **PDF-Objektbearbeitung** | Mehrere unterstützte PDF-Objekte per Auswahlrahmen oder Umschalt+Klick markieren und gemeinsam verschieben; einzelne unterstützte Objekte skalieren und drehen. |
 
@@ -344,6 +356,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 - **Lesezeichen:** Eingebettete PDF-Inhaltsverzeichnisse nutzen und eigene Lesezeichen verwalten, ohne die PDF zu verändern.
 - **Seitenverwaltung:** Vergrößerbare Miniaturen; Seiten umsortieren, markierte Seiten zwischen PDF-Registerkarten kopieren oder verschieben, drehen, löschen oder extrahieren.
 - **PDF-Bearbeitung:** Unterstützte vorhandene Text-, Bild- und Vektorobjekte verschieben, skalieren und drehen; mehrere Objekte gemeinsam auswählen und verschieben, mit gemeinsamem Rückgängig/Wiederholen; Bilder, Text, Kommentare, Zeichnungen, Markierungen, Wasserzeichen und anklickbare Hyperlinks hinzufügen; Rückgängig/Wiederholen für unterstützte Bearbeitungen.
+- **PDF-Komprimierung:** Verlustfreie, ausgewogene oder starke Komprimierung wählen und eine kleinere Kopie speichern, ohne das Original zu verändern.
 - **PDF-Sicherheit:** PDFs mit Benutzer- und Besitzerpasswort sowie einstellbaren Berechtigungen verschlüsselt speichern.
 - **PDF-Formulare:** AcroForm und unterstützte statische XFA-Formulare bearbeiten; unterstützte JavaScript-V8-Aktionen und Berechnungen ausführen.
 - **Bilder:** JPG/JPEG, PNG, BMP sowie ein- und mehrseitige TIFF-Dateien öffnen, zoomen, drehen und speichern; eingebettete PDF-Bilder anzeigen und extrahieren.
@@ -372,12 +385,20 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 
 **Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Objekte der obersten Seitenebene begrenzt und berücksichtigt die Dokumentberechtigungen. Bei komplexen PDFs können trotz verbesserter Farberhaltung Änderungen an Farben oder Grafikzuständen auftreten. Die separate Bearbeitung verschachtelter Einzelobjekte und die vollständig verlustfreie Erhaltung aller Farbräume werden nicht unterstützt.
 
-## Neu in Version 3.6.2
+## Neu in Version 3.6.3
 
-- **Aktualisierung der PDFium-Engine**: Verbesserte Sicherheit und Stabilität bei der PDF-Verarbeitung. Optimierte Speicherverwaltung sowie robustere Bildverarbeitung. Verbesserungen bei eingebetteten Schriftarten und XFA-Formularen.
-  
+- **PDF-Komprimierung:** PDF-Dateien direkt im Viewer verkleinern (Datei > Dokument > PDF-Dateigröße reduzieren). Verlustfreie, ausgewogene oder starke Komprimierung wählen.
+- **Sicheres Speichern:** Das Original bleibt unverändert. Eine neue Kopie wird nur gespeichert, wenn das Ergebnis die Prüfung besteht und kleiner als das Original ist.
+- **Transparente Ergebnisse:** Ursprüngliche und komprimierte Dateigröße sowie die absolute und prozentuale Ersparnis anzeigen lassen. Der Vorgang kann abgebrochen werden.
+
+**Hinweis:** Verschlüsselte PDFs und PDFs mit erkannten digitalen Signaturen sind ausgenommen. Die PDF/A- und PDF/X-Konformität ist nicht garantiert.
+
 <details>
 <summary>Highlights früherer Versionen</summary>
+
+#### Highlights aus Version 3.6.2
+
+- **Aktualisierung der PDFium-Engine**: Verbesserte Sicherheit und Stabilität bei der PDF-Verarbeitung. Optimierte Speicherverwaltung sowie robustere Bildverarbeitung. Verbesserungen bei eingebetteten Schriftarten und XFA-Formularen.
 
 #### Highlights aus Version 3.6.0 - 3.6.1
 
@@ -440,7 +461,7 @@ Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **
 **Zusatzprogramme und Bibliotheken:**
 - **[PDFium](https://pdfium.googlesource.com/pdfium/):** PDF-Darstellung und -Verarbeitung, © The PDFium Authors.
 - **[V8](https://v8.dev/):** JavaScript-Engine, © The V8 Project Authors.
-- **[qpdf](https://github.com/qpdf/qpdf):** PDF-Verschlüsselung (Apache License 2.0). Die mit qpdf gelieferten Lizenzhinweise beachten.
+- **[qpdf](https://github.com/qpdf/qpdf):** PDF-Verarbeitung und Verschlüsselung (Apache License 2.0). Die mit qpdf gelieferten Lizenzhinweise beachten.
 
 Die Lizenztexte und Copyright-Hinweise zu PDFium, V8 und eingebundenen Drittanbieter-Bibliotheken befinden sich im mitgelieferten Unterordner **`PDFium`** (Datei **`LICENSE`** und Ordner **`licenses`**). Bei der Weitergabe sind die jeweiligen Lizenzbedingungen zu beachten. FreePDF64-Viewer Portable ist **kein offizielles Produkt von PDFium, V8 oder Google**.
 
