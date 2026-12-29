@@ -260,6 +260,11 @@ begin
   AddPair('Letzte 30 Tage', 'Last 30 days');
   AddPair('Angeheftet', 'Pinned');
   AddPair('Privater Lesemodus (Verlauf pausieren)', 'Private reading mode (pause history)');
+  AddPair('Geschützt', 'Protected');
+  AddPair('Geschützte PDFs im Verlauf erfassen', 'Include protected PDFs in history');
+  AddPair('Speichert Lesepositionen und Dateipfade, aber keine Kennwörter oder Seitenvorschauen.', 'Stores reading positions and file paths, but no passwords or page previews.');
+  AddPair('Für geschützte PDFs ist keine Vorschau verfügbar.', 'No preview is available for protected PDFs.');
+  AddPair('Auch geschützte PDFs erfassen? Dateinamen, Dateipfade und Lesepositionen werden unverschlüsselt im lokalen Verlauf gespeichert. Kennwörter werden nicht gespeichert.', 'Include protected PDFs? File names, file paths and reading positions are stored locally in plain text. Passwords are not stored.');
   AddPair('Datum / Uhrzeit', 'Date / time');
   AddPair('Vorschau laden', 'Load preview');
   AddPair('Anheften', 'Pin');

@@ -4261,6 +4261,7 @@ begin
       AddSection('PDF Time Machine',
         'Open PDF Time Machine from Home or the Start ribbon to find previously viewed pages. The history grows automatically as you read: stay on a PDF page for a moment without scrolling or zooming. Pages you quickly scroll past are skipped. No additional previews are rendered during normal reading.' + sLineBreak + sLineBreak +
         'Search by file name, path or page number, filter by date and pin important entries. Double-click to restore a reading position. Preview loads the selected page on demand. Private reading mode pauses recording; the retention period can be set to 7, 30 or 90 days (pinned entries are retained). The data stays local.' + sLineBreak + sLineBreak +
+        'Encrypted PDFs are excluded by default. Include protected PDFs in history is optional; file paths and reading positions are stored locally in plain text, never passwords. Protected entries have no preview; a password may be required again when reopening. The original PDF must remain accessible. The Time Machine does not restore prior file versions or complete sessions.' + sLineBreak + sLineBreak +
         'For a dedicated feature overview, choose Help or press F1 inside the PDF Time Machine.');
       AddSection('Named PDF workspaces',
         'Use Workspaces > Manage workspaces... to manage saved workspaces, or Workspaces > Save workspace... to save the current PDF collection. The workspace button opens management with the left mouse button and saves a workspace with the right mouse button.' + sLineBreak + sLineBreak +
@@ -4664,6 +4665,7 @@ begin
       AddSection('PDF-Zeitmaschine',
         'Öffnen Sie die PDF-Zeitmaschine über die Startseite oder das Start-Ribbon. Der Verlauf entsteht automatisch beim Lesen: Bleiben Sie kurz auf einer PDF-Seite, ohne zu scrollen oder zu zoomen. Schnell überblätterte Seiten werden nicht berücksichtigt. Während des normalen Lesens werden keine zusätzlichen Seitenvorschauen berechnet.' + sLineBreak + sLineBreak +
         'Suchen Sie nach Dateiname, Pfad oder Seite und filtern Sie nach Datum. Wichtige Einträge lassen sich anheften. Ein Doppelklick stellt die Leseposition wieder her. Vorschauen werden bei Bedarf geladen. Der private Lesemodus pausiert die Aufzeichnung; die Aufbewahrung ist auf 7, 30 oder 90 Tage einstellbar (angeheftete Einträge bleiben bestehen). Alle Daten bleiben lokal.' + sLineBreak + sLineBreak +
+        'Verschlüsselte PDFs werden standardmäßig nicht erfasst. Die Option Geschützte PDFs im Verlauf erfassen ist freiwillig; Dateipfade und Lesepositionen werden lokal unverschlüsselt gespeichert, niemals Kennwörter. Geschützte Einträge haben keine Vorschau; beim erneuten Öffnen ist gegebenenfalls das Kennwort erforderlich. Die ursprüngliche PDF muss erreichbar bleiben. Frühere Dateiversionen oder vollständige Sitzungen werden nicht wiederhergestellt.' + sLineBreak + sLineBreak +
         'Eine eigene Funktionsübersicht erreichen Sie direkt in der PDF-Zeitmaschine über Hilfe oder F1.');
       AddSection('Benannte PDF-Arbeitsbereiche',
         'Über „Arbeitsbereiche > Arbeitsbereiche verwalten...“ verwalten Sie Ihre gespeicherten Arbeitsbereiche. Mit „Arbeitsbereiche > Arbeitsbereich speichern...“ speichern Sie die aktuelle PDF-Sammlung.' + sLineBreak + sLineBreak +
@@ -5147,6 +5149,14 @@ var
     AppendText(R, '• Pause new entries with Private reading mode.');
     AppendText(R, '• Delete individual entries or clear the complete history after confirmation.');
     AppendText(R, '• Reading history is stored locally in the portable settings folder, separately from the recent-file list. The original PDFs remain unchanged.');
+    AppendHeading(R, 'Important limitations and privacy');
+    AppendText(R, '• The Time Machine restores reading positions and display settings, not previous versions or copies of PDF files. Fit modes adapt to the current window; sidebar state and a split view of two different documents are not restored.');
+    AppendText(R, '• Encrypted PDFs are excluded by default. Enable Include protected PDFs in history and confirm the privacy notice to record them.');
+    AppendText(R, '• The Time Machine stores file paths and reading positions locally in plain text, not passwords or PDF content. Protected entries have no page preview. Reopening may require the password again; all PDF permissions remain in effect.');
+    AppendText(R, '• Disabling the option stops new protected entries; existing entries remain until deleted or expired under the normal retention rules.');
+    AppendText(R, '• Temporary previews, images and documents with unsaved edits are not recorded. The original file must remain accessible and the saved page must still exist.');
+    AppendText(R, '• Private reading mode pauses new Time Machine entries; it does not clear existing entries or disable the separate recent-file list.');
+    AppendText(R, '• Existing PDF tools and portable, offline operation remain available.');
     AppendHeading(R, 'Interface and usability');
     AppendText(R, '• PDF Time Machine accessible from the start page and Start Ribbon with a clock icon.');
     AppendText(R, '• Simplified start page with three buttons: Open PDFs and images, Manage workspaces and PDF Time Machine.');
@@ -5155,11 +5165,6 @@ var
     AppendText(R, '• Time Machine dialog size and column widths, as well as the separate feature overview size, are saved in DPI-independent units.');
     AppendText(R, '• Feature overview can be closed with Esc.');
     AppendText(R, '• Bilingual startup notice with release notes and an option to hide it on future starts of this version. Enable or disable the notice for the next start using Show startup notice in the Help ribbon.');
-    AppendHeading(R, 'Notes');
-    AppendText(R, '• The Time Machine restores reading positions and display settings, not previous versions or copies of PDF files. Fit modes adapt to the current window; sidebar state and a split view of two different documents are not restored.');
-    AppendText(R, '• Encrypted PDFs, temporary previews and documents with unsaved edits are excluded from recording.');
-    AppendText(R, '• Private reading mode pauses new Time Machine entries; it does not clear existing entries or disable the separate recent-file list.');
-    AppendText(R, '• Existing PDF tools and portable, offline operation remain available.');
   end;
   procedure FillGerman(R: TRichEdit);
   begin
@@ -5177,6 +5182,14 @@ var
     AppendText(R, '• Neue Einträge im privaten Lesemodus pausieren.');
     AppendText(R, '• Einzelne Einträge oder den gesamten Verlauf nach Bestätigung löschen.');
     AppendText(R, '• Lokale Speicherung im portablen Einstellungsordner, getrennt von der Liste zuletzt geöffneter Dateien. Die Original-PDFs bleiben unverändert.');
+    AppendHeading(R, 'Wichtige Einschränkungen und Datenschutz');
+    AppendText(R, '• Die Zeitmaschine stellt Lesepositionen und Darstellungsparameter wieder her, keine früheren Versionen oder Kopien von PDF-Dateien. Anpassungsmodi richten sich nach dem aktuellen Fenster; die Miniaturseitenleiste und eine geteilte Ansicht mit zwei unterschiedlichen Dokumenten werden nicht wiederhergestellt.');
+    AppendText(R, '• Verschlüsselte PDFs werden standardmäßig nicht erfasst. Aktivieren Sie Geschützte PDFs im Verlauf erfassen und bestätigen Sie den Datenschutzhinweis, um sie aufzunehmen.');
+    AppendText(R, '• Die Zeitmaschine speichert Dateipfade und Lesepositionen lokal unverschlüsselt, keine Kennwörter oder PDF-Inhalte. Geschützte Einträge haben keine Seitenvorschau. Beim erneuten Öffnen kann das Kennwort erneut erforderlich sein; alle PDF-Berechtigungen bleiben wirksam.');
+    AppendText(R, '• Wird die Option deaktiviert, werden keine neuen geschützten Einträge erfasst. Vorhandene Einträge bleiben bis zum Löschen oder Ablauf der normalen Aufbewahrungsfrist erhalten.');
+    AppendText(R, '• Temporäre Vorschauen, Bilder und Dokumente mit ungespeicherten Änderungen werden nicht erfasst. Die Originaldatei muss erreichbar sein und die gespeicherte Seite noch existieren.');
+    AppendText(R, '• Der private Lesemodus pausiert neue Zeitmaschineneinträge. Er löscht keine vorhandenen Einträge und deaktiviert nicht die separate Liste zuletzt geöffneter Dateien.');
+    AppendText(R, '• Die bisherigen PDF-Werkzeuge und die portable Offline-Nutzung bleiben erhalten.');
     AppendHeading(R, 'Oberfläche und Bedienkomfort');
     AppendText(R, '• PDF-Zeitmaschine über die Startseite und das Start-Ribbon mit Uhrsymbol erreichbar.');
     AppendText(R, '• Vereinfachte Startseite mit drei Schaltflächen: PDFs und Bilder öffnen, Arbeitsbereiche verwalten und PDF-Zeitmaschine.');
@@ -5185,11 +5198,6 @@ var
     AppendText(R, '• Fenstergröße und Spaltenbreiten des Zeitmaschinendialogs sowie die Größe der eigenen Funktionsübersicht werden DPI-unabhängig gespeichert.');
     AppendText(R, '• Funktionsübersicht mit Esc schließbar.');
     AppendText(R, '• Zweisprachiger Hinweis beim Programmstart mit den Neuerungen und einer Option, ihn beim nächsten Start dieser Version nicht erneut anzuzeigen. Über die Checkbox Starthinweis anzeigen im Hilfe-Ribbon lässt sich die Anzeige für den nächsten Programmstart wieder aktivieren oder deaktivieren.');
-    AppendHeading(R, 'Hinweise');
-    AppendText(R, '• Die Zeitmaschine stellt Lesepositionen und Darstellungsparameter wieder her, keine früheren Versionen oder Kopien von PDF-Dateien. Anpassungsmodi richten sich nach dem aktuellen Fenster; die Miniaturseitenleiste und eine geteilte Ansicht mit zwei unterschiedlichen Dokumenten werden nicht wiederhergestellt.');
-    AppendText(R, '• Verschlüsselte PDFs, temporäre Vorschauen und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.');
-    AppendText(R, '• Der private Lesemodus pausiert neue Zeitmaschineneinträge. Er löscht keine vorhandenen Einträge und deaktiviert nicht die separate Liste zuletzt geöffneter Dateien.');
-    AppendText(R, '• Die bisherigen PDF-Werkzeuge und die portable Offline-Nutzung bleiben erhalten.');
   end;
   procedure AddReleaseTab(ATab: TTabSheet; AEnglish: Boolean);
   var

@@ -284,6 +284,7 @@ type
     FHistoryGeneration: Cardinal;
     FHistoryEntry: TPDFHistoryEntry;
     FHistoryRecorded: Boolean;
+    FHistoryIncludeProtected: Boolean;
     FResizePending: Boolean;
     FLayoutViewportWidth: Integer;
     FLayoutViewportHeight: Integer;
@@ -13656,7 +13657,10 @@ begin
     FHistoryGeneration := PDFHistoryGeneration;
     FHistoryCandidateTick := 0;
     FHistoryRecorded := True;
+    if PDFHistoryIncludeProtected and not FHistoryIncludeProtected then
+      FHistoryRecorded := False;
   end;
+  FHistoryIncludeProtected := PDFHistoryIncludeProtected;
   if (GetForegroundWindow <> GetAncestor(FScroll.Handle, GA_ROOT)) or
      FResizePending or FZoomRenderPending or FScrollRenderPending or
      FDraggingPage or FKeyboardScroll or FArrowScroll or
@@ -13711,8 +13715,9 @@ begin
   FHistoryRecorded := True;
   if (E.FileName = '') or not SameText(ExtractFileExt(E.FileName), '.pdf') or
      (Pos('freepdf64_attachment_', LowerCase(ExtractFileName(E.FileName))) = 1) or
-     (Pos('freepdf64-zip-', LowerCase(ExtractFileName(ExtractFileDir(E.FileName)))) = 1) or
-     (FCore.SecurityRevision >= 0) then Exit;
+     (Pos('freepdf64-zip-', LowerCase(ExtractFileName(ExtractFileDir(E.FileName)))) = 1) then Exit;
+  E.Encrypted := FCore.SecurityRevision >= 0;
+  if E.Encrypted and not PDFHistoryIncludeProtected then Exit;
   E.Visited := Now;
   RememberPDFHistory(E);
 end;

@@ -9,12 +9,13 @@ type
   TPDFHistoryEntry = record
     FileName: string;
     Page, Zoom, X, Y, ViewMode: Integer;
-    TwoPage, Continuous, Pinned: Boolean;
+    TwoPage, Continuous, Pinned, Encrypted: Boolean;
     Visited: TDateTime;
   end;
 
 var
   PDFHistoryEnabled: Boolean = False;
+  PDFHistoryIncludeProtected: Boolean = False;
   PDFHistoryGeneration: Cardinal = 0;
 
 procedure InitializePDFHistory;
@@ -58,6 +59,7 @@ begin
     Ini := TIniFile.Create(ViewerIniFileName);
     try
       PDFHistoryEnabled := Ini.ReadBool('PDFTimeMachine', 'Enabled', True);
+      PDFHistoryIncludeProtected := Ini.ReadBool('PDFTimeMachine', 'IncludeProtected', False);
       HistoryDays := Ini.ReadInteger('PDFTimeMachine', 'Days', 30);
       if not (HistoryDays in [7, 30, 90]) then HistoryDays := 30;
     finally
@@ -65,6 +67,7 @@ begin
     end;
   except
     PDFHistoryEnabled := False;
+    PDFHistoryIncludeProtected := False;
   end;
 end;
 
@@ -106,7 +109,8 @@ end;
 // Aufruf aus der PDF-Ansicht: weder Dateioperationen noch PDFium-Zugriffe.
 procedure RememberPDFHistory(const Entry: TPDFHistoryEntry);
 begin
-  if not PDFHistoryEnabled then Exit;
+  if not PDFHistoryEnabled or
+     (Entry.Encrypted and not PDFHistoryIncludeProtected) then Exit;
   if HistoryLoaded then InsertVisit(Entries, Entry)
   else
   begin
@@ -143,6 +147,7 @@ begin
         E.TwoPage := Ini.ReadBool(Section, 'TwoPage', False);
         E.Continuous := Ini.ReadBool(Section, 'Continuous', True);
         E.Pinned := Ini.ReadBool(Section, 'Pinned', False);
+        E.Encrypted := Ini.ReadBool(Section, 'Encrypted', False);
         Stamp := StrToInt64Def(Ini.ReadString(Section, 'Visited', '0'), 0);
         if (E.FileName = '') or not SameText(ExtractFileExt(E.FileName), '.pdf') or
            (E.Page < 0) or (E.Page > 100000000) or (E.Zoom < 800) or (E.Zoom > 640000) or
@@ -198,6 +203,7 @@ begin
         Ini.WriteBool(Section, 'TwoPage', E.TwoPage);
         Ini.WriteBool(Section, 'Continuous', E.Continuous);
         Ini.WriteBool(Section, 'Pinned', E.Pinned);
+        Ini.WriteBool(Section, 'Encrypted', E.Encrypted);
         Ini.WriteString(Section, 'Visited', IntToStr(DateTimeToUnix(E.Visited, False)));
       end;
       Ini.UpdateFile;
@@ -220,9 +226,9 @@ type
     FContent: TPanel;
     FContentsPanel: TPanel;
     FContentsTitle: TLabel;
-    FContentsLinks: array[0..10] of TLabel;
-    FChapterCards, FCards: array[0..10] of TPanel;
-    FHeads, FBodies: array[0..10] of TLabel;
+    FContentsLinks: array[0..11] of TLabel;
+    FChapterCards, FCards: array[0..11] of TPanel;
+    FHeads, FBodies: array[0..11] of TLabel;
     FCount, FDpi: Integer;
     FLayoutBusy: Boolean;
     FSearchEdit: TEdit;
@@ -251,7 +257,7 @@ type
     FSearch: TEdit;
     FFilter, FRetention: TComboBox;
     FFilterLabel, FRetentionLabel: TLabel;
-    FPrivate: TCheckBox;
+    FPrivate, FIncludeProtected: TCheckBox;
     FList: TListView;
     FPreview: TImage;
     FPath, FStatus: TLabel;
@@ -266,6 +272,7 @@ type
     procedure DeleteClick(Sender: TObject);
     procedure ClearClick(Sender: TObject);
     procedure PrivateClick(Sender: TObject);
+    procedure IncludeProtectedClick(Sender: TObject);
     procedure RetentionChanged(Sender: TObject);
     procedure PreviewClick(Sender: TObject);
     procedure SaveChanges;
@@ -405,7 +412,17 @@ begin
   end;
   FRetention.OnChange := RetentionChanged;
 
-  Y := M + S(64);
+  FIncludeProtected := TCheckBox.Create(Self);
+  FIncludeProtected.Parent := Self;
+  FIncludeProtected.Caption := Tr('Geschützte PDFs im Verlauf erfassen');
+  FIncludeProtected.SetBounds(M, M + S(64), W-2*M, S(22));
+  FIncludeProtected.Anchors := [akLeft, akTop, akRight];
+  FIncludeProtected.Checked := PDFHistoryIncludeProtected;
+  FIncludeProtected.Hint := Tr('Speichert Lesepositionen und Dateipfade, aber keine Kennwörter oder Seitenvorschauen.');
+  FIncludeProtected.ShowHint := True;
+  FIncludeProtected.OnClick := IncludeProtectedClick;
+
+  Y := M + S(96);
   FList := TListView.Create(Self);
   FList.Parent := Self;
   FList.SetBounds(M, Y, W-Side-3*M, H-Y- S(104));
@@ -1114,9 +1131,14 @@ begin
     AddSection('Retention and privacy',
       'Choose 7, 30 or 90 days under Retention. Older unpinned entries are removed automatically.' + sLineBreak + sLineBreak +
       'Private reading mode pauses new Time Machine entries. Existing positions remain subject to the normal retention rules. The separate recent-file list is not affected. History is stored locally.');
+    AddSection('Protected PDFs and limitations',
+      'By default, encrypted PDFs are excluded, including PDFs with an opening password or permissions restrictions. To record their reading positions, enable Include protected PDFs in history and confirm the privacy notice.' + sLineBreak + sLineBreak +
+      'Only the file name and path, time, page, reading position, zoom, layout and history flags are stored locally in plain text. No passwords or PDF content are stored in the Time Machine. Protected entries are marked; page previews are unavailable for them. If a document requires a password to open, enter it again when the document is reopened. Existing PDF permissions remain in effect.' + sLineBreak + sLineBreak +
+      'Turning off the option stops new protected entries; existing entries remain until deleted or expired under the usual retention rules. Private reading mode pauses all new entries.' + sLineBreak + sLineBreak +
+      'This is not a PDF backup or a complete session restore. The original file must remain accessible and the saved page must still exist. Fit modes adapt to the current window. Sidebar state and split views of two different documents are not restored. Temporary previews, images and documents with unsaved edits are excluded.');
     AddSection('No entries or missing document?',
       'Check that private reading mode is off. Close both dialogs and read a PDF for a moment; reopen the Time Machine. If necessary, clear the search and select All entries.' + sLineBreak + sLineBreak +
-      'Protected PDFs, temporary previews and unsaved edits are not recorded. The Time Machine remembers reading positions, not previous versions or copies of PDF files.');
+      'If a PDF is protected, check the option Include protected PDFs in history. If the file has been moved, renamed or deleted, its old path may no longer be valid.');
     AddSection('Help and Close',
       'Enter a keyword in the search field at the top. Matches are highlighted in yellow. Find next, Enter in the search field or F3 moves to the next match; Shift+F3 goes back.' + sLineBreak + sLineBreak +
       'Help or F1 opens this overview. Close or Esc closes Help and returns to the Time Machine. Close or Esc in the Time Machine returns to the viewer.');
@@ -1153,9 +1175,14 @@ begin
     AddSection('Aufbewahrung und Privatsphäre',
       'Wählen Sie unter Aufbewahrung 7, 30 oder 90 Tage. Ältere, nicht angeheftete Einträge werden automatisch entfernt.' + sLineBreak + sLineBreak +
       'Der private Lesemodus pausiert die Erfassung neuer Einträge. Vorhandene Einträge unterliegen weiterhin der Aufbewahrungsfrist. Die separate Liste zuletzt geöffneter Dateien bleibt unberührt. Der Verlauf wird lokal gespeichert.');
+    AddSection('Geschützte PDFs und Einschränkungen',
+      'Standardmäßig werden verschlüsselte PDFs nicht erfasst. Das gilt auch für PDFs mit einem Kennwort zum Öffnen oder mit Berechtigungseinschränkungen. Aktivieren Sie Geschützte PDFs im Verlauf erfassen und bestätigen Sie den Datenschutzhinweis, wenn auch solche Lesepositionen gespeichert werden sollen.' + sLineBreak + sLineBreak +
+      'Gespeichert werden nur Dateiname und Dateipfad, Zeitpunkt, Seite, Leseposition, Zoom, Ansicht und Verlaufskennzeichen, lokal und unverschlüsselt. Die Zeitmaschine speichert keine Kennwörter oder PDF-Inhalte. Geschützte Einträge sind gekennzeichnet; für sie gibt es keine Seitenvorschau. Beim erneuten Öffnen ist gegebenenfalls das Kennwort erneut einzugeben. Die PDF-Berechtigungen gelten unverändert.' + sLineBreak + sLineBreak +
+      'Wenn Sie die Option ausschalten, werden keine neuen geschützten Einträge erfasst. Vorhandene Einträge bleiben bis zum Löschen oder dem normalen Ablauf der Aufbewahrungsfrist erhalten. Der private Lesemodus pausiert alle neuen Einträge.' + sLineBreak + sLineBreak +
+      'Die Zeitmaschine ist keine PDF-Sicherung und stellt keine vollständige Arbeitssitzung wieder her. Die ursprüngliche Datei muss erreichbar sein und die gespeicherte Seite noch existieren. Anpassungsmodi richten sich nach dem aktuellen Fenster. Die Seitenleiste und eine geteilte Ansicht mit zwei verschiedenen Dokumenten werden nicht wiederhergestellt. Temporäre Vorschauen, Bilder und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.');
     AddSection('Noch keine Einträge oder Datei nicht erreichbar?',
       'Prüfen Sie, ob der private Lesemodus ausgeschaltet ist. Schließen Sie beide Dialoge, lesen Sie kurz in einer PDF und öffnen Sie die Zeitmaschine wieder. Leeren Sie bei Bedarf das Suchfeld und wählen Sie Alle Einträge.' + sLineBreak + sLineBreak +
-      'Geschützte PDFs, temporäre Vorschauen und ungespeicherte Änderungen werden nicht erfasst. Die Zeitmaschine merkt sich Lesepositionen, keine früheren Dateiversionen oder PDF-Kopien.');
+      'Prüfen Sie bei einer geschützten PDF die Option Geschützte PDFs im Verlauf erfassen. Wurde eine Datei verschoben, umbenannt oder gelöscht, ist ihr alter Pfad möglicherweise nicht mehr gültig.');
     AddSection('Hilfe und Schließen',
       'Geben Sie oben einen Suchbegriff ein. Treffer werden gelb markiert. Weitersuchen, Enter im Suchfeld oder F3 springt zum nächsten Treffer, Umschalt+F3 zum vorherigen.' + sLineBreak + sLineBreak +
       'Hilfe oder F1 öffnet diese Übersicht. Schließen oder Esc beendet die Hilfe und führt zurück zur Zeitmaschine. Schließen oder Esc in der Zeitmaschine bringt Sie zurück zum Viewer.');
@@ -1216,7 +1243,10 @@ begin
       Item := FList.Items.Add;
       Item.Data := Pointer(NativeInt(I + 1));
       Item.Caption := DateTimeToStr(E.Visited);
-      Item.SubItems.Add(ExtractFileName(E.FileName));
+      if E.Encrypted then
+        Item.SubItems.Add('[' + Tr('Geschützt') + '] ' + ExtractFileName(E.FileName))
+      else
+        Item.SubItems.Add(ExtractFileName(E.FileName));
       Item.SubItems.Add(IntToStr(E.Page + 1));
       Item.SubItems.Add(IntToStr(Round(E.Zoom / 100)) + '%');
       if E.Pinned then Item.SubItems.Add(Tr('Ja')) else Item.SubItems.Add('');
@@ -1261,6 +1291,12 @@ begin
   if I < 0 then Exit;
   FPath.Caption := Entries[I].FileName;
   FPath.Hint := FPath.Caption;
+  if Entries[I].Encrypted then
+  begin
+    FPreviewButton.Enabled := False;
+    FPath.Hint := FPath.Hint + sLineBreak +
+      Tr('Für geschützte PDFs ist keine Vorschau verfügbar.');
+  end;
   if Entries[I].Pinned then FPin.Caption := Tr('Lösen');
 end;
 
@@ -1350,6 +1386,36 @@ begin
   UpdateHistoryStatus;
 end;
 
+procedure TPDFTimeMachineForm.IncludeProtectedClick(Sender: TObject);
+var
+  Ini: TIniFile;
+  NewValue: Boolean;
+begin
+  NewValue := FIncludeProtected.Checked;
+  if NewValue = PDFHistoryIncludeProtected then Exit;
+  try
+    if NewValue and
+       (PDFModernMessageDlg(Tr('Auch geschützte PDFs erfassen? Dateinamen, Dateipfade und Lesepositionen werden unverschlüsselt im lokalen Verlauf gespeichert. Kennwörter werden nicht gespeichert.'),
+          mtConfirmation, [mbYes, mbCancel], 0, False, False, True) <> mrYes) then Exit;
+    try
+      Ini := TIniFile.Create(ViewerIniFileName);
+      try
+        Ini.WriteBool('PDFTimeMachine', 'IncludeProtected', NewValue);
+      finally
+        Ini.Free;
+      end;
+      PDFHistoryIncludeProtected := NewValue;
+      Inc(PDFHistoryGeneration);
+    except
+      PDFModernMessageDlg(Tr('Die Einstellung konnte nicht gespeichert werden.'), mtWarning, [mbOK], 0);
+    end;
+  finally
+    FIncludeProtected.OnClick := nil;
+    FIncludeProtected.Checked := PDFHistoryIncludeProtected;
+    FIncludeProtected.OnClick := IncludeProtectedClick;
+  end;
+end;
+
 procedure TPDFTimeMachineForm.RetentionChanged(Sender: TObject);
 const
   Days: array[0..2] of Integer = (7, 30, 90);
@@ -1400,6 +1466,11 @@ begin
   I := SelectedIndex;
   if I < 0 then Exit;
   E := Entries[I];
+  if E.Encrypted then
+  begin
+    PDFModernMessageDlg(Tr('Für geschützte PDFs ist keine Vorschau verfügbar.'), mtInformation, [mbOK], 0);
+    Exit;
+  end;
   Doc := nil;
   Bmp := nil;
   Screen.Cursor := crHourGlass;
