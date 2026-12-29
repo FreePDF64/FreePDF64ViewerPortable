@@ -1,25 +1,18 @@
 <div align="center">
 
-<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="140">
+<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="96">
 
 # FreePDF64-Viewer Portable
 
-**More than a PDF viewer.** View, organize, compare and edit your PDFs.<br>
+**View, organize, compare and edit your PDFs.**<br>
+Open Source · Portable · Offline · No Ads · No AI · No Subscriptions
 
-**PDF Time Machine · Workspaces · Personal Bookmarks**<br>
-**Favorites Ribbon · PDF Inspector · Side-by-Side View · PDF Editing**<br>
-**PDF Compression · PDF Encryption**
+**New / Neu:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine)<br>
+*Never lose your place in a PDF again.*
 
-**Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
-
-[**Download – Version 4.0.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
-
-**Your opinion matters! · Deine Meinung zählt!**<br>
-[**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
-
-[English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
-
-**New in 4.0.0 / Neu in 4.0.0:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine) · [Changelog (EN/DE)](CHANGELOG_4.0.0.md)
+[**Download 4.0.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · Windows 10 / 11 (64-bit)<br>
+[English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)<br>
+[👍 👎 Vote on GitHub / Jetzt abstimmen](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
 
 </div>
 
@@ -66,7 +59,8 @@ Version 4.0.0 introduces the PDF Time Machine, an automatic, document-wide readi
 - Delete individual entries or clear the entire history after confirmation.
 - Pause new history entries in **Private reading mode**. Existing entries remain subject to normal retention rules; the separate recent-file list is unaffected.
 - Use the dedicated bilingual feature overview via **Help** or **F1**. It includes a numbered table of contents, search and a practical example.
-- The history stays local in the portable settings folder. Encrypted PDFs, temporary previews and documents with unsaved edits are excluded.
+- The history stays local in the portable settings folder. Encrypted PDFs are excluded by default; optionally enable **Include protected PDFs in history**. Temporary previews, images and documents with unsaved edits are excluded.
+- Protected entries have no preview. File paths and reading positions are stored locally in plain text; no passwords or PDF content are stored by the Time Machine. Reopening may require the password again. Disabling the option stops new protected entries; existing entries remain subject to normal retention rules.
 
 The Time Machine stores reading positions and display settings, not copies or earlier versions of PDFs. The original file must remain accessible. It does not modify the PDF or restore the sidebar or a split view containing two different documents.
 
@@ -202,7 +196,7 @@ Return to important passages without modifying the original PDF.
 - **Clearer start page:** Three buttons, with Open PDFs and images as the default action; tab search remains available via Ctrl+Shift+A.
 - **Dedicated help:** Bilingual numbered chapter overview, search, practical example and remembered dialog size and column widths.
 
-[Full release notes (English and German)](CHANGELOG_4.0.0.md)
+[Full release notes (English and German)](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases/tag/4.0.0)
 
 <details>
 <summary>Earlier release highlights</summary>
@@ -321,7 +315,8 @@ Version 4.0.0 führt die PDF-Zeitmaschine ein: einen automatischen, dokumentübe
 - Lösche einzelne Einträge oder den gesamten Verlauf nach einer Sicherheitsabfrage.
 - Pausiere neue Einträge im **privaten Lesemodus**. Vorhandene Einträge unterliegen weiterhin der normalen Aufbewahrungsfrist; die separate Liste zuletzt geöffneter Dateien bleibt unberührt.
 - Nutze die eigene zweisprachige Funktionsübersicht über **Hilfe** oder **F1** mit nummeriertem Inhaltsverzeichnis, Suche und einem Praxisbeispiel.
-- Der Verlauf bleibt lokal im portablen Einstellungsordner. Verschlüsselte PDFs, temporäre Vorschauen und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.
+- Der Verlauf bleibt lokal im portablen Einstellungsordner. Verschlüsselte PDFs werden standardmäßig nicht erfasst; optional lässt sich **Geschützte PDFs im Verlauf erfassen** aktivieren. Temporäre Vorschauen, Bilder und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.
+- Geschützte Einträge haben keine Vorschau. Dateipfade und Lesepositionen werden lokal unverschlüsselt gespeichert; die Zeitmaschine speichert keine Kennwörter oder PDF-Inhalte. Beim erneuten Öffnen kann das Kennwort erneut erforderlich sein. Die Deaktivierung stoppt neue geschützte Einträge; vorhandene unterliegen weiterhin der normalen Aufbewahrungsfrist.
 
 Die Zeitmaschine speichert Lesepositionen und Darstellungsparameter, keine PDF-Kopien oder früheren Dateiversionen. Die ursprüngliche Datei muss weiterhin erreichbar sein. Sie verändert die PDF nicht und stellt weder die Miniaturseitenleiste noch die geteilte Ansicht mit zwei unterschiedlichen Dokumenten wieder her.
 
@@ -457,7 +452,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 - **Übersichtlichere Startseite:** Drei Schaltflächen; „PDFs und Bilder öffnen...“ ist die Standardaktion. Die Registerkartensuche bleibt über Strg+Umschalt+A verfügbar.
 - **Eigene Hilfe:** Zweisprachige nummerierte Kapitelübersicht, Suche, Praxisbeispiel und gespeicherte Dialoggröße und Spaltenbreiten.
 
-[Vollständige Versionshinweise (Deutsch und Englisch)](CHANGELOG_4.0.0.md)
+[Vollständige Versionshinweise (Deutsch und Englisch)](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases/tag/4.0.0)
 
 <details>
 <summary>Highlights früherer Versionen</summary>
