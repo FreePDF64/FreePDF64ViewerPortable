@@ -19,7 +19,7 @@
 
 [English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
 
-**New in 4.0.0 / Neu in 4.0.0:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine) · [Changelog (EN/DE)](CHANGELOG_4.0.0.md)
+**New in 4.0.0 / Neu in 4.0.0:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine)
 
 </div>
 
