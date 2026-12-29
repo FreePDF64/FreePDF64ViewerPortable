@@ -1,25 +1,18 @@
 <div align="center">
 
-<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="140">
+<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="96">
 
 # FreePDF64-Viewer Portable
 
-**More than a PDF viewer.** View, organize, compare and edit your PDFs.<br>
+**View, organize, compare and edit your PDFs.**<br>
+Open Source · Portable · Offline · No Ads · No AI · No Subscriptions
 
-**PDF Time Machine · Workspaces · Personal Bookmarks**<br>
-**Favorites Ribbon · PDF Inspector · Side-by-Side View · PDF Editing**<br>
-**PDF Compression · PDF Encryption**
+**New / Neu:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine)<br>
+*Never lose your place in a PDF again.*
 
-**Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
-
-[**Download – Version 4.0.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
-
-**Your opinion matters! · Deine Meinung zählt!**<br>
-[**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
-
-[English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
-
-**New in 4.0.0 / Neu in 4.0.0:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine)
+[**Download 4.0.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · Windows 10 / 11 (64-bit)<br>
+[English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)<br>
+[👍 👎 Vote on GitHub / Jetzt abstimmen](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
 
 </div>
 
