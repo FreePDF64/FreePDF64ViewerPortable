@@ -3,7 +3,7 @@
 interface
 
 uses
-  uPDFPortablePaths,
+  uPDFPortablePaths, uPDFTimeMachine,
   uPDFLanguage,
   Winapi.Windows, Winapi.Messages, Winapi.MMSystem, Winapi.CommDlg, Winapi.ShellAPI, Winapi.UxTheme, System.SysUtils, System.Classes, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.Buttons, Vcl.Graphics, Vcl.Forms, Vcl.Dialogs, uPDFModernDialogs,
@@ -280,6 +280,10 @@ type
     FLastPageRenderFinished: UInt64;
     FScrollRenderPending: Boolean;
     FLastScrollTick: UInt64;
+    FHistoryCheckTick, FHistoryCandidateTick: UInt64;
+    FHistoryGeneration: Cardinal;
+    FHistoryEntry: TPDFHistoryEntry;
+    FHistoryRecorded: Boolean;
     FResizePending: Boolean;
     FLayoutViewportWidth: Integer;
     FLayoutViewportHeight: Integer;
@@ -638,6 +642,7 @@ type
     procedure TwoPageClick(Sender: TObject);
     procedure FlowModeChange(Sender: TObject);
     procedure FlowToggleClick(Sender: TObject);
+    procedure ObserveHistoryPosition;
     procedure UpdateVisiblePage;
     function PageImage(AIndex: Integer): TPDFiumImage;
     procedure LayoutAllPages(APreservePage: Boolean = False;
@@ -846,6 +851,7 @@ type
     property WorkspaceFitMode: Boolean read FFitMode;
     property WorkspaceMeasureUnit: Integer read FMeasureUnit;
     procedure RestoreWorkspaceView(AZoom: Double; AFit: Boolean; AX, AY: Integer);
+    procedure RestoreHistoryPosition(const Entry: TPDFHistoryEntry);
     function WorkspaceScrollX: Integer;
     function WorkspaceScrollY: Integer;
     procedure ApplySplitSync(AZoom: Double; ASetZoom: Boolean; AX, AY: Integer; ASetScroll: Boolean);
@@ -4841,6 +4847,9 @@ end;
 
 procedure TFreePDF64PDFiumView.FinishPreparedOpen;
 begin
+  FHistoryEntry := Default(TPDFHistoryEntry);
+  FHistoryCandidateTick := 0;
+  FHistoryRecorded := False;
   FPageBackCount := 0;
   FLayoutNextBatch := 0;
   for var I := 0 to FPages.Count - 1 do
@@ -13632,6 +13641,122 @@ begin
       FZoomStatus.Caption := Format('%d%%', [Round(FZoom * 7200 / CurrentPPI)]);
 end;
 
+procedure TFreePDF64PDFiumView.ObserveHistoryPosition;
+var
+  T: UInt64;
+  E: TPDFHistoryEntry;
+  Img: TPDFiumImage;
+  FocusWnd: HWND;
+begin
+  T := GetTickCount64;
+  if T - FHistoryCheckTick < 250 then Exit;
+  FHistoryCheckTick := T;
+  if FHistoryGeneration <> PDFHistoryGeneration then
+  begin
+    FHistoryGeneration := PDFHistoryGeneration;
+    FHistoryCandidateTick := 0;
+    FHistoryRecorded := True;
+  end;
+  if (GetForegroundWindow <> GetAncestor(FScroll.Handle, GA_ROOT)) or
+     FResizePending or FZoomRenderPending or FScrollRenderPending or
+     FDraggingPage or FKeyboardScroll or FArrowScroll or
+     (Assigned(FWheelTimer) and FWheelTimer.Enabled) or
+     (FScroll.VertScrollBar.Position <> FLastScrollPosition) or
+     (FScroll.HorzScrollBar.Position <> FLastHorzScrollPosition) or
+     not GetFirstPageReady or FCore.Modified or FEditVisible then
+  begin
+    FHistoryCandidateTick := 0;
+    Exit;
+  end;
+  if GThumbnailSplitMode then
+  begin
+    FocusWnd := GetFocus;
+    if (FocusWnd <> Handle) and not IsChild(Handle, FocusWnd) then
+    begin
+      FHistoryCandidateTick := 0;
+      Exit;
+    end;
+  end;
+  Img := PageImage(FPage);
+  if (Img = nil) or not Img.Visible or (Img.Width <= 0) or (Img.Height <= 0) or
+     (Img.Left >= FScroll.ClientWidth) or (Img.Top >= FScroll.ClientHeight) or
+     (Img.Left + Img.Width <= 0) or (Img.Top + Img.Height <= 0) then Exit;
+
+  E := Default(TPDFHistoryEntry);
+  E.FileName := FCore.FileName;
+  E.Page := FPage;
+  E.Zoom := Round(FZoom * 720000.0 / Max(1, CurrentPPI));
+  E.X := EnsureRange(Round(-Img.Left / Img.Width * 1000000.0), -2000000, 2000000);
+  E.Y := EnsureRange(Round(-Img.Top / Img.Height * 1000000.0), -2000000, 2000000);
+  E.ViewMode := FViewMode;
+  E.TwoPage := FTwoPage;
+  E.Continuous := FContinuous;
+
+  if not SameText(E.FileName, FHistoryEntry.FileName) or
+     (E.Page <> FHistoryEntry.Page) or (E.Zoom <> FHistoryEntry.Zoom) or
+     (E.X <> FHistoryEntry.X) or (E.Y <> FHistoryEntry.Y) or
+     (E.ViewMode <> FHistoryEntry.ViewMode) or (E.TwoPage <> FHistoryEntry.TwoPage) or
+     (E.Continuous <> FHistoryEntry.Continuous) then
+  begin
+    FHistoryEntry := E;
+    FHistoryCandidateTick := T;
+    FHistoryRecorded := False;
+    Exit;
+  end;
+  if FHistoryRecorded then Exit;
+  if FHistoryCandidateTick = 0 then FHistoryCandidateTick := T;
+  // Durchblaettern ist kein Leseverlauf. Erst nach einer kurzen Ruhezeit
+  // die bereits bekannte Position im Speicher ablegen.
+  if T - FHistoryCandidateTick < 1000 then Exit;
+  FHistoryRecorded := True;
+  if (E.FileName = '') or not SameText(ExtractFileExt(E.FileName), '.pdf') or
+     (Pos('freepdf64_attachment_', LowerCase(ExtractFileName(E.FileName))) = 1) or
+     (Pos('freepdf64-zip-', LowerCase(ExtractFileName(ExtractFileDir(E.FileName)))) = 1) or
+     (FCore.SecurityRevision >= 0) then Exit;
+  E.Visited := Now;
+  RememberPDFHistory(E);
+end;
+
+procedure TFreePDF64PDFiumView.RestoreHistoryPosition(const Entry: TPDFHistoryEntry);
+var
+  Img: TPDFiumImage;
+  XPos, YPos: Integer;
+begin
+  if (FCore = nil) or (Entry.Page < 0) or (Entry.Page >= FCore.PageCount) then Exit;
+  StopWheelScroll;
+  FPage := Entry.Page;
+  RestoreWorkspaceLayout(Entry.ViewMode, Entry.TwoPage, Entry.Continuous,
+    WorkspaceSidebarVisible);
+  // Benutzerdefinierter Zoom ist unabhaengig von der Monitor-DPI gespeichert.
+  if Entry.ViewMode = 3 then
+  begin
+    FFitMode := False;
+    FViewMode := 3;
+    FViewSelect.ItemIndex := 3;
+    FZoom := EnsureRange(Entry.Zoom, 800, PDFMaxZoomPercent * 100) *
+      CurrentPPI / 720000.0;
+    FPage := Entry.Page;
+    if FContinuous then FLayoutPageLimit := Min(FCore.PageCount,
+      Max(FLayoutPageLimit, Entry.Page + 1 + Ord(FTwoPage)));
+    PaintPage(True, True);
+  end;
+  FPage := Entry.Page;
+  ShowPage(Entry.Page);
+  Img := PageImage(Entry.Page);
+  if (Img = nil) or not Img.Visible then Exit;
+  XPos := FScroll.HorzScrollBar.Position + Img.Left +
+    Round(Entry.X / 1000000.0 * Img.Width);
+  YPos := FScroll.VertScrollBar.Position + Img.Top +
+    Round(Entry.Y / 1000000.0 * Img.Height);
+  FScroll.HorzScrollBar.Position := Max(0, XPos);
+  FScroll.VertScrollBar.Position := Max(0, YPos);
+  FLastScrollPosition := FScroll.VertScrollBar.Position;
+  FLastHorzScrollPosition := FScroll.HorzScrollBar.Position;
+  FLastScrollTick := GetTickCount64;
+  FScrollRenderPending := True;
+  FRenderPending := True;
+end;
+
 procedure TFreePDF64PDFiumView.RenderTimerTick(Sender: TObject);
 var
   PositionNow, CenterX, TargetX, MaxX, PreviousLayoutLimit: Integer;
@@ -13665,10 +13790,13 @@ begin
      IsIconic(GetAncestor(FScroll.Handle, GA_ROOT)) then
   begin
     if FCore.ProgressivePending then FRenderPending := True;
+    FHistoryCandidateTick := 0;
+    FHistoryRecorded := False;
     // Auch ein inaktiver nativer Seitencache gehoert nicht in verdeckte Tabs.
     FCore.CancelProgressiveRender;
     Exit;
   end;
+  if PDFHistoryEnabled then ObserveHistoryPosition;
   if FEditVisible or FCore.Modified or (FDocumentFormType <> 0) then
     FCore.CancelProgressiveRender
   else

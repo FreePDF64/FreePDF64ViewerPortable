@@ -2,7 +2,7 @@
 unit uPDFBrowserForm;
 interface
 uses
-  uPDFPortablePaths,
+  uPDFPortablePaths, uPDFTimeMachine,
   uPDFLanguage,
   Winapi.Windows, Winapi.Messages, Winapi.ShellAPI, System.SysUtils, System.Classes, System.SyncObjs,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.ExtCtrls, Vcl.Dialogs, uPDFModernDialogs,
@@ -105,6 +105,8 @@ type
     FWorkspaceFit: Boolean;
     FWorkspaceX, FWorkspaceY: Integer;
     FWorkspaceRestorePending: Boolean;
+    FHistoryRestorePending: Boolean;
+    FHistoryPosition: TPDFHistoryEntry;
     FWorkspaceLayoutPending: Boolean;
     FWorkspaceSidebarWidth96: Integer;
     FWorkspaceViewMode: Integer;
@@ -216,6 +218,7 @@ type
     function WorkspaceScrollX: Integer;
     function WorkspaceScrollY: Integer;
     procedure SetWorkspaceView(AZoom: Double; AFit: Boolean; AX, AY: Integer);
+    procedure SetHistoryPosition(const Entry: TPDFHistoryEntry);
     function WorkspaceImageZoom: Double;
     function WorkspaceImageFitMode: Integer;
     procedure SetWorkspaceImageView(AZoom: Double; AFitMode: Integer);
@@ -613,7 +616,7 @@ begin
       Job.Free;
       Exit;
     end;
-    if FWorkspaceLayoutPending or FWorkspaceRestorePending then
+    if FWorkspaceLayoutPending or FWorkspaceRestorePending or FHistoryRestorePending then
     begin
       FPDFiumView.InitialZoomChoice := 0;
       FPDFiumView.InitialLayoutChoice := -1;
@@ -859,6 +862,18 @@ begin
   Result := 0;
   if FWorkspaceRestorePending then Result := FWorkspaceY
   else if (FPDFiumView <> nil) and FNavigationSucceeded then Result := FPDFiumView.WorkspaceScrollY;
+end;
+
+procedure TPDFBrowserForm.SetHistoryPosition(const Entry: TPDFHistoryEntry);
+begin
+  FHistoryPosition := Entry;
+  FHistoryRestorePending := True;
+  if not FNavigationSucceeded then FStartPage := Entry.Page + 1
+  else if not FPendingFirstDisplay and (FPDFiumView <> nil) then
+  begin
+    FHistoryRestorePending := False;
+    FPDFiumView.RestoreHistoryPosition(Entry);
+  end;
 end;
 
 procedure TPDFBrowserForm.SetWorkspaceView(AZoom: Double; AFit: Boolean; AX, AY: Integer);
@@ -1611,7 +1626,10 @@ begin
 end;
 
 procedure TPDFBrowserForm.RefreshActiveTabPDF;
+var
+  HistoryPageMissing: Boolean;
 begin
+  HistoryPageMissing := False;
   if FClosing or IsBasicImage or (FPDFiumView = nil) then Exit;
   if FPDFLoadInProgress then
   begin
@@ -1649,11 +1667,22 @@ begin
         FWorkspaceRestorePending := False;
       end;
 
+      if FHistoryRestorePending then
+      begin
+        FHistoryRestorePending := False;
+        if FHistoryPosition.Page < FPDFiumView.GlobalPageCount then
+          FPDFiumView.RestoreHistoryPosition(FHistoryPosition)
+        else
+          HistoryPageMissing := True;
+      end;
       FPendingFirstDisplay := False;
       FPDFiumView.RenderFirstDisplayNow;
     end;
     TimerPDF.Enabled := FPendingFirstDisplay or
       (not FPDFiumView.FirstPageReady);
+    if HistoryPageMissing then
+      PDFModernMessageDlg(Tr('Die gespeicherte Seite ist nicht mehr vorhanden.'),
+        mtInformation, [mbOK], 0);
     Exit;
   end;
   if not Visible or (ClientWidth < 50) or (ClientHeight < 50) then Exit;

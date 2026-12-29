@@ -3,7 +3,7 @@
 interface
 
 uses
-  uPDFPortablePaths,
+  uPDFPortablePaths, uPDFTimeMachine,
   uPDFLanguage,
   System.SysUtils, System.RegularExpressions, System.Classes, System.Types, System.Net.HttpClient, System.JSON, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ShellAPI, Winapi.ShlObj, Winapi.Dwmapi,
   Vcl.Forms, Vcl.AppEvnts, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Buttons,
@@ -160,7 +160,7 @@ type
     FWelcomeHint: TLabel;
     FWelcomeOpenButton: TButton;
     FWelcomeWorkspaceButton: TButton;
-    FWelcomeTabSearchButton: TButton;
+    FWelcomeTimeMachineButton: TButton;
     FRecentPDFs: TStringList;
     FRecentListDirty: Boolean;
     FStartupDocumentPending: Boolean;
@@ -325,6 +325,7 @@ type
     FInitialWindowMaximized: Boolean;
     FRightPDFOverlay: TPanel;
     FSessionPrompted: Boolean;
+    FReleaseNotesReady, FReleaseNotesHandled, FReleaseNotesHidden: Boolean;
     FSessionRestoreMode: Integer;
     FDefaultZoom, FLastPDFZoom, FDefaultLayout: Integer;
     FSessionMenu: TMenuItem;
@@ -416,6 +417,10 @@ type
     procedure SaveClosedPDFs;
     procedure UpdateClosedPDFHistory(const AFileName: string; AAdd: Boolean);
     procedure WMRestoreSession(var Msg: TMessage); message WM_APP + 211;
+    procedure QueueReleaseNotes;
+    procedure WMStartupReleaseNotes(var Msg: TMessage); message WM_APP + 212;
+    procedure ShowStartupReleaseNotes;
+    procedure SetReleaseNotesHidden(AHidden: Boolean);
     procedure WriteWorkspace(const APath, AName: string; ASession: Boolean);
     procedure LoadWorkspace;
     procedure SaveWorkspace;
@@ -439,6 +444,7 @@ type
     procedure OpenMainProgramClick(Sender: TObject);
     procedure UpdateTabCount;
     procedure PaintTabCountBadge(Sender: TObject);
+    procedure TimeMachineClick(Sender: TObject);
     procedure GlobalSearchClick(Sender: TObject);
     procedure MergePDFClick(Sender: TObject);
     procedure LocalSearchMenuClick(Sender: TObject);
@@ -2033,12 +2039,17 @@ begin
   // Der Dateistart hat sein Ribbon-Layout bereits im Konstruktor erhalten.
   // Keine erneute Synchronisierung und kein Einklappen vor dem ersten Tab.
   if not FStartupDocumentPending and not FRestoringFromTray then
+  begin
     UpdateWelcomeView;
+    if FWelcomePanel.Visible and FWelcomeOpenButton.CanFocus then
+      ActiveControl := FWelcomeOpenButton;
+  end;
   if not FSessionPrompted then
   begin
     FSessionPrompted := True;
     PostMessage(Handle, WM_APP + 211, 0, 0);
   end;
+  QueueReleaseNotes;
   // Fensterzustand wurde bereits im Konstruktor vor dem ersten Anzeigen
   // aus der INI geladen. Keine erneute Normal-/Maximiert-Umschaltung.
 end;
@@ -2121,9 +2132,34 @@ begin
     end;
   end;
   finally
+    FReleaseNotesReady := True;
     if FStartupMinimizePending then
-      PostMessage(Handle, WM_APP + 198, 0, 0);
+      PostMessage(Handle, WM_APP + 198, 0, 0)
+    else
+      QueueReleaseNotes;
   end;
+end;
+
+procedure TPDFTabsForm.QueueReleaseNotes;
+begin
+  if FReleaseNotesReady and not FReleaseNotesHandled and
+     not FStartupDocumentPending and not FStartupMinimizePending and
+     HandleAllocated and not (csDestroying in ComponentState) then
+    PostMessage(Handle, WM_APP + 212, 0, 0);
+end;
+
+procedure TPDFTabsForm.WMStartupReleaseNotes(var Msg: TMessage);
+begin
+  if not FReleaseNotesReady or FReleaseNotesHandled or
+     FStartupDocumentPending or FStartupMinimizePending or
+     not Visible or not Enabled or IsIconic(Handle) or FTrayVisible or
+     (GetForegroundWindow <> Handle) then Exit;
+
+  // Nur einmal je Programmstart, auch nach erneutem Aktivieren des Fensters.
+  FReleaseNotesHandled := True;
+  if not SameText(ViewerVersionString, StartupReleaseNotesVersion + '.0') then Exit;
+  if FReleaseNotesHidden then Exit;
+  ShowStartupReleaseNotes;
 end;
 
 procedure TPDFTabsForm.ApplyShownWindowSettings(var Msg: TMessage);
@@ -4206,7 +4242,7 @@ begin
         'Redaction: visual and permanent redaction.' + sLineBreak + sLineBreak +
         'Measure: measurements.' + sLineBreak + sLineBreak +
         'Options: themes, language, default zoom and startup settings.' + sLineBreak + sLineBreak +
-        'Help: updates and feature overview (F1).');
+        'Help: updates, feature overview (F1) and Show startup notice (release notes at the next start).');
       AddSection('3. Open and organize documents', '');
       AddSection('Open PDF files',
         'Use File → Open PDF…, Ctrl+O, or drag and drop. Each PDF opens in its own tab.');
@@ -4218,10 +4254,14 @@ begin
         'A thumbnail of the first page appears beside the file name and path. Click an entry or thumbnail to open the PDF. Right-click an entry to remove it or open its folder.' + sLineBreak + sLineBreak +
         'Use Clear history to remove the whole list after confirmation and delete all cached start-page thumbnails. The history is stored in FreePDFViewer.ini; thumbnail BMP files are stored in the Thumbnails folder in the settings directory and are automatically deleted at startup if older than 30 days.');
       AddSection('Reopen closed PDFs',
-        'Open tab search (Ctrl+Shift+A) using the tab bar or the start page. Recently closed PDFs are listed below the open tabs. Click a result to reopen it. Missing files are removed when selected.');
+        'Open tab search from the tab bar or with Ctrl+Shift+A (also on the start page). Recently closed PDFs are listed below the open tabs. Click a result to reopen it. Missing files are removed when selected.');
       AddSection('Manage tabs',
         'Click × on a tab, use the middle mouse button, or press Ctrl+W to close a PDF. Unsaved changes trigger a confirmation. '
         + 'Drag a tab to reorder it; adjacent tabs slide aside. Release to apply the order or press Esc to cancel. Drag a saved PDF tab outside the viewer to copy the file to Explorer or another compatible application.');
+      AddSection('PDF Time Machine',
+        'Open PDF Time Machine from Home or the Start ribbon to find previously viewed pages. The history grows automatically as you read: stay on a PDF page for a moment without scrolling or zooming. Pages you quickly scroll past are skipped. No additional previews are rendered during normal reading.' + sLineBreak + sLineBreak +
+        'Search by file name, path or page number, filter by date and pin important entries. Double-click to restore a reading position. Preview loads the selected page on demand. Private reading mode pauses recording; the retention period can be set to 7, 30 or 90 days (pinned entries are retained). The data stays local.' + sLineBreak + sLineBreak +
+        'For a dedicated feature overview, choose Help or press F1 inside the PDF Time Machine.');
       AddSection('Named PDF workspaces',
         'Use Workspaces > Manage workspaces... to manage saved workspaces, or Workspaces > Save workspace... to save the current PDF collection. The workspace button opens management with the left mouse button and saves a workspace with the right mouse button.' + sLineBreak + sLineBreak +
         'The management window is centered over the viewer and shows each workspace name, save date and PDF count. Use the search field to filter workspaces by name.' + sLineBreak + sLineBreak +
@@ -4602,7 +4642,7 @@ begin
         'Schwärzung: optische und endgültige Schwärzung.' + sLineBreak + sLineBreak +
         'Messen: Messung.' + sLineBreak + sLineBreak +
         'Optionen: Designs, Sprache, Standardlayout, Standardvergrößerung und Startoptionen.' + sLineBreak + sLineBreak +
-        'Hilfe: Updates und Funktionsübersicht (F1).');
+        'Hilfe: Updates, Funktionsübersicht (F1) und Starthinweis anzeigen (Neuerungen beim nächsten Programmstart).');
       AddSection('3. Dokumente öffnen und organisieren', '');
       AddSection('PDF-Dateien öffnen',
         'Über „Datei → PDF öffnen …“, Strg+O oder per Drag&Drop. Mehrere PDFs werden in eigenen Tabs geöffnet.' + sLineBreak + sLineBreak +
@@ -4616,11 +4656,15 @@ begin
         'Per Rechtsklick können Sie einen Eintrag aus der Liste entfernen oder den Dateiordner öffnen. Mit „Verlauf löschen“ entfernen Sie die gesamte Liste nach einer Bestätigung.' + sLineBreak + sLineBreak +
         'Der Verlauf wird in FreePDFViewer.ini gespeichert. Vorschaubilder liegen als BMP-Dateien im Ordner Thumbnails im Einstellungsverzeichnis. Beim Start werden Vorschaubilder gelöscht, die älter als 30 Tage sind; „Verlauf löschen“ entfernt zusätzlich alle gespeicherten Vorschaubilder.');
       AddSection('Geschlossene PDFs wieder öffnen',
-        'Öffnen Sie die Registerkartensuche (Strg+Umschalt+A) über die Registerkartenleiste oder die Startseite. '
+        'Öffnen Sie die Registerkartensuche über die Registerkartenleiste oder mit Strg+Umschalt+A (auch auf der Startseite). '
         + 'Unter den geöffneten Registerkarten stehen die zuletzt geschlossenen PDFs. Ein Klick öffnet das Dokument erneut. Fehlende Dateien werden bei Auswahl aus dem Verlauf entfernt.');
       AddSection('Tabs verwalten',
         'Das × im Tab, die mittlere Maustaste oder Strg+W schließen ein PDF. Bei ungespeicherten Änderungen erscheint eine Rückfrage. Ziehen Sie eine Registerkarte, um sie zu verschieben.' + sLineBreak + sLineBreak +
         'Benachbarte Registerkarten gleiten zur Seite. Loslassen übernimmt die Reihenfolge, Esc bricht ab.');
+      AddSection('PDF-Zeitmaschine',
+        'Öffnen Sie die PDF-Zeitmaschine über die Startseite oder das Start-Ribbon. Der Verlauf entsteht automatisch beim Lesen: Bleiben Sie kurz auf einer PDF-Seite, ohne zu scrollen oder zu zoomen. Schnell überblätterte Seiten werden nicht berücksichtigt. Während des normalen Lesens werden keine zusätzlichen Seitenvorschauen berechnet.' + sLineBreak + sLineBreak +
+        'Suchen Sie nach Dateiname, Pfad oder Seite und filtern Sie nach Datum. Wichtige Einträge lassen sich anheften. Ein Doppelklick stellt die Leseposition wieder her. Vorschauen werden bei Bedarf geladen. Der private Lesemodus pausiert die Aufzeichnung; die Aufbewahrung ist auf 7, 30 oder 90 Tage einstellbar (angeheftete Einträge bleiben bestehen). Alle Daten bleiben lokal.' + sLineBreak + sLineBreak +
+        'Eine eigene Funktionsübersicht erreichen Sie direkt in der PDF-Zeitmaschine über Hilfe oder F1.');
       AddSection('Benannte PDF-Arbeitsbereiche',
         'Über „Arbeitsbereiche > Arbeitsbereiche verwalten...“ verwalten Sie Ihre gespeicherten Arbeitsbereiche. Mit „Arbeitsbereiche > Arbeitsbereich speichern...“ speichern Sie die aktuelle PDF-Sammlung.' + sLineBreak + sLineBreak +
         'Das Arbeitsbereiche-Symbol öffnet die Verwaltung mit der linken Maustaste und speichert einen Arbeitsbereich mit der rechten Maustaste. Das Verwaltungsfenster erscheint mittig über dem Viewer und zeigt Name, Speicherdatum und PDF-Anzahl.' + sLineBreak + sLineBreak +
@@ -5025,6 +5069,262 @@ end;
 procedure TPDFTabsForm.ShowViewerHelp(Sender: TObject);
 begin
   ShowModernInfo(False);
+end;
+
+procedure TPDFTabsForm.SetReleaseNotesHidden(AHidden: Boolean);
+var
+  Ini: TIniFile;
+begin
+  // Die Änderung gilt erst beim nächsten Programmstart.
+  FReleaseNotesHandled := True;
+  try
+    Ini := TIniFile.Create(ViewerIniFileName);
+    try
+      Ini.WriteBool('ReleaseNotes', StartupReleaseNotesVersion, AHidden);
+    finally
+      Ini.Free;
+    end;
+    FReleaseNotesHidden := AHidden;
+  except
+    PDFModernMessageDlg(Tr('Die Einstellung konnte nicht gespeichert werden.'),
+      mtWarning, [mbOK], 0);
+  end;
+  if FVCLRibbon <> nil then
+    FVCLRibbon.SetReleaseNotesChecked(not FReleaseNotesHidden);
+end;
+
+procedure TPDFTabsForm.ShowStartupReleaseNotes;
+var
+  D: TForm;
+  Header, Footer: TPanel;
+  IconImage: TImage;
+  TitleLabel: TLabel;
+  Pages: TPageControl;
+  GermanTab, EnglishTab: TTabSheet;
+  DontShow: TCheckBox;
+  CloseButton: TButton;
+  RestartUpdateTimer: Boolean;
+  Scale, W, H: Integer;
+  WorkArea: TRect;
+  function Px(Value: Integer): Integer;
+  begin
+    Result := MulDiv(Value, Scale, 96);
+  end;
+  procedure AppendText(R: TRichEdit; const S: string);
+  begin
+    R.SelStart := Length(R.Text);
+    R.SelLength := 0;
+    R.SelAttributes.Name := 'Segoe UI';
+    R.SelAttributes.Size := 11;
+    R.SelAttributes.Style := [];
+    R.SelAttributes.Color := RGB(44, 55, 70);
+    R.SelText := S + sLineBreak;
+  end;
+  procedure AppendHeading(R: TRichEdit; const S: string);
+  begin
+    if R.Text <> '' then AppendText(R, '');
+    R.SelStart := Length(R.Text);
+    R.SelLength := 0;
+    R.SelAttributes.Name := 'Segoe UI';
+    R.SelAttributes.Size := 13;
+    R.SelAttributes.Style := [fsBold];
+    R.SelAttributes.Color := RGB(24, 83, 150);
+    R.SelText := S + sLineBreak;
+  end;
+  procedure FillEnglish(R: TRichEdit);
+  begin
+    AppendHeading(R, 'New: PDF Time Machine');
+    AppendText(R, 'A visual reading history across all your PDF documents, similar to a browser history, but with saved reading positions and display settings.' + sLineBreak);
+    AppendText(R, 'Imagine working with 15 PDF files at the same time. You read, research and switch between documents. The next day, you want to find a particular page again, but cannot remember which PDF it was in.' + sLineBreak);
+    AppendText(R, 'The PDF Time Machine solves this problem: it automatically remembers the pages you spend time reading. Search or filter the history, load a page preview and return to the saved reading position, including zoom and document layout. Pin important positions to find them again later. Your original PDF files remain unchanged.' + sLineBreak);
+    AppendText(R, 'Never lose your place in a PDF again.' + sLineBreak);
+    AppendText(R, '• Automatic recording of stable reading positions; pages that are quickly scrolled past are skipped.');
+    AppendText(R, '• Restore the saved PDF page, horizontal and vertical reading position, zoom mode, custom zoom and document layout, including single-page or two-page and continuous or page-by-page viewing.');
+    AppendText(R, '• Search the history by file name, file path or exact page number; filter by today, yesterday, the last 7 or 30 days, or pinned entries.');
+    AppendText(R, '• Load a preview of a selected page on demand, without generating extra page previews during normal reading.');
+    AppendText(R, '• Pin important positions to retain them beyond the configured retention period.');
+    AppendText(R, '• Choose a retention period of 7, 30 or 90 days (default: 30 days).');
+    AppendText(R, '• Pause new entries with Private reading mode.');
+    AppendText(R, '• Delete individual entries or clear the complete history after confirmation.');
+    AppendText(R, '• Reading history is stored locally in the portable settings folder, separately from the recent-file list. The original PDFs remain unchanged.');
+    AppendHeading(R, 'Interface and usability');
+    AppendText(R, '• PDF Time Machine accessible from the start page and Start Ribbon with a clock icon.');
+    AppendText(R, '• Simplified start page with three buttons: Open PDFs and images, Manage workspaces and PDF Time Machine.');
+    AppendText(R, '• Open PDFs and images is the default action on the start page; the tab search remains available via Ctrl+Shift+A and the tab bar.');
+    AppendText(R, '• Dedicated feature overview in English and German, with numbered chapters, clickable table of contents, search with highlighted matches, F3 / Shift+F3 navigation and a practical example.');
+    AppendText(R, '• Time Machine dialog size and column widths, as well as the separate feature overview size, are saved in DPI-independent units.');
+    AppendText(R, '• Feature overview can be closed with Esc.');
+    AppendText(R, '• Bilingual startup notice with release notes and an option to hide it on future starts of this version. Enable or disable the notice for the next start using Show startup notice in the Help ribbon.');
+    AppendHeading(R, 'Notes');
+    AppendText(R, '• The Time Machine restores reading positions and display settings, not previous versions or copies of PDF files. Fit modes adapt to the current window; sidebar state and a split view of two different documents are not restored.');
+    AppendText(R, '• Encrypted PDFs, temporary previews and documents with unsaved edits are excluded from recording.');
+    AppendText(R, '• Private reading mode pauses new Time Machine entries; it does not clear existing entries or disable the separate recent-file list.');
+    AppendText(R, '• Existing PDF tools and portable, offline operation remain available.');
+  end;
+  procedure FillGerman(R: TRichEdit);
+  begin
+    AppendHeading(R, 'Neu: PDF-Zeitmaschine');
+    AppendText(R, 'Eine visuelle, dokumentübergreifende Chronik Ihrer gelesenen PDF-Seiten – vergleichbar mit dem Browserverlauf, aber mit gespeicherten Lesepositionen und Ansichtseinstellungen.' + sLineBreak);
+    AppendText(R, 'Stellen Sie sich vor, Sie arbeiten mit 15 PDF-Dateien gleichzeitig. Sie lesen, recherchieren und wechseln zwischen verschiedenen Dokumenten. Am nächsten Tag möchten Sie eine bestimmte Seite wiederfinden, wissen aber nicht mehr, in welcher PDF-Datei sie sich befindet.' + sLineBreak);
+    AppendText(R, 'Die PDF-Zeitmaschine löst dieses Problem: Sie merkt sich automatisch die Seiten, auf denen Sie beim Lesen verweilen. Durchsuchen oder filtern Sie den Verlauf, laden Sie eine Seitenvorschau und kehren Sie zur gespeicherten Leseposition einschließlich Zoom und Dokumentansicht zurück. Heften Sie wichtige Lesepositionen an, um sie später schnell wiederzufinden. Ihre Original-PDF-Dateien bleiben unverändert.' + sLineBreak);
+    AppendText(R, 'Nie wieder die Leseposition in einer PDF verlieren.' + sLineBreak);
+    AppendText(R, '• Automatische Erfassung stabiler Lesepositionen; schnell überblätterte Seiten werden übersprungen.');
+    AppendText(R, '• Wiederherstellung der gespeicherten PDF-Seite, horizontalen und vertikalen Leseposition, Vergrößerungsart, des benutzerdefinierten Zooms und der Dokumentansicht einschließlich Einzel- oder Doppelseitenansicht sowie durchgehender oder seitenweiser Darstellung.');
+    AppendText(R, '• Verlauf nach Dateiname, Dateipfad oder exakter Seitenzahl durchsuchen; nach heute, gestern, den letzten 7 oder 30 Tagen oder angehefteten Einträgen filtern.');
+    AppendText(R, '• Vorschau der ausgewählten Seite bei Bedarf laden, ohne beim normalen Lesen zusätzliche Seitenvorschauen zu berechnen.');
+    AppendText(R, '• Wichtige Lesepositionen anheften und über die eingestellte Aufbewahrungsfrist hinaus behalten.');
+    AppendText(R, '• Aufbewahrungsfrist von 7, 30 oder 90 Tagen wählbar (Standard: 30 Tage).');
+    AppendText(R, '• Neue Einträge im privaten Lesemodus pausieren.');
+    AppendText(R, '• Einzelne Einträge oder den gesamten Verlauf nach Bestätigung löschen.');
+    AppendText(R, '• Lokale Speicherung im portablen Einstellungsordner, getrennt von der Liste zuletzt geöffneter Dateien. Die Original-PDFs bleiben unverändert.');
+    AppendHeading(R, 'Oberfläche und Bedienkomfort');
+    AppendText(R, '• PDF-Zeitmaschine über die Startseite und das Start-Ribbon mit Uhrsymbol erreichbar.');
+    AppendText(R, '• Vereinfachte Startseite mit drei Schaltflächen: PDFs und Bilder öffnen, Arbeitsbereiche verwalten und PDF-Zeitmaschine.');
+    AppendText(R, '• „PDFs und Bilder öffnen...“ ist die Standardaktion auf der Startseite; die Registerkartensuche bleibt über Strg+Umschalt+A und die Registerkartenleiste verfügbar.');
+    AppendText(R, '• Eigene deutsch- und englischsprachige Funktionsübersicht mit nummerierten Kapiteln, anklickbarem Inhaltsverzeichnis, Suche mit Treffermarkierung, F3 / Umschalt+F3 und einem Praxisbeispiel.');
+    AppendText(R, '• Fenstergröße und Spaltenbreiten des Zeitmaschinendialogs sowie die Größe der eigenen Funktionsübersicht werden DPI-unabhängig gespeichert.');
+    AppendText(R, '• Funktionsübersicht mit Esc schließbar.');
+    AppendText(R, '• Zweisprachiger Hinweis beim Programmstart mit den Neuerungen und einer Option, ihn beim nächsten Start dieser Version nicht erneut anzuzeigen. Über die Checkbox Starthinweis anzeigen im Hilfe-Ribbon lässt sich die Anzeige für den nächsten Programmstart wieder aktivieren oder deaktivieren.');
+    AppendHeading(R, 'Hinweise');
+    AppendText(R, '• Die Zeitmaschine stellt Lesepositionen und Darstellungsparameter wieder her, keine früheren Versionen oder Kopien von PDF-Dateien. Anpassungsmodi richten sich nach dem aktuellen Fenster; die Miniaturseitenleiste und eine geteilte Ansicht mit zwei unterschiedlichen Dokumenten werden nicht wiederhergestellt.');
+    AppendText(R, '• Verschlüsselte PDFs, temporäre Vorschauen und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.');
+    AppendText(R, '• Der private Lesemodus pausiert neue Zeitmaschineneinträge. Er löscht keine vorhandenen Einträge und deaktiviert nicht die separate Liste zuletzt geöffneter Dateien.');
+    AppendText(R, '• Die bisherigen PDF-Werkzeuge und die portable Offline-Nutzung bleiben erhalten.');
+  end;
+  procedure AddReleaseTab(ATab: TTabSheet; AEnglish: Boolean);
+  var
+    R: TRichEdit;
+  begin
+    R := TRichEdit.Create(D);
+    R.Parent := ATab;
+    R.AlignWithMargins := True;
+    R.Margins.SetBounds(Px(12), Px(10), Px(12), Px(10));
+    R.Align := alClient;
+    R.BorderStyle := bsNone;
+    R.Color := RGB(250, 252, 255);
+    R.Font.Name := 'Segoe UI';
+    R.Font.Size := 11;
+    R.PlainText := False;
+    R.WordWrap := True;
+    R.ScrollBars := ssVertical;
+    R.WantReturns := False;
+    R.TabStop := True;
+    R.Lines.BeginUpdate;
+    try
+      if AEnglish then FillEnglish(R) else FillGerman(R);
+    finally
+      R.Lines.EndUpdate;
+    end;
+    R.SelStart := 0;
+    R.SelLength := 0;
+    SendMessage(R.Handle, EM_SCROLLCARET, 0, 0);
+    R.ReadOnly := True;
+  end;
+begin
+  Scale := Max(96, CurrentPPI);
+  WorkArea := Screen.MonitorFromWindow(Handle).WorkareaRect;
+  W := Min(Px(760), WorkArea.Width - Px(40));
+  H := Min(Px(600), WorkArea.Height - Px(60));
+  D := TForm.CreateNew(Self);
+  try
+    D.Scaled := False;
+    D.PixelsPerInch := Scale;
+    D.PopupMode := pmExplicit;
+    D.PopupParent := Self;
+    D.Position := poOwnerFormCenter;
+    D.BorderStyle := bsSizeable;
+    D.BorderIcons := [biSystemMenu, biMaximize];
+    D.Font.Name := 'Segoe UI';
+    D.Font.Size := 10;
+    D.Color := clWhite;
+    D.ClientWidth := W;
+    D.ClientHeight := H;
+    D.Constraints.MinWidth := Min(D.Width, Px(550));
+    D.Constraints.MinHeight := Min(D.Height, Px(350));
+    if PDFLanguage = 'en' then
+      D.Caption := 'What''s new in version ' + StartupReleaseNotesVersion
+    else
+      D.Caption := 'Neu in Version ' + StartupReleaseNotesVersion;
+
+    Header := TPanel.Create(D);
+    Header.Parent := D;
+    Header.Align := alTop;
+    Header.Height := Px(84);
+    Header.BevelOuter := bvNone;
+    Header.ParentBackground := False;
+    Header.Color := RGB(19, 93, 169);
+
+    IconImage := TImage.Create(D);
+    IconImage.Parent := Header;
+    IconImage.SetBounds(Px(20), Px(20), Px(44), Px(44));
+    IconImage.Picture.Icon.Assign(Application.Icon);
+    IconImage.Stretch := True;
+
+    TitleLabel := TLabel.Create(D);
+    TitleLabel.Parent := Header;
+    TitleLabel.AutoSize := False;
+    TitleLabel.EllipsisPosition := epEndEllipsis;
+    TitleLabel.Layout := tlCenter;
+    TitleLabel.SetBounds(Px(80), Px(12), W - Px(100), Px(60));
+    TitleLabel.Anchors := [akLeft, akTop, akRight];
+    TitleLabel.Font.Size := 19;
+    TitleLabel.Font.Style := [fsBold];
+    TitleLabel.Font.Color := clWhite;
+    TitleLabel.Caption := D.Caption;
+
+    Footer := TPanel.Create(D);
+    Footer.Parent := D;
+    Footer.Align := alBottom;
+    Footer.Height := Px(88);
+    Footer.BevelOuter := bvNone;
+    Footer.ParentBackground := False;
+    Footer.Color := RGB(230, 239, 249);
+
+    DontShow := TCheckBox.Create(D);
+    DontShow.Parent := Footer;
+    DontShow.SetBounds(Px(20), Px(8), W - Px(40), Px(28));
+    DontShow.Anchors := [akLeft, akTop, akRight];
+    if PDFLanguage = 'en' then
+      DontShow.Caption := 'Do not show this notice again at startup'
+    else
+      DontShow.Caption := 'Diesen Hinweis beim nächsten Start nicht mehr anzeigen';
+    DontShow.Checked := False;
+
+    CloseButton := TButton.Create(D);
+    CloseButton.Parent := Footer;
+    CloseButton.SetBounds(W - Px(145), Px(43), Px(125), Px(34));
+    CloseButton.Anchors := [akTop, akRight];
+    CloseButton.Caption := Tr('Schließen');
+    CloseButton.Default := True;
+    CloseButton.Cancel := True;
+    CloseButton.ModalResult := mrOk;
+
+    Pages := TPageControl.Create(D);
+    Pages.Parent := D;
+    Pages.Align := alClient;
+    GermanTab := TTabSheet.Create(D);
+    GermanTab.PageControl := Pages;
+    GermanTab.Caption := 'Deutsch';
+    EnglishTab := TTabSheet.Create(D);
+    EnglishTab.PageControl := Pages;
+    EnglishTab.Caption := 'English';
+    AddReleaseTab(GermanTab, False);
+    AddReleaseTab(EnglishTab, True);
+    if PDFLanguage = 'en' then Pages.ActivePage := EnglishTab
+    else Pages.ActivePage := GermanTab;
+    D.ActiveControl := CloseButton;
+
+    RestartUpdateTimer := (FUpdateStartupTimer <> nil) and FUpdateStartupTimer.Enabled;
+    if RestartUpdateTimer then FUpdateStartupTimer.Enabled := False;
+    try
+      D.ShowModal;
+    finally
+      if RestartUpdateTimer then FUpdateStartupTimer.Enabled := True;
+    end;
+    if DontShow.Checked then SetReleaseNotesHidden(True);
+  finally
+    D.Free;
+  end;
 end;
 
 procedure TPDFTabsForm.SetTrayIcon(AVisible: Boolean);
@@ -5653,7 +5953,7 @@ begin
     if FRecentClearButton <> nil then FRecentClearButton.Font.Color := clWindowText;
     if FWelcomeOpenButton <> nil then FWelcomeOpenButton.Font.Color := clWindowText;
     if FWelcomeWorkspaceButton <> nil then FWelcomeWorkspaceButton.Font.Color := clWindowText;
-    if FWelcomeTabSearchButton <> nil then FWelcomeTabSearchButton.Font.Color := clWindowText;
+    if FWelcomeTimeMachineButton <> nil then FWelcomeTimeMachineButton.Font.Color := clWindowText;
   end
   else
   begin
@@ -5697,7 +5997,7 @@ begin
     if FRecentClearButton <> nil then FRecentClearButton.Font.Color := TextColor;
     if FWelcomeOpenButton <> nil then FWelcomeOpenButton.Font.Color := TextColor;
     if FWelcomeWorkspaceButton <> nil then FWelcomeWorkspaceButton.Font.Color := TextColor;
-    if FWelcomeTabSearchButton <> nil then FWelcomeTabSearchButton.Font.Color := TextColor;
+    if FWelcomeTimeMachineButton <> nil then FWelcomeTimeMachineButton.Font.Color := TextColor;
   end;
   // Klassische erhabene Rahmen nur fuer das Windows-Klassik-Design.
   // Bei allen anderen Designs die urspruenglichen flachen Rahmen verwenden.
@@ -6067,10 +6367,10 @@ begin
     FWelcomeWorkspaceButton.Caption := Tr('Arbeitsbereiche verwalten...');
     FWelcomeWorkspaceButton.Hint := Tr('Gespeicherte Arbeitsbereiche verwalten');
   end;
-  if FWelcomeTabSearchButton <> nil then
+  if FWelcomeTimeMachineButton <> nil then
   begin
-    FWelcomeTabSearchButton.Caption := Tr('Registerkarten suchen...');
-    FWelcomeTabSearchButton.Hint := Tr('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)');
+    FWelcomeTimeMachineButton.Caption := Tr('PDF-Zeitmaschine');
+    FWelcomeTimeMachineButton.Hint := Tr('Gelesene PDF-Seiten und Lesepositionen wiederfinden');
   end;
 
   // Hilfe bleibt rechts, unabhängig von der gewählten Sprache.
@@ -6207,6 +6507,7 @@ begin
   LoadRecentPDFs;
   CleanupRecentThumbnails(False);
   InitializePDFLanguage(TabsIniFileName);
+  InitializePDFHistory;
   FUpdateStartupTimer := TTimer.Create(Self);
   FUpdateStartupTimer.Enabled := False;
   FUpdateStartupTimer.Interval := 3500;
@@ -6285,6 +6586,10 @@ begin
   FGlobalSearchMenuItem.ShortCut := ShortCut(Ord('F'), [ssCtrl, ssShift]);
   FGlobalSearchMenuItem.OnClick := GlobalSearchClick;
   FEditMenu.Add(FGlobalSearchMenuItem);
+  HelpItem := TMenuItem.Create(FHelpMainMenu);
+  HelpItem.Caption := Tr('PDF-Zeitmaschine');
+  HelpItem.OnClick := TimeMachineClick;
+  FEditMenu.Add(HelpItem);
   // Trennlinie zwischen Suchfunktionen und PDF-Zusammenfuehrung.
   FEditMenu.Add(TMenuItem.Create(FHelpMainMenu));
   FEditMenu.Items[FEditMenu.Count - 1].Caption := '-';
@@ -6466,6 +6771,7 @@ begin
   Ini := TIniFile.Create(TabsIniFileName);
   try
     FUpdateAutoMenuItem.Checked := Ini.ReadBool('Updates', 'Automatic', True);
+    FReleaseNotesHidden := Ini.ReadBool('ReleaseNotes', StartupReleaseNotesVersion, False);
     FTrayEnabled := Ini.ReadBool('Viewer', 'BeimSchliessenInTray', False);
     FStartMinimized := Ini.ReadBool('Viewer', 'BeimStartMinimieren', False);
   finally
@@ -6602,13 +6908,7 @@ begin
   FWelcomeOpenButton.Hint := Tr('Eine oder mehrere PDFs und Bilder öffnen (Strg+O)');
   FWelcomeOpenButton.ShowHint := True;
   FWelcomeOpenButton.OnClick := OpenPDFClick;
-  FWelcomeTabSearchButton := TButton.Create(Self);
-  FWelcomeTabSearchButton.Parent := FWelcomePanel;
-  FWelcomeTabSearchButton.Caption := Tr('Registerkarten suchen...');
-  FWelcomeTabSearchButton.Font.Assign(FWelcomeOpenButton.Font);
-  FWelcomeTabSearchButton.Hint := Tr('Geöffnete und geschlossene Registerkarten suchen (Strg+Umsch+A)');
-  FWelcomeTabSearchButton.ShowHint := True;
-  FWelcomeTabSearchButton.OnClick := TabSearchClick;
+  FWelcomeOpenButton.Default := FWelcomePanel.Visible;
   FWelcomeWorkspaceButton := TButton.Create(Self);
   FWelcomeWorkspaceButton.Parent := FWelcomePanel;
   FWelcomeWorkspaceButton.Caption := Tr('Arbeitsbereiche verwalten...');
@@ -6619,6 +6919,13 @@ begin
   FWelcomeWorkspaceButton.Hint := Tr('Gespeicherte Arbeitsbereiche verwalten');
   FWelcomeWorkspaceButton.ShowHint := True;
   FWelcomeWorkspaceButton.OnClick := ManageWorkspacesClick;
+  FWelcomeTimeMachineButton := TButton.Create(Self);
+  FWelcomeTimeMachineButton.Parent := FWelcomePanel;
+  FWelcomeTimeMachineButton.Caption := Tr('PDF-Zeitmaschine');
+  FWelcomeTimeMachineButton.Font.Assign(FWelcomeOpenButton.Font);
+  FWelcomeTimeMachineButton.OnClick := TimeMachineClick;
+  FWelcomeTimeMachineButton.Hint := Tr('Gelesene PDF-Seiten und Lesepositionen wiederfinden');
+  FWelcomeTimeMachineButton.ShowHint := True;
   FRecentTitle := TLabel.Create(Self);
   FRecentTitle.Parent := FWelcomePanel;
   FRecentTitle.Font.Name := 'Segoe UI';
@@ -6965,6 +7272,7 @@ begin
     try
       FVCLRibbon.Parent := Self;
       FVCLRibbon.OnCommand := VCLRibbonCommand;
+      FVCLRibbon.SetReleaseNotesChecked(not FReleaseNotesHidden);
       FVCLRibbon.OnCollapseChanging := VCLRibbonCollapseChanging;
       FVCLRibbon.OnCollapseFinished := VCLRibbonCollapseFinished;
       FVCLRibbon.OnCollapseChanged := VCLRibbonCollapseChanged;
@@ -7547,9 +7855,9 @@ begin
     MeasureBitmap.Canvas.Font.Assign(FWelcomeOpenButton.Font);
     ButtonWidth := Max(ButtonWidth,
       MeasureBitmap.Canvas.TextWidth(FWelcomeOpenButton.Caption) + MulDiv(44, Dpi, 96));
-    MeasureBitmap.Canvas.Font.Assign(FWelcomeTabSearchButton.Font);
+    MeasureBitmap.Canvas.Font.Assign(FWelcomeTimeMachineButton.Font);
     ButtonWidth := Max(ButtonWidth,
-      MeasureBitmap.Canvas.TextWidth(FWelcomeTabSearchButton.Caption) + MulDiv(44, Dpi, 96));
+      MeasureBitmap.Canvas.TextWidth(FWelcomeTimeMachineButton.Caption) + MulDiv(44, Dpi, 96));
   finally
     MeasureBitmap.Free;
   end;
@@ -7558,28 +7866,37 @@ begin
   ButtonHeight := MulDiv(36, Dpi, 96);
   ButtonRowWidth := 3 * ButtonWidth + 2 * Gap;
   Y := FWelcomeHint.Top + FWelcomeHint.Height + Gap;
-  // Drei gleich breite Schaltflaechen mittig in einer Zeile.
+  // Gleich breite Schaltflaechen mittig in einer Zeile.
   // Bei zu wenig Platz bleiben sie untereinander und voll lesbar.
   if ButtonRowWidth <= FWelcomePanel.ClientWidth - MulDiv(24, Dpi, 96) then
   begin
     ButtonLeft := (FWelcomePanel.ClientWidth - ButtonRowWidth) div 2;
     FWelcomeOpenButton.SetBounds(ButtonLeft, Y, ButtonWidth, ButtonHeight);
-    FWelcomeTabSearchButton.SetBounds(ButtonLeft + ButtonWidth + Gap, Y,
+    FWelcomeWorkspaceButton.SetBounds(ButtonLeft + ButtonWidth + Gap, Y,
       ButtonWidth, ButtonHeight);
-    FWelcomeWorkspaceButton.SetBounds(ButtonLeft + 2 * (ButtonWidth + Gap), Y,
+    FWelcomeTimeMachineButton.SetBounds(ButtonLeft + 2 * (ButtonWidth + Gap), Y,
       ButtonWidth, ButtonHeight);
+  end
+  else if 2 * ButtonWidth + Gap <= FWelcomePanel.ClientWidth - MulDiv(24,Dpi,96) then
+  begin
+    ButtonLeft := (FWelcomePanel.ClientWidth - 2 * ButtonWidth - Gap) div 2;
+    FWelcomeOpenButton.SetBounds(ButtonLeft, Y, ButtonWidth, ButtonHeight);
+    FWelcomeWorkspaceButton.SetBounds(ButtonLeft + ButtonWidth + Gap, Y,
+      ButtonWidth, ButtonHeight);
+    FWelcomeTimeMachineButton.SetBounds(C - ButtonWidth div 2,
+      Y + ButtonHeight + Gap, ButtonWidth, ButtonHeight);
   end
   else
   begin
     ButtonLeft := C - ButtonWidth div 2;
     FWelcomeOpenButton.SetBounds(ButtonLeft, Y, ButtonWidth, ButtonHeight);
-    FWelcomeTabSearchButton.SetBounds(ButtonLeft, Y + ButtonHeight + Gap,
+    FWelcomeWorkspaceButton.SetBounds(ButtonLeft, Y + ButtonHeight + Gap,
       ButtonWidth, ButtonHeight);
-    FWelcomeWorkspaceButton.SetBounds(ButtonLeft, Y + 2 * (ButtonHeight + Gap),
+    FWelcomeTimeMachineButton.SetBounds(ButtonLeft, Y + 2 * (ButtonHeight + Gap),
       ButtonWidth, ButtonHeight);
   end;
   // Etwas mehr Abstand zwischen den Schaltflaechen und dem Verlauf.
-  ListTop := FWelcomeWorkspaceButton.Top + FWelcomeWorkspaceButton.Height + MulDiv(28,Dpi,96);
+  ListTop := FWelcomeTimeMachineButton.Top + FWelcomeTimeMachineButton.Height + MulDiv(28, Dpi, 96);
   // Breite Startseite: drei Spalten, mittlere: zwei, schmale: eine.
   ListWidth := Max(0, FWelcomePanel.ClientWidth - MulDiv(40,Dpi,96));
   CardGap := MulDiv(6,Dpi,96);
@@ -7899,6 +8216,7 @@ begin
                 ActiveBrowser.ExecuteRibbonImageCommand(CommandId);
     110: LocalSearchMenuClick(Self);
     111: GlobalSearchClick(Self);
+    261: TimeMachineClick(Self);
     114: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage then
            ActiveBrowser.TogglePageThumbnails;
     127: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage then
@@ -7928,6 +8246,7 @@ begin
     141: if (ActiveBrowser <> nil) and not ActiveBrowser.IsBasicImage then
            ActiveBrowser.ShowDocumentProperties;
     149: ShowViewerHelp(Self);
+    262: SetReleaseNotesHidden(not FReleaseNotesHidden);
     150: ShowModernInfo(True);
     223: UpdateManualClick(Self);
     225: if not RunningAlongsideFreePDF64 then ToggleWindowsStart(Self);
@@ -8540,6 +8859,8 @@ begin
     end;
     // Im Vergleichsmodus direkt den ENDGUELTIGEN Ribbon-Zustand setzen.
     // Kein vorheriges Aktivieren und anschliessendes Deaktivieren: verhindert Flackern.
+    FVCLRibbon.SetCommandEnabled(261, FSplitHost = nil);
+    FVCLRibbon.SetCommandEnabled(262, FSplitHost = nil);
     if FSplitHost <> nil then
     begin
       for I := Low(PDFCommands) to High(PDFCommands) do
@@ -8711,12 +9032,14 @@ end;
 
 procedure TPDFTabsForm.UpdateWelcomeView;
 var
-  Empty, PrepareDocument: Boolean;
+  Empty, PrepareDocument, WasWelcome: Boolean;
 begin
   if (FTabs = nil) or (FWelcomePanel = nil) then Exit;
   if FMultiPDFLoadDepth > 0 then Exit;
   Empty := FTabs.PageCount = 0;
-  PrepareDocument := not Empty and FWelcomePanel.Visible;
+  WasWelcome := FWelcomePanel.Visible;
+  PrepareDocument := not Empty and WasWelcome;
+  FWelcomeOpenButton.Default := Empty and not FStartupDocumentPending;
   if PrepareDocument then
   begin
     // Wie beim Dateistart zuerst die endgültige Dokumentoberfläche
@@ -8756,6 +9079,8 @@ begin
       RefreshRecentPDFList
     else
       WelcomeResize(nil);
+    if not WasWelcome and FWelcomeOpenButton.CanFocus then
+      ActiveControl := FWelcomeOpenButton;
   end;
 end;
 
@@ -8872,6 +9197,40 @@ begin
   end;
 end;
 
+procedure TPDFTabsForm.TimeMachineClick(Sender: TObject);
+var
+  Entry: TPDFHistoryEntry;
+  PDF: TPDFBrowserForm;
+begin
+  if (FSplitHost <> nil) or FFullScreen then Exit;
+  if not ShowPDFTimeMachine(Self, Entry) then Exit;
+  if ActivateExistingPDF(Entry.FileName) then
+  begin
+    PDF := PDFInTab(FTabs.ActivePage);
+    if PDF <> nil then
+    begin
+      if PDF.PDFNavigationSucceeded and (Entry.Page >= PDF.GlobalPageCount) then
+      begin
+        PDFModernMessageDlg(Tr('Die gespeicherte Seite ist nicht mehr vorhanden.'), mtInformation, [mbOK], 0);
+        Exit;
+      end;
+      PDF.SetHistoryPosition(Entry);
+    end;
+    Exit;
+  end;
+  PDF := TPDFBrowserForm.Create(nil);
+  try
+    PDF.PDFFileName := Entry.FileName;
+    PDF.StandalonePDFMode := False;
+    PDF.OnGlobalSearch := GlobalSearchClick;
+    PDF.SetHistoryPosition(Entry);
+    AddPDF(PDF);
+  except
+    if PDF.Parent = nil then PDF.Free;
+    raise;
+  end;
+end;
+
 procedure TPDFTabsForm.GlobalSearchClick(Sender: TObject);
 begin
   if (FTabs = nil) or (FTabs.PageCount = 0) then Exit;
@@ -8888,7 +9247,7 @@ end;
 function TPDFTabsForm.TabSearchAnchor: TControl;
 begin
   if (FWelcomePanel <> nil) and FWelcomePanel.Visible then
-    Result := FWelcomeTabSearchButton
+    Result := FWelcomePanel
   else
     Result := FTabSearchButton;
 end;
@@ -8930,7 +9289,10 @@ begin
     FTabSearchEdit.OnChange := TabSearchChanged;
   end;
   TabSearchChanged(nil);
-  P := Anchor.ClientToScreen(Point(Anchor.Width, Anchor.Height));
+  if Anchor = FWelcomePanel then
+    P := FWelcomePanel.ClientToScreen(Point(FWelcomePanel.ClientWidth, 0))
+  else
+    P := Anchor.ClientToScreen(Point(Anchor.Width, Anchor.Height));
   FTabSearchForm.Left := EnsureRange(P.X - FTabSearchForm.Width,
     Screen.MonitorFromPoint(P).WorkareaRect.Left,
     Max(Screen.MonitorFromPoint(P).WorkareaRect.Left,
@@ -9333,7 +9695,7 @@ begin
   // OnClick-Handler soll die noch sichtbare Suche selbst ausblenden.
   GetCursorPos(CursorPos);
   Anchor := TabSearchAnchor;
-  if Anchor <> nil then
+  if (Anchor <> nil) and (Anchor = FTabSearchButton) then
   begin
     ButtonRect.TopLeft := Anchor.ClientToScreen(Point(0, 0));
     ButtonRect.BottomRight := Anchor.ClientToScreen(Point(Anchor.Width, Anchor.Height));
@@ -9355,6 +9717,7 @@ begin
     if not FLocalTextSearchHotkeyRegistered then
       FLocalTextSearchHotkeyRegistered := RegisterHotKey(Handle,
         LOCAL_TEXT_SEARCH_HOTKEY_ID, MOD_CONTROL or MOD_NOREPEAT, Ord('F'));
+    QueueReleaseNotes;
   end
   else
   begin
@@ -9403,6 +9766,7 @@ end;
 
 destructor TPDFTabsForm.Destroy;
 begin
+  SavePDFHistory;
   if FFinalStatusTimer <> nil then FFinalStatusTimer.Enabled := False;
   if FLoadAnimationTimer <> nil then FLoadAnimationTimer.Enabled := False;
   FreeAndNil(FNavigationEvents);
@@ -9825,6 +10189,7 @@ begin
   try WriteInteger('Viewer', 'LastPDFZoom', FLastPDFZoom); finally Free; end;
 
   RibbonPreferenceTimerTick(nil);
+  SavePDFHistory;
   if FTrayEnabled and not FExitFromTray then
   begin
     // Fensterzustand vor dem Verstecken merken, da Windows/VCL ihn beim
@@ -10926,6 +11291,7 @@ begin
   FStartupDocumentPending := False;
   if (FTabs <> nil) and (FTabs.PageCount = 0) then
     UpdateWelcomeView;
+  QueueReleaseNotes;
 end;
 
 function TPDFTabsForm.ThumbDropOnTab(Sender: TObject; const P: TPoint;
@@ -13063,6 +13429,7 @@ begin
   finally
     if BufferedRestore then EndTaskbarRestore(Wnd, Cloaked);
   end;
+  if WasMinimized and not FLayoutMinimized then QueueReleaseNotes;
 end;
 
 procedure TPDFTabsForm.ReopenClosedPDF(const FileName: string);

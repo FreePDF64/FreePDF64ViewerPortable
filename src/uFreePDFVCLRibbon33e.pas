@@ -66,6 +66,8 @@ type
     FOnCollapseChanging, FOnCollapseFinished: TNotifyEvent;
     FTabPreviewCheck: TCheckBox;
     FUpdateAutoCheck: TCheckBox;
+    FReleaseNotesCheck: TCheckBox;
+    FUpdatingReleaseNotesCheck: Boolean;
     FUpdatingAutoCheck: Boolean;
     FUpdatingTabPreviewCheck: Boolean;
     FPageEdit: TEdit;
@@ -75,7 +77,7 @@ type
     FZoomEdit: TEdit;
     FPageStatusTimer: TTimer;
     FLayoutReady: Boolean;
-    FCommandIndex: array[-192..260] of TList;
+    FCommandIndex: array[-192..262] of TList;
     FUpdateDepth: Integer;
     FWidthsPending: Boolean;
     FViewportPending: Boolean;
@@ -147,6 +149,7 @@ type
     procedure CommandClick(Sender: TObject);
     procedure TabPreviewCheckClick(Sender: TObject);
     procedure UpdateAutoCheckClick(Sender: TObject);
+    procedure ReleaseNotesCheckClick(Sender: TObject);
     procedure ComboChanged(Sender: TObject);
     procedure FitPageClick(Sender: TObject);
     procedure ShowTab(Index: Integer);
@@ -182,6 +185,7 @@ type
     procedure RefreshLanguage;
     procedure SetTabPreviewChecked(Value: Boolean);
     procedure SetUpdateAutoChecked(Value: Boolean);
+    procedure SetReleaseNotesChecked(Value: Boolean);
     procedure SetComboValue(CommandId: Integer; const Value: string);
     procedure SetComboItems(CommandId: Integer; const Values: array of string);
     procedure SetPageStatus(APage, ACount: Integer);
@@ -397,6 +401,7 @@ begin
     159: if SameText(PDFLanguage, 'en') then Result := 'Switch the user interface language to German.' else Result := 'Stellt die Benutzeroberfläche auf Deutsch um.';
     160: if SameText(PDFLanguage, 'en') then Result := 'Switch the user interface language to English.' else Result := 'Stellt die Benutzeroberfläche auf Englisch um.';
     223: if SameText(PDFLanguage, 'en') then Result := 'Check now whether a newer version of FreePDF64 Viewer is available.' else Result := 'Prüft jetzt, ob eine neuere Version des FreePDF64-Viewers verfügbar ist.';
+    262: if SameText(PDFLanguage, 'en') then Result := 'Show the release notes the next time the viewer starts.' else Result := 'Zeigt die Neuerungen beim nächsten Start des Viewers an.';
     149: if SameText(PDFLanguage, 'en') then Result := 'Open the feature guide with explanations of available tools and commands (F1).' else Result := 'Öffnet die Funktionsübersicht mit Beschreibungen der verfügbaren Werkzeuge und Befehle (F1).';
     150: if SameText(PDFLanguage, 'en') then Result := 'Show version information and other details about FreePDF64 Viewer Portable.' else Result := 'Zeigt Versionsinformationen und weitere Angaben zu FreePDF64-Viewer Portable.';
     167: if SameText(PDFLanguage, 'en') then Result := 'Return to the home page with recent files and workspaces.' else Result := 'Wechselt zur Startseite mit zuletzt geöffneten Dateien und Arbeitsbereichen.';
@@ -409,6 +414,7 @@ begin
     242: if SameText(PDFLanguage, 'en') then Result := 'Start on the home page without asking.' else Result := 'Ohne Nachfrage mit der Startseite beginnen.';
     228: if SameText(PDFLanguage, 'en') then Result := 'Open settings for associating PDF files with FreePDF64 Viewer.' else Result := 'Öffnet die Einstellungen zum Verknüpfen von PDF-Dateien mit FreePDF64-Viewer.';
     259: if SameText(PDFLanguage, 'en') then Result := 'Save an AES-256 encrypted PDF copy.' else Result := 'Speichert eine AES-256-verschlüsselte PDF-Kopie.';
+    261: if SameText(PDFLanguage, 'en') then Result := 'Find and restore previously viewed PDF pages.' else Result := 'Bereits betrachtete PDF-Seiten suchen und Leseposition wiederherstellen.';
     260: if SameText(PDFLanguage, 'en') then Result := 'Reduce PDF size and save a smaller checked copy.' else Result := 'Reduziert die PDF-Dateigröße und speichert eine geprüfte kleinere Kopie.';
     220: if SameText(PDFLanguage, 'en') then Result := 'Save the current PDF under a new filename or location.' else Result := 'Speichert das aktuelle PDF unter einem neuen Dateinamen oder Speicherort.';
     -191: if SameText(PDFLanguage, 'en') then Result := 'Export PDF pages as image files, such as PNG, JPEG or TIFF.' else Result := 'Exportiert PDF-Seiten als Bilddateien, beispielsweise PNG, JPEG oder TIFF.';
@@ -874,6 +880,10 @@ begin
     end;
     184: begin B.Canvas.Ellipse(2,6,22,18); B.Canvas.Ellipse(9,9,15,15); end;
     146: begin R(3,5,21,19); L(5,17,19,7); L(5,12,12,7); end;
+    261: begin
+      B.Canvas.Ellipse(3,3,21,21);
+      B.Canvas.Polyline([Point(12,6),Point(12,12),Point(16,14)]);
+    end;
   end;
   B.Canvas.Brush.Style := bsSolid;
   B.TransparentMode := tmFixed;
@@ -1658,6 +1668,7 @@ begin
       196: Result := 'Save' + #13#10 + 'workspace';
       110: Result := 'Search' + #13#10 + 'PDF';
       111: Result := 'Search all' + #13#10 + 'PDFs';
+      261: Result := 'PDF Time' + #13#10 + 'Machine';
       119: Result := 'Split' + #13#10 + 'view';
       129: Result := 'Undo'; 130: Result := 'Redo';
       178: Result := 'Scale'; 179: Result := 'Measure color'; 180: Result := 'Measure report';
@@ -1707,6 +1718,7 @@ begin
     196: Result := 'Arbeitsbereich' + #13#10 + 'speichern';
     110: Result := 'PDF' + #13#10 + 'durchsuchen';
     111: Result := 'Alle PDFs' + #13#10 + 'durchsuchen';
+    261: Result := 'PDF-' + #13#10 + 'Zeitmaschine';
     119: Result := 'Ansicht' + #13#10 + 'teilen';
     129: Result := 'Rückgängig';
     130: Result := 'Wiederholen';
@@ -1771,6 +1783,7 @@ begin
     218: CommandId := 210; // previous page arrow, embedded Tabler icon
     219: CommandId := 211; // next page arrow, embedded Tabler icon
     259: CommandId := 104;
+    261: CommandId := 114; // Platzhalter fuer das gezeichnete Uhrsymbol
     260: CommandId := 104; // vorhandenes eingebettetes Speichern-Symbol
     220: CommandId := 104; // save-as uses existing embedded save glyph
     230: CommandId := 210;
@@ -1919,7 +1932,7 @@ begin
       else
         TRibbonSpeedButton(Button).SetViewModeIcon(3, Button.Font.Color);
     end;
-    if CommandId in [135,137,146,177,181,182,183,184,217,226,227,233] then
+    if (CommandId = 261) or (CommandId in [135,137,146,177,181,182,183,184,217,226,227,233]) then
     begin
       IconId := CommandId;
       if (CommandId = 217) and ((Button.Caption = 'Hand: Ein') or (Button.Caption = 'Hand: On')) then IconId := 1217;
@@ -2127,6 +2140,7 @@ begin
       237: ButtonWidth := 100;
       107,108,196: ButtonWidth := 105;
       110,111: ButtonWidth := 85;
+      261: ButtonWidth := 100;
       119,120: ButtonWidth := 95;
       129,130: ButtonWidth := 86;
       178,179,180: ButtonWidth := 96;
@@ -2773,7 +2787,7 @@ begin
   Source := Vcl.Graphics.TBitmap.Create;
   try
     // Nicht aus dem Dateisystem laden; alle Symbole sind in der portablen EXE enthalten.
-    if CommandId in [135,137,146,177,181,182,183,184,217,226,227,233] then
+    if (CommandId = 261) or (CommandId in [135,137,146,177,181,182,183,184,217,226,227,233]) then
     begin
       if Enabled then DrawFeedbackGlyph(Source, CommandId, clBlack)
       else DrawFeedbackGlyph(Source, CommandId, clGrayText);
@@ -3038,7 +3052,8 @@ begin
       if CaptionText = '' then CaptionText := C.Hint;
       if CaptionText = '' then CaptionText := IntToStr(C.Tag);
       CmdItem.Caption := CaptionText;
-      if C.Tag <> 10000 then CmdItem.ImageIndex := AddOverflowIcon(C.Tag, C.Enabled);
+      if (C.Tag <> 10000) and (C.Tag <> 262) then
+        CmdItem.ImageIndex := AddOverflowIcon(C.Tag, C.Enabled);
       if C.Tag = 153 then
       begin
         CmdItem.Caption := RibbonText('Design');
@@ -3179,6 +3194,23 @@ begin
     FUpdateAutoCheck.Checked := Value;
   finally
     FUpdatingAutoCheck := False;
+  end;
+end;
+
+procedure TFreePDFVCLRibbon.ReleaseNotesCheckClick(Sender: TObject);
+begin
+  if FUpdatingReleaseNotesCheck then Exit;
+  if Assigned(FOnCommand) then FOnCommand(Self, 262, '');
+end;
+
+procedure TFreePDFVCLRibbon.SetReleaseNotesChecked(Value: Boolean);
+begin
+  if FReleaseNotesCheck = nil then Exit;
+  FUpdatingReleaseNotesCheck := True;
+  try
+    FReleaseNotesCheck.Checked := Value;
+  finally
+    FUpdatingReleaseNotesCheck := False;
   end;
 end;
 
@@ -3606,6 +3638,14 @@ begin
       FUpdateAutoCheck.Caption := 'Wöchentlich prüfen';
       FUpdateAutoCheck.Hint := 'Automatisch einmal pro Woche nach Updates suchen.';
     end;
+  end;
+  if FReleaseNotesCheck <> nil then
+  begin
+    if SameText(PDFLanguage, 'en') then
+      FReleaseNotesCheck.Caption := 'Show startup notice'
+    else
+      FReleaseNotesCheck.Caption := 'Starthinweis anzeigen';
+    FReleaseNotesCheck.Hint := DetailedRibbonHint(262);
   end;
   if FTabPreviewCheck <> nil then
   begin
@@ -4464,6 +4504,7 @@ begin
   AddGroup(0, 'Arbeitsbereiche');
   AddCommand(0, 108, 'Arbeitsbereiche verwalten', false);
   AddCommand(0, 196, 'Arbeitsbereich speichern', false);
+  AddCommand(0, 261, 'PDF-Zeitmaschine', false);
   AddGroup(0, 'Suche');
   AddCommand(0, 110, 'PDF durchsuchen', false);
   AddCommand(0, 111, 'Alle PDFs durchsuchen', false);
@@ -4568,14 +4609,27 @@ begin
   FUpdateAutoCheck.Caption := RibbonText('Wöchentlich prüfen');
   FUpdateAutoCheck.Font.Name := 'Segoe UI';
   FUpdateAutoCheck.Font.Size := 8;
-  FUpdateAutoCheck.SetBounds(9, RB_ROW_TOP + RB_ROW_STEP + 4, 146, RB_ROW_HEIGHT);
+  FUpdateAutoCheck.SetBounds(9, RB_ROW_TOP + RB_ROW_STEP, 146, RB_ROW_HEIGHT);
   if SameText(PDFLanguage, 'en') then
     FUpdateAutoCheck.Hint := 'Automatically check for updates every week.'
   else
     FUpdateAutoCheck.Hint := 'Automatisch einmal pro Woche nach Updates suchen.';
   FUpdateAutoCheck.ShowHint := True;
   FUpdateAutoCheck.OnClick := UpdateAutoCheckClick;
-  TPanel(FUpdateAutoCheck.Parent).Width := 166;
+  FReleaseNotesCheck := TCheckBox.Create(Self);
+  FReleaseNotesCheck.Parent := FUpdateAutoCheck.Parent;
+  FReleaseNotesCheck.Tag := 262;
+  if SameText(PDFLanguage, 'en') then
+    FReleaseNotesCheck.Caption := 'Show startup notice'
+  else
+    FReleaseNotesCheck.Caption := 'Starthinweis anzeigen';
+  FReleaseNotesCheck.Font.Name := 'Segoe UI';
+  FReleaseNotesCheck.Font.Size := 8;
+  FReleaseNotesCheck.SetBounds(9, RB_ROW_TOP + 2 * RB_ROW_STEP, 166, RB_ROW_HEIGHT);
+  FReleaseNotesCheck.Hint := DetailedRibbonHint(262);
+  FReleaseNotesCheck.ShowHint := True;
+  FReleaseNotesCheck.OnClick := ReleaseNotesCheckClick;
+  TPanel(FUpdateAutoCheck.Parent).Width := 186;
   AddGroup(5, 'Information');
   AddCommand(5, 149, 'Funktionsübersicht', false);
   AddCommand(5, 150, 'Über FreePDF64', false);

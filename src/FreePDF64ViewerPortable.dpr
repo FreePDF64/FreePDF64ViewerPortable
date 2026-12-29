@@ -25,6 +25,7 @@ uses
   uPDFTabsForm in 'uPDFTabsForm.pas',
   uPDFPortableAttachments in 'uPDFPortableAttachments.pas',
   uPDFPortablePaths in 'uPDFPortablePaths.pas',
+  uPDFTimeMachine in 'uPDFTimeMachine.pas',
   uPDFEncryption in 'uPDFEncryption.pas',
   uPDFCompression in 'uPDFCompression.pas',
   uPDFErrorLogger in 'uPDFErrorLogger.pas';

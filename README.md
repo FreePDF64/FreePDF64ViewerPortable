@@ -6,18 +6,20 @@
 
 **More than a PDF viewer.** View, organize, compare and edit your PDFs.<br>
 
-**Workspaces · Personal Bookmarks · Favorites Ribbon**<br>
-**PDF Inspector · Side-by-Side View · PDF Editing**<br>
+**PDF Time Machine · Workspaces · Personal Bookmarks**<br>
+**Favorites Ribbon · PDF Inspector · Side-by-Side View · PDF Editing**<br>
 **PDF Compression · PDF Encryption**
 
 **Open Source · Portable · Offline · No Ads · No AI · No subscriptions**
 
-[**Download – Version 3.6.3**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
+[**Download – Version 4.0.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · for Windows 10 / 11 (64-bit)
 
 **Your opinion matters! · Deine Meinung zählt!**<br>
 [**👍 👎 Vote on GitHub / Jetzt abstimmen**](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
 
 [English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)
+
+**New in 4.0.0 / Neu in 4.0.0:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine) · [Changelog (EN/DE)](CHANGELOG_4.0.0.md)
 
 </div>
 
@@ -35,7 +37,7 @@
 
 FreePDF64-Viewer Portable is a free, open-source PDF and image viewer with editing tools for Windows, designed for people who work with multiple documents every day.
 
-Imagine opening all the PDFs for a project with a single click instead of searching for each file again. Switch between documents like browser tabs, save named workspaces, restore your previous session and return to important passages using personal bookmarks.
+Imagine opening all the PDFs for a project with a single click instead of searching for each file again. Switch between documents like browser tabs, save named workspaces, restore your previous session and return to important passages using personal bookmarks or the new PDF Time Machine.
 
 Whether you work with technical manuals, research papers or project documentation, the viewer brings document organization, navigation, comparison and editing together in one portable application. Settings stay locally in the application folder.
 
@@ -43,10 +45,36 @@ Whether you work with technical manuals, research papers or project documentatio
 
 FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligence (AI) and requires no subscription. PDF processing takes place locally on your computer.
 
+## PDF Time Machine
+
+**Find the pages you actually read — without having to bookmark them first.**
+
+Version 4.0.0 introduces the PDF Time Machine, an automatic, document-wide reading history. Unlike a list of recently opened files, it remembers where you were reading within each PDF and how the page was displayed.
+
+### How it works
+
+1. Open a PDF and pause briefly on a page without scrolling or zooming. The viewer records the reading position automatically; pages you quickly scroll past are skipped.
+2. Open **PDF Time Machine** from the start page or the Start Ribbon (clock icon). Search by file name, path or exact page number, or filter by date and pinned entries.
+3. Double-click an entry or choose **Open** to return to the saved page, horizontal and vertical reading position, zoom mode and document layout. Single-page and two-page layouts, continuous and page-by-page viewing, fit modes and custom zoom are retained. Fit modes adapt to the current window.
+
+**A practical example:** While comparing a technical manual and project documents, pause on page 37 of the manual and page 112 of the project documents. Pin both positions in the Time Machine. The following day, use the Pinned filter and load a page preview if needed. You can resume reading the relevant passages without searching for them again.
+
+### Stay in control
+
+- Load a preview of the selected page on demand; no additional previews are generated during normal reading.
+- Pin important positions to retain them beyond the selectable 7-, 30- or 90-day retention period (30 days by default).
+- Delete individual entries or clear the entire history after confirmation.
+- Pause new history entries in **Private reading mode**. Existing entries remain subject to normal retention rules; the separate recent-file list is unaffected.
+- Use the dedicated bilingual feature overview via **Help** or **F1**. It includes a numbered table of contents, search and a practical example.
+- The history stays local in the portable settings folder. Encrypted PDFs, temporary previews and documents with unsaved edits are excluded.
+
+The Time Machine stores reading positions and display settings, not copies or earlier versions of PDFs. The original file must remain accessible. It does not modify the PDF or restore the sidebar or a split view containing two different documents.
+
 ## Highlights – tools for working with PDFs, not just reading them
 
 | Feature | What it helps you do |
 | --- | --- |
+| **[PDF Time Machine](#pdf-time-machine)** | Automatically remember reading positions and display settings across PDFs. |
 | **[Named workspaces](#workspaces--pick-up-where-you-left-off)** | Reopen entire projects with a single click, including saved zoom settings. |
 | **Session restoration** | Resume work with your previously open documents when you next start the viewer. |
 | **Tabbed workspace** | Switch between multiple PDFs and images without reopening them. |
@@ -128,6 +156,7 @@ Return to important passages without modifying the original PDF.
 
 ## Key features
 
+- **PDF Time Machine:** Automatic reading history with restoration of page, zoom, reading position and layout, search, filters, previews, pinning and private reading mode.
 - **VCL Ribbon:** Adaptive column widths, organized commands with embedded monochrome icons and an editable PDF zoom-percentage field.
 - **Favorites Ribbon:** Personal command selection, custom groups, drag-and-drop sorting and synchronized zoom controls.
 - **Tabs and workspaces:** Open multiple PDFs and images in tabs, save named workspaces, and restore collections of documents and their zoom settings.
@@ -166,16 +195,25 @@ Return to important passages without modifying the original PDF.
 
 **Notes:** Measurements depend on the drawing scale and source PDF. **Visual redaction** only covers content; it does not securely remove it. Not every PDF JavaScript feature or XFA form is supported. Existing-object editing is limited to supported page-level objects and subject to document permissions. Complex PDFs may exhibit changes to colors or graphics states despite improved color preservation. Editing individual nested objects and fully lossless preservation of all color spaces are not supported.
 
-## New in version 3.6.3
+## New in version 4.0.0
+
+- **[PDF Time Machine](#pdf-time-machine):** Automatically return to previously read pages with their saved reading and display settings.
+- **Reading history management:** Search, date filters, on-demand previews, pinning, private reading mode and configurable retention.
+- **Clearer start page:** Three buttons, with Open PDFs and images as the default action; tab search remains available via Ctrl+Shift+A.
+- **Dedicated help:** Bilingual numbered chapter overview, search, practical example and remembered dialog size and column widths.
+
+[Full release notes (English and German)](CHANGELOG_4.0.0.md)
+
+<details>
+<summary>Earlier release highlights</summary>
+
+#### Highlights from version 3.6.3
 
 - **PDF compression:** Reduce PDF file size directly in the viewer (File > Document > Reduce PDF size). Choose lossless, balanced or strong compression.
 - **Safe saving:** The original stays unchanged. A new copy is saved only if the result passes validation and is smaller than the original.
 - **Clear results:** View the original and compressed file sizes and the amount and percentage saved. Cancel processing if needed.
 
 **Note:** Encrypted PDFs and PDFs with detected digital signatures are excluded. PDF/A and PDF/X conformance is not guaranteed.
-
-<details>
-<summary>Earlier release highlights</summary>
 
 #### Highlights from version 3.6.2
 
@@ -235,7 +273,7 @@ Return to important passages without modifying the original PDF.
 
 ## Portable use and license
 
-Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Bookmarks.ini`** in the application folder. Personal Ribbon favorites are also stored locally and portably.
+Settings are stored in **`FreePDFViewer.ini`** and personal bookmarks in **`Bookmarks.ini`** in the application folder. Personal Ribbon favorites are also stored locally and portably. The PDF Time Machine stores its reading history separately in **`PDFTimeMachine.ini`** in the portable settings folder.
 
 **FreePDF64-Viewer Portable** is free and open-source software licensed under **GNU GPL v3 (GPL-3.0-only)**. Use, modification, and redistribution are subject to this license. See **`LIZENZ_DE.txt`** (German) and **`LICENSE_NOTICE_EN.txt`** (English).
 
@@ -254,7 +292,7 @@ License texts and copyright notices for PDFium, V8, and bundled third-party libr
 
 FreePDF64-Viewer Portable ist ein kostenloser, quelloffener PDF- und Bildbetrachter mit Bearbeitungswerkzeugen für Windows – entwickelt für Anwender, die täglich mit mehreren Dokumenten arbeiten.
 
-Öffne alle PDFs eines Projekts mit einem Klick, statt jede Datei erneut suchen zu müssen. Wechsle zwischen Dokumenten wie zwischen Browser-Registerkarten, speichere benannte Arbeitsbereiche, stelle deine letzte Sitzung wieder her und kehre mit eigenen Lesezeichen zu wichtigen Textstellen zurück.
+Öffne alle PDFs eines Projekts mit einem Klick, statt jede Datei erneut suchen zu müssen. Wechsle zwischen Dokumenten wie zwischen Browser-Registerkarten, speichere benannte Arbeitsbereiche, stelle deine letzte Sitzung wieder her und kehre mit eigenen Lesezeichen oder der neuen PDF-Zeitmaschine zu wichtigen Textstellen zurück.
 
 Ob technische Handbücher, wissenschaftliche Arbeiten oder Projektdokumentationen: Der Viewer vereint Dokumentorganisation, Navigation, Vergleich und Bearbeitung in einer portablen Anwendung. Die Einstellungen bleiben lokal im Programmordner.
 
@@ -262,10 +300,36 @@ Ob technische Handbücher, wissenschaftliche Arbeiten oder Projektdokumentatione
 
 FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intelligenz (KI) ein und erfordert kein Abonnement. Die PDF-Verarbeitung erfolgt lokal auf deinem Computer.
 
+## PDF-Zeitmaschine
+
+**Finde die Seiten wieder, die du tatsächlich gelesen hast – ganz ohne vorheriges Anlegen von Lesezeichen.**
+
+Version 4.0.0 führt die PDF-Zeitmaschine ein: einen automatischen, dokumentübergreifenden Leseverlauf. Anders als eine Liste zuletzt geöffneter Dateien merkt sie sich, an welcher Stelle du in einer PDF gelesen hast und wie die Seite angezeigt wurde.
+
+### So funktioniert es
+
+1. Öffne eine PDF und bleibe kurz auf einer Seite, ohne zu scrollen oder zu zoomen. Der Viewer speichert die Leseposition automatisch. Schnell überblätterte Seiten werden übersprungen.
+2. Öffne die **PDF-Zeitmaschine** über die Startseite oder das Start-Ribbon (Uhrsymbol). Suche nach Dateiname, Pfad oder exakter Seitenzahl oder filtere nach Datum und angehefteten Einträgen.
+3. Ein Doppelklick oder **Öffnen** stellt die gespeicherte Seite, horizontale und vertikale Leseposition, Vergrößerungsart und Dokumentansicht wieder her. Einzel- und Doppelseitenansicht, durchgehende und seitenweise Darstellung, Anpassungsmodi und benutzerdefinierter Zoom werden berücksichtigt. Anpassungsmodi richten sich nach dem aktuellen Fenster.
+
+**Ein Praxisbeispiel:** Bei der Arbeit mit einem technischen Handbuch und Projektunterlagen bleibst du kurz auf Seite 37 des Handbuchs und Seite 112 der Projektunterlagen. Hefte beide Lesepositionen in der Zeitmaschine an. Am nächsten Tag wählst du den Filter „Angeheftet“ und lädst bei Bedarf eine Seitenvorschau. So kannst du direkt an den wichtigen Stellen weiterlesen, ohne erneut suchen zu müssen.
+
+### Alles unter Kontrolle
+
+- Lade die Vorschau der ausgewählten Seite bei Bedarf; während des normalen Lesens werden keine zusätzlichen Vorschauen berechnet.
+- Hefte wichtige Lesepositionen an, damit sie auch über die wählbare Aufbewahrungsfrist von 7, 30 oder 90 Tagen hinaus erhalten bleiben (standardmäßig 30 Tage).
+- Lösche einzelne Einträge oder den gesamten Verlauf nach einer Sicherheitsabfrage.
+- Pausiere neue Einträge im **privaten Lesemodus**. Vorhandene Einträge unterliegen weiterhin der normalen Aufbewahrungsfrist; die separate Liste zuletzt geöffneter Dateien bleibt unberührt.
+- Nutze die eigene zweisprachige Funktionsübersicht über **Hilfe** oder **F1** mit nummeriertem Inhaltsverzeichnis, Suche und einem Praxisbeispiel.
+- Der Verlauf bleibt lokal im portablen Einstellungsordner. Verschlüsselte PDFs, temporäre Vorschauen und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.
+
+Die Zeitmaschine speichert Lesepositionen und Darstellungsparameter, keine PDF-Kopien oder früheren Dateiversionen. Die ursprüngliche Datei muss weiterhin erreichbar sein. Sie verändert die PDF nicht und stellt weder die Miniaturseitenleiste noch die geteilte Ansicht mit zwei unterschiedlichen Dokumenten wieder her.
+
 ## Highlights – PDFs nicht nur betrachten, sondern damit arbeiten
 
 | Funktion | Praktischer Nutzen |
 | --- | --- |
+| **[PDF-Zeitmaschine](#pdf-zeitmaschine)** | Lesepositionen und Dokumentansicht automatisch über mehrere PDFs hinweg festhalten. |
 | **[Benannte Arbeitsbereiche](#arbeitsbereiche--dort-weitermachen-wo-du-aufgehört-hast)** | Ganze Projekte mit einem Klick einschließlich gespeicherter Zoom-Einstellungen wieder öffnen. |
 | **Sitzungswiederherstellung** | Beim nächsten Programmstart mit den zuvor geöffneten Dokumenten weiterarbeiten. |
 | **Registerkarten** | Zwischen mehreren PDFs und Bildern wechseln, ohne sie erneut öffnen zu müssen. |
@@ -347,6 +411,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 
 ## Funktionen im Überblick
 
+- **PDF-Zeitmaschine:** Automatischer Leseverlauf mit Wiederherstellung von Seite, Zoom, Leseposition und Ansicht, Suche, Filtern, Vorschau, Anheften und privatem Lesemodus.
 - **VCL-Ribbon:** Adaptive Spaltenbreiten, übersichtlich angeordnete Befehle mit eingebetteten einfarbigen Symbolen und editierbarer PDF-Zoom-Prozentanzeige.
 - **Favoriten-Ribbon:** Persönliche Befehlsauswahl, eigene Gruppen, Sortierung per Drag & Drop und synchronisierte Zoom-Steuerelemente.
 - **Registerkarten und Arbeitsbereiche:** Mehrere PDFs und Bilder in Registerkarten öffnen, benannte Arbeitsbereiche speichern und Dokumente samt Zoom-Einstellungen wiederherstellen.
@@ -385,16 +450,25 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 
 **Hinweise:** Messwerte hängen vom Maßstab und der PDF-Vorlage ab. Die **optische Schwärzung** verdeckt Inhalte nur und entfernt sie nicht sicher. PDF-JavaScript und XFA werden nicht in allen Varianten unterstützt. Die Bearbeitung vorhandener Objekte ist auf unterstützte Objekte der obersten Seitenebene begrenzt und berücksichtigt die Dokumentberechtigungen. Bei komplexen PDFs können trotz verbesserter Farberhaltung Änderungen an Farben oder Grafikzuständen auftreten. Die separate Bearbeitung verschachtelter Einzelobjekte und die vollständig verlustfreie Erhaltung aller Farbräume werden nicht unterstützt.
 
-## Neu in Version 3.6.3
+## Neu in Version 4.0.0
+
+- **[PDF-Zeitmaschine](#pdf-zeitmaschine):** Automatisch zu bereits gelesenen Seiten mit gespeicherter Leseposition und Dokumentansicht zurückkehren.
+- **Leseverlauf verwalten:** Suche, Datumsfilter, Vorschau bei Bedarf, Anheften, privater Lesemodus und einstellbare Aufbewahrungsfrist.
+- **Übersichtlichere Startseite:** Drei Schaltflächen; „PDFs und Bilder öffnen...“ ist die Standardaktion. Die Registerkartensuche bleibt über Strg+Umschalt+A verfügbar.
+- **Eigene Hilfe:** Zweisprachige nummerierte Kapitelübersicht, Suche, Praxisbeispiel und gespeicherte Dialoggröße und Spaltenbreiten.
+
+[Vollständige Versionshinweise (Deutsch und Englisch)](CHANGELOG_4.0.0.md)
+
+<details>
+<summary>Highlights früherer Versionen</summary>
+
+#### Highlights aus Version 3.6.3
 
 - **PDF-Komprimierung:** PDF-Dateien direkt im Viewer verkleinern (Datei > Dokument > PDF-Dateigröße reduzieren). Verlustfreie, ausgewogene oder starke Komprimierung wählen.
 - **Sicheres Speichern:** Das Original bleibt unverändert. Eine neue Kopie wird nur gespeichert, wenn das Ergebnis die Prüfung besteht und kleiner als das Original ist.
 - **Transparente Ergebnisse:** Ursprüngliche und komprimierte Dateigröße sowie die absolute und prozentuale Ersparnis anzeigen lassen. Der Vorgang kann abgebrochen werden.
 
 **Hinweis:** Verschlüsselte PDFs und PDFs mit erkannten digitalen Signaturen sind ausgenommen. Die PDF/A- und PDF/X-Konformität ist nicht garantiert.
-
-<details>
-<summary>Highlights früherer Versionen</summary>
 
 #### Highlights aus Version 3.6.2
 
@@ -454,7 +528,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 
 ## Portabilität und Lizenz
 
-Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **`Bookmarks.ini`** im Programmordner gespeichert. Auch die persönlichen Ribbon-Favoriten werden lokal und portabel gespeichert.
+Die Einstellungen werden in **`FreePDFViewer.ini`** und eigene Lesezeichen in **`Bookmarks.ini`** im Programmordner gespeichert. Auch die persönlichen Ribbon-Favoriten werden lokal und portabel gespeichert. Die PDF-Zeitmaschine speichert ihren Leseverlauf separat in **`PDFTimeMachine.ini`** im portablen Einstellungsordner.
 
 **FreePDF64-Viewer Portable** ist freie und quelloffene Software unter der **GNU GPL v3 (GPL-3.0-only)**. Nutzung, Änderung und Weitergabe richten sich nach dieser Lizenz. Der deutsche Lizenzhinweis steht in **`LIZENZ_DE.txt`**, der englische in **`LICENSE_NOTICE_EN.txt`**.
 

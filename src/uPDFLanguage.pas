@@ -7,6 +7,9 @@ uses
   System.SysUtils, System.Classes, Winapi.Windows, System.IniFiles,
      Vcl.Controls, Vcl.Forms, Vcl.Menus, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Graphics;
 
+const
+  StartupReleaseNotesVersion = '4.0.0';
+
 procedure InitializePDFLanguage(const IniPath: string);
 procedure SetPDFLanguage(const ALanguage: string);
 function PDFLanguage: string;
@@ -236,6 +239,41 @@ begin
   if PairsDE <> nil then Exit;
   PairsDE := TStringList.Create;
   PairsEN := TStringList.Create;
+  AddPair('Aufbewahrung:', 'Retention:');
+  AddPair('Zeitfilter:', 'Time filter:');
+  AddPair('7 Tage', '7 days');
+  AddPair('30 Tage', '30 days');
+  AddPair('90 Tage', '90 days');
+  AddPair('Ältere, nicht angeheftete Einträge jetzt löschen?', 'Delete older, unpinned entries now?');
+  AddPair('PDF-Zeitmaschine', 'PDF Time Machine');
+  AddPair('Gelesene PDF-Seiten und Lesepositionen wiederfinden', 'Find previously read PDF pages and reading positions');
+  AddPair('PDF-Zeitmaschine – Funktionsübersicht', 'PDF Time Machine – Feature overview');
+  AddPair('Funktionsübersicht der PDF-Zeitmaschine (F1)', 'PDF Time Machine feature overview (F1)');
+  AddPair('Noch kein Verlauf – Dialog schließen und kurz auf einer PDF-Seite bleiben.', 'No history yet – close this window and stay on a PDF page for a moment.');
+  AddPair('Privater Lesemodus aktiv – keine neuen Verlaufseinträge.', 'Private reading mode is active – no new history entries.');
+  AddPair('Keine passenden Einträge. Suche oder Filter ändern.', 'No matching entries. Change the search or filter.');
+  AddPair('Dateiname, Pfad oder Seite suchen...', 'Search file name, path or page...');
+  AddPair('Alle Einträge', 'All entries');
+  AddPair('Heute', 'Today');
+  AddPair('Gestern', 'Yesterday');
+  AddPair('Letzte 7 Tage', 'Last 7 days');
+  AddPair('Letzte 30 Tage', 'Last 30 days');
+  AddPair('Angeheftet', 'Pinned');
+  AddPair('Privater Lesemodus (Verlauf pausieren)', 'Private reading mode (pause history)');
+  AddPair('Datum / Uhrzeit', 'Date / time');
+  AddPair('Vorschau laden', 'Load preview');
+  AddPair('Anheften', 'Pin');
+  AddPair('Lösen', 'Unpin');
+  AddPair('%d Einträge | %d Tage (angeheftete bleiben erhalten)', '%d entries | %d days (pinned entries are retained)');
+  AddPair('Die PDF-Datei ist nicht erreichbar.', 'The PDF file is unavailable.');
+  AddPair('Der PDF-Verlauf konnte nicht gespeichert werden.', 'The PDF history could not be saved.');
+  AddPair('Maximal 500 Einträge können angeheftet werden.', 'Up to 500 entries can be pinned.');
+  AddPair('Möchten Sie den ausgewählten Verlaufseintrag löschen?', 'Delete the selected history entry?');
+  AddPair('Den gesamten PDF-Verlauf einschließlich angehefteter Einträge löschen?', 'Delete all PDF history including pinned entries?');
+  AddPair('Die Einstellung konnte nicht gespeichert werden.', 'The setting could not be saved.');
+  AddPair('Keine Vorschau verfügbar.', 'No preview available.');
+  AddPair('Der PDF-Verlauf konnte nicht geöffnet werden.', 'The PDF history could not be opened.');
+  AddPair('Die gespeicherte Seite ist nicht mehr vorhanden.', 'The saved page no longer exists.');
   AddPair('Textwasserzeichen hinzufügen...', 'Add text watermark...');
   AddPair('Textwasserzeichen', 'Text watermark');
   AddPair('Bildwasserzeichen hinzufügen...', 'Add image watermark...');
