@@ -59,7 +59,8 @@ Version 4.0.0 introduces the PDF Time Machine, an automatic, document-wide readi
 - Delete individual entries or clear the entire history after confirmation.
 - Pause new history entries in **Private reading mode**. Existing entries remain subject to normal retention rules; the separate recent-file list is unaffected.
 - Use the dedicated bilingual feature overview via **Help** or **F1**. It includes a numbered table of contents, search and a practical example.
-- The history stays local in the portable settings folder. Encrypted PDFs, temporary previews and documents with unsaved edits are excluded.
+- The history stays local in the portable settings folder. Encrypted PDFs are excluded by default; optionally enable **Include protected PDFs in history**. Temporary previews, images and documents with unsaved edits are excluded.
+- Protected entries have no preview. File paths and reading positions are stored locally in plain text; no passwords or PDF content are stored by the Time Machine. Reopening may require the password again. Disabling the option stops new protected entries; existing entries remain subject to normal retention rules.
 
 The Time Machine stores reading positions and display settings, not copies or earlier versions of PDFs. The original file must remain accessible. It does not modify the PDF or restore the sidebar or a split view containing two different documents.
 
@@ -314,7 +315,8 @@ Version 4.0.0 führt die PDF-Zeitmaschine ein: einen automatischen, dokumentübe
 - Lösche einzelne Einträge oder den gesamten Verlauf nach einer Sicherheitsabfrage.
 - Pausiere neue Einträge im **privaten Lesemodus**. Vorhandene Einträge unterliegen weiterhin der normalen Aufbewahrungsfrist; die separate Liste zuletzt geöffneter Dateien bleibt unberührt.
 - Nutze die eigene zweisprachige Funktionsübersicht über **Hilfe** oder **F1** mit nummeriertem Inhaltsverzeichnis, Suche und einem Praxisbeispiel.
-- Der Verlauf bleibt lokal im portablen Einstellungsordner. Verschlüsselte PDFs, temporäre Vorschauen und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.
+- Der Verlauf bleibt lokal im portablen Einstellungsordner. Verschlüsselte PDFs werden standardmäßig nicht erfasst; optional lässt sich **Geschützte PDFs im Verlauf erfassen** aktivieren. Temporäre Vorschauen, Bilder und Dokumente mit ungespeicherten Änderungen werden nicht erfasst.
+- Geschützte Einträge haben keine Vorschau. Dateipfade und Lesepositionen werden lokal unverschlüsselt gespeichert; die Zeitmaschine speichert keine Kennwörter oder PDF-Inhalte. Beim erneuten Öffnen kann das Kennwort erneut erforderlich sein. Die Deaktivierung stoppt neue geschützte Einträge; vorhandene unterliegen weiterhin der normalen Aufbewahrungsfrist.
 
 Die Zeitmaschine speichert Lesepositionen und Darstellungsparameter, keine PDF-Kopien oder früheren Dateiversionen. Die ursprüngliche Datei muss weiterhin erreichbar sein. Sie verändert die PDF nicht und stellt weder die Miniaturseitenleiste noch die geteilte Ansicht mit zwei unterschiedlichen Dokumenten wieder her.
 
