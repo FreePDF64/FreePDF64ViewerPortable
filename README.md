@@ -195,7 +195,7 @@ Return to important passages without modifying the original PDF.
 - **Clearer start page:** Three buttons, with Open PDFs and images as the default action; tab search remains available via Ctrl+Shift+A.
 - **Dedicated help:** Bilingual numbered chapter overview, search, practical example and remembered dialog size and column widths.
 
-[Full release notes (English and German)](CHANGELOG_4.0.0.md)
+[Full release notes (English and German)](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases/tag/4.0.0)
 
 <details>
 <summary>Earlier release highlights</summary>
@@ -450,7 +450,7 @@ Kehre zu wichtigen Textstellen zurück, ohne die ursprüngliche PDF zu veränder
 - **Übersichtlichere Startseite:** Drei Schaltflächen; „PDFs und Bilder öffnen...“ ist die Standardaktion. Die Registerkartensuche bleibt über Strg+Umschalt+A verfügbar.
 - **Eigene Hilfe:** Zweisprachige nummerierte Kapitelübersicht, Suche, Praxisbeispiel und gespeicherte Dialoggröße und Spaltenbreiten.
 
-[Vollständige Versionshinweise (Deutsch und Englisch)](CHANGELOG_4.0.0.md)
+[Vollständige Versionshinweise (Deutsch und Englisch)](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases/tag/4.0.0)
 
 <details>
 <summary>Highlights früherer Versionen</summary>
