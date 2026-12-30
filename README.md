@@ -4,15 +4,10 @@
 
 # FreePDF64-Viewer Portable
 
-**View, organize, compare and edit your PDFs.**<br>
-Open Source · Portable · Offline · No Ads · No AI · No Subscriptions
-
-**New / Neu:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine)<br>
-*Never lose your place in a PDF again.*
-
+Open Source · Portable · Offline · No Ads · No AI · No Subscriptions<br>
+**New in 4.0.0:** [PDF Time Machine](#pdf-time-machine) · [PDF-Zeitmaschine](#pdf-zeitmaschine)<br>
 [**Download 4.0.0**](https://github.com/FreePDF64/FreePDF64ViewerPortable/releases) · Windows 10 / 11 (64-bit)<br>
-[English](#english) · [Deutsch](#deutsch) · [Feature videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos)<br>
-[👍 👎 Vote on GitHub / Jetzt abstimmen](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
+[English](#english) · [Deutsch](#deutsch) · [Videos](#feature-demonstrations) · [Funktionsvideos](#funktionsvideos) · [👍 👎 Vote](https://github.com/FreePDF64/FreePDF64ViewerPortable/discussions/5)
 
 </div>
 
