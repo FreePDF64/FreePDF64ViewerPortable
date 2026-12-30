@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="120">
+<img src="images/freepdf64-viewer-logo.png" alt="FreePDF64-Viewer Portable" width="144">
 
 # FreePDF64-Viewer Portable
 
