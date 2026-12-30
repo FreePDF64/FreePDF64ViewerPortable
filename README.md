@@ -307,7 +307,7 @@ Version 4.0.0 führt die PDF-Zeitmaschine ein: einen automatischen, dokumentübe
 
 <a href="images/PDF-Time-Machine.webp"><img src="images/PDF-Time-Machine.webp" alt="PDF-Zeitmaschine – Leseverlauf" width="900"></a>
 
-*PDF-Zeitmaschine in Version 4.0.0 (englische Oberfläche). Zum Vergrößern anklicken.*
+*PDF-Zeitmaschine in Version 4.0.0 (hier die englische Oberfläche). Zum Vergrößern anklicken.*
 
 </div>
 
