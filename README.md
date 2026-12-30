@@ -44,6 +44,14 @@ FreePDF64-Viewer Portable contains no advertising, uses no artificial intelligen
 
 Version 4.0.0 introduces the PDF Time Machine, an automatic, document-wide reading history. Unlike a list of recently opened files, it remembers where you were reading within each PDF and how the page was displayed.
 
+<div align="center">
+
+<a href="images/PDF-Time-Machine.webp"><img src="images/PDF-Time-Machine.webp" alt="PDF Time Machine – reading history" width="900"></a>
+
+*PDF Time Machine in version 4.0.0. Click to enlarge.*
+
+</div>
+
 ### How it works
 
 1. Open a PDF and pause briefly on a page without scrolling or zooming. The viewer records the reading position automatically; pages you quickly scroll past are skipped.
@@ -299,6 +307,14 @@ FreePDF64-Viewer Portable enthält keine Werbung, setzt keine künstliche Intell
 **Finde die Seiten wieder, die du tatsächlich gelesen hast – ganz ohne vorheriges Anlegen von Lesezeichen.**
 
 Version 4.0.0 führt die PDF-Zeitmaschine ein: einen automatischen, dokumentübergreifenden Leseverlauf. Anders als eine Liste zuletzt geöffneter Dateien merkt sie sich, an welcher Stelle du in einer PDF gelesen hast und wie die Seite angezeigt wurde.
+
+<div align="center">
+
+<a href="images/PDF-Time-Machine.webp"><img src="images/PDF-Time-Machine.webp" alt="PDF-Zeitmaschine – Leseverlauf" width="900"></a>
+
+*PDF-Zeitmaschine in Version 4.0.0 (englische Oberfläche). Zum Vergrößern anklicken.*
+
+</div>
 
 ### So funktioniert es
 
